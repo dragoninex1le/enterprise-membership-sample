@@ -1,0 +1,79 @@
+# What porth-install-role needs to run `porth-install deploy` (PORTH-657, Porth >= 0.4.34).
+#
+# porth-install.yml installs Porth with `porth-install deploy`, which checks the stack
+# before it changes it. In Components these grants are in the receiving-account template
+# (infra/receiving-account-templates/porth-install-role.yaml). EMS's porth-install-role was
+# not created from that template — no stack owns it — so they are attached here, beside
+# the settings grants, instead.
+#
+# The role cannot add these itself: an install role able to widen its own policy would
+# make the boundary meaningless. So this is applied by hand, like the rest of this module.
+
+locals {
+  porth_stack_arns = [
+    "arn:aws:cloudformation:${var.aws_region}:${data.aws_caller_identity.current.account_id}:stack/porth-*/*",
+    "arn:aws:cloudformation:${var.aws_region}:${data.aws_caller_identity.current.account_id}:stack/serverlessrepo-porth-*/*",
+  ]
+  porth_function_arns = [
+    "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:porth-*",
+    "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:porth-*:*",
+  ]
+}
+
+resource "aws_iam_role_policy" "porth_install_deploy" {
+  count = var.porth_install_role_name == "" ? 0 : 1
+
+  name = "porth-install-deploy"
+  role = var.porth_install_role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # A stack stuck in UPDATE_ROLLBACK_FAILED is recovered in place, skipping only
+        # resources `deploy` has verified are gone.
+        Sid      = "ContinueRollback"
+        Effect   = "Allow"
+        Action   = "cloudformation:ContinueUpdateRollback"
+        Resource = local.porth_stack_arns
+      },
+      {
+        # Every Lambda function and alias the stack records is looked up before any
+        # change set: one deleted outside CloudFormation fails the update and then its
+        # rollback.
+        Sid      = "PorthLambdaInventory"
+        Effect   = "Allow"
+        Action   = ["lambda:GetFunction", "lambda:GetAlias"]
+        Resource = local.porth_function_arns
+      },
+      {
+        # recreate_missing: a deleted function goes back under its own name with the
+        # stack's own role and image; a deleted alias back on a fresh version.
+        Sid      = "PorthLambdaRepair"
+        Effect   = "Allow"
+        Action   = ["lambda:CreateFunction", "lambda:PublishVersion", "lambda:CreateAlias"]
+        Resource = local.porth_function_arns
+      },
+      {
+        Sid    = "PassFunctionRolesToLambdaOnly"
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/serverlessrepo-porth-*",
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/porth-*",
+        ]
+        Condition = {
+          StringEquals = { "iam:PassedToService" = "lambda.amazonaws.com" }
+        }
+      },
+      {
+        # The stand-in runs the release image the stack already uses, from the
+        # Components registry.
+        Sid      = "PorthImagePull"
+        Effect   = "Allow"
+        Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        Resource = "arn:aws:ecr:${var.aws_region}:${var.codeartifact_owner}:repository/porth"
+      },
+    ]
+  })
+}
