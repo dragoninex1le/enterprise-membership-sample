@@ -32,9 +32,11 @@ resource "aws_iam_role_policy" "porth_install_deploy" {
       {
         # A stack stuck in UPDATE_ROLLBACK_FAILED is recovered in place, skipping only
         # resources `deploy` has verified are gone.
-        Sid      = "ContinueRollback"
-        Effect   = "Allow"
-        Action   = "cloudformation:ContinueUpdateRollback"
+        Sid    = "ContinueRollback"
+        Effect = "Allow"
+        # DetectStackResourceDrift (porth-install 0.4.25): recreate_missing reads the
+        # configuration the stack records for a missing function from a drift check.
+        Action   = ["cloudformation:ContinueUpdateRollback", "cloudformation:DetectStackResourceDrift"]
         Resource = local.porth_stack_arns
       },
       {
@@ -43,7 +45,7 @@ resource "aws_iam_role_policy" "porth_install_deploy" {
         # rollback.
         Sid      = "PorthLambdaInventory"
         Effect   = "Allow"
-        Action   = ["lambda:GetFunction", "lambda:GetAlias"]
+        Action   = ["lambda:GetFunction", "lambda:GetAlias", "lambda:ListTags", "lambda:GetFunctionConcurrency"]
         Resource = local.porth_function_arns
       },
       {
@@ -51,7 +53,7 @@ resource "aws_iam_role_policy" "porth_install_deploy" {
         # stack's own role and image; a deleted alias back on a fresh version.
         Sid      = "PorthLambdaRepair"
         Effect   = "Allow"
-        Action   = ["lambda:CreateFunction", "lambda:PublishVersion", "lambda:CreateAlias"]
+        Action   = ["lambda:CreateFunction", "lambda:PublishVersion", "lambda:CreateAlias", "lambda:PutFunctionConcurrency", "lambda:TagResource"]
         Resource = local.porth_function_arns
       },
       {
