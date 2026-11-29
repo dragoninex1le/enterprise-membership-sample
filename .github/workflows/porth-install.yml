@@ -9,11 +9,13 @@ name: Porth components — install + upgrade
 # account from a versioned Porth release in the Estyn Components account, then
 # bootstraps the reserved 'platform' tenant and patches its IdP config.
 #
-# Two steps: resolve the requested version to its template URL from
-# s3://porth-releases-084847995635/porth/<version>/manifest.json, then
-# `cloudformation create-change-set --template-url … --role-arn <porth-cfn-execution-role>` so
-# CloudFormation performs every resource operation as the dedicated execution
-# role. porth-install-role only orchestrates — it calls the CFN APIs and reads the release.
+# Resolve the requested version from
+# s3://porth-releases-084847995635/porth/<version>/manifest.json, then `porth-install deploy`
+# (PORTH-657, Porth >= 0.4.34) installs or upgrades the stack from it, as
+# <porth-cfn-execution-role>. It checks the stack first — a stuck rollback is recovered past
+# resources it verifies are gone, a Lambda deleted outside CloudFormation stops the run before
+# the change set (recreate_missing puts it back) — and refuses to remove or replace tables,
+# keys, buckets or secrets. porth-install-role only orchestrates.
 # The stack keeps its SAR-era name: a new name would be a new stack, and the old one's
 # retained fixed-name tables would block it.
 #
@@ -22,8 +24,8 @@ name: Porth components — install + upgrade
 # and no GitHub OIDC provider is required in the EMS account
 # (PORTH-471 decision, 2026-05-19).
 #
-# A change-set inspection step aborts before execute if the change set would
-# Remove or Replace any DynamoDB table (ADR-Z1/Z2 — DDB safety).
+# porth-install deploy aborts before execute if the change set would Remove or
+# Replace any DynamoDB table, KMS key, bucket or secret (ADR-Z1/Z2 — data safety).
 #
 # PORTH-627 — environment model: EMS runs SEVERAL ADR-Z8 environments, so
 # FixedEnvironment is EMPTY. Each one is a label in the domain and a deployment of
@@ -121,11 +123,20 @@ on:
         required: false
         type: boolean
         default: false
-      allow_stack_delete:
-        description: 'Permit deleting a failed stack before recreating it. Retained tables/KMS keys SURVIVE and will block the recreate — read the pre-flight error first.'
+      recreate_missing:
+        # PORTH-657: a Lambda deleted outside CloudFormation fails the update and
+        # then its rollback. porth-install deploy stops before the change set and
+        # names it; tick this to put a stand-in back under the same name (the
+        # stack's own role, image and command) so the update brings it in line.
+        description: 'Put back Lambda functions/aliases deleted outside CloudFormation before the update (read the failed run first)'
         required: false
         type: boolean
         default: false
+      authorizer_provisioned_concurrency:
+        # PORTH-658 (Porth >= 0.4.33): initialised bearer-authorizer instances.
+        description: 'Provisioned concurrency for the bearer authorizer (0 = none)'
+        required: false
+        default: '0'
 
 permissions:
   id-token: write
@@ -284,107 +295,19 @@ jobs:
           echo "Declared environments: ${ENVIRONMENTS}"
           echo "PORTH_AUTH_ENVIRONMENTS_RAW=${ENVIRONMENTS}" >> "$GITHUB_ENV"
 
-      - name: Pre-flight stack-state check
+      # Whether the stack exists, for the settings step below. Everything else
+      # about its state is `porth-install deploy`'s to judge (PORTH-657).
+      - name: Stack state
         id: preflight
         env:
           STACK: ${{ env.EFF_STACK_NAME }}
-          ALLOW_STACK_DELETE: ${{ inputs.allow_stack_delete }}
         run: |
           set -euo pipefail
-          STATUS=$(aws cloudformation describe-stacks \
-            --stack-name "$STACK" \
-            --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo "DOES_NOT_EXIST")
-          echo "Pre-flight stack status: $STATUS"
-
-          # Robust delete: plain delete first; if it lands in DELETE_FAILED
-          # (resources that can't be deleted — common after a ROLLBACK_FAILED),
-          # retry retaining the stuck resources so the stack can be removed.
-          robust_delete() {
-            local s="$1"
-            aws cloudformation delete-stack --stack-name "$s"
-            if ! aws cloudformation wait stack-delete-complete --stack-name "$s" 2>/dev/null; then
-              echo "::warning::Plain delete did not complete — retrying with --retain-resources"
-              local stuck
-              stuck=$(aws cloudformation list-stack-resources --stack-name "$s" \
-                --query "StackResourceSummaries[?ResourceStatus=='DELETE_FAILED'].LogicalResourceId" \
-                --output text 2>/dev/null || true)
-              echo "Retaining stuck resources: ${stuck:-none}"
-              if [ -n "$stuck" ]; then
-                aws cloudformation delete-stack --stack-name "$s" --retain-resources $stuck
-              else
-                aws cloudformation delete-stack --stack-name "$s"
-              fi
-              aws cloudformation wait stack-delete-complete --stack-name "$s"
-            fi
-          }
-
-          case "$STATUS" in
-            DOES_NOT_EXIST)
-              echo "🟢 Action: INSTALL — stack does not exist"
-              echo "action=install" >> "$GITHUB_OUTPUT"
-              ;;
-            CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE)
-              echo "🟢 Action: UPGRADE — stack in clean state ($STATUS)"
-              echo "action=upgrade" >> "$GITHUB_OUTPUT"
-              ;;
-            REVIEW_IN_PROGRESS)
-              # A CREATE change set was made but never executed, so the stack holds
-              # NO resources. Deleting it is genuinely free and is the documented
-              # recovery — it is the one delete in this block that cannot lose data,
-              # so it needs no opt-in.
-              echo "::warning::Stack is REVIEW_IN_PROGRESS (change set never executed, no resources) — deleting the empty shell"
-              robust_delete "$STACK"
-              echo "🟢 Action: INSTALL"
-              echo "action=install" >> "$GITHUB_OUTPUT"
-              ;;
-            UPDATE_ROLLBACK_FAILED)
-              # NEVER auto-delete this one. It is a stack that was LIVE and healthy,
-              # whose update failed AND whose rollback then also failed. Deleting it
-              # destroys a working installation. The supported recovery is to
-              # continue the rollback, not to start again.
-              echo "::error::Stack is UPDATE_ROLLBACK_FAILED — this workflow will NOT delete it."
-              echo "::error::This state means a live stack failed to update and failed to roll back."
-              echo "::error::Recover it in place:"
-              echo "::error::  aws cloudformation continue-update-rollback --stack-name $STACK"
-              echo "::error::If specific resources block the rollback, add:"
-              echo "::error::  --resources-to-skip <LogicalId> [...]"
-              echo "::error::Then re-run this workflow. Deleting a Porth stack is a ONE-WAY DOOR:"
-              echo "::error::the DynamoDB tables and KMS keys are DeletionPolicy: Retain, so they"
-              echo "::error::survive and their fixed names then block any recreate at"
-              echo "::error::AWS::EarlyValidation::ResourceExistenceCheck."
-              exit 1
-              ;;
-            ROLLBACK_COMPLETE|ROLLBACK_FAILED|CREATE_FAILED|DELETE_FAILED)
-              # These are failed-CREATE states, where deleting is the standard (and
-              # for ROLLBACK_COMPLETE, the only) recovery — CloudFormation refuses to
-              # update a stack in them. But the retained tables and KMS keys outlive
-              # the delete, so a "recreate" afterwards is not clean: the orphaned
-              # fixed names block it. That makes this a decision, not a default.
-              if [ "${ALLOW_STACK_DELETE:-false}" != "true" ]; then
-                echo "::error::Stack is $STATUS. Recovery requires deleting and recreating it,"
-                echo "::error::which this workflow will not do unless you ask for it explicitly."
-                echo "::error::Re-run with allow_stack_delete=true if that is what you want."
-                echo "::error::Before you do: the 8 Porth DynamoDB tables and 2 KMS keys are"
-                echo "::error::DeletionPolicy: Retain. They SURVIVE the delete, and their fixed"
-                echo "::error::names then block the recreate at change-set creation. Either adopt"
-                echo "::error::them with an IMPORT change set, remove them, or install under a"
-                echo "::error::different Environment value so the names do not collide."
-                exit 1
-              fi
-              echo "::warning::Stack in $STATUS and allow_stack_delete=true — deleting and recreating"
-              robust_delete "$STACK"
-              echo "🟢 Action: INSTALL — recreating after cleanup"
-              echo "action=install" >> "$GITHUB_OUTPUT"
-              ;;
-            *_IN_PROGRESS)
-              echo "::error::Stack in non-terminal state ($STATUS) — investigate manually before re-running"
-              exit 1
-              ;;
-            *)
-              echo "::error::Stack in unexpected state ($STATUS)"
-              exit 1
-              ;;
-          esac
+          if aws cloudformation describe-stacks --stack-name "$STACK" >/dev/null 2>&1; then
+            echo "action=upgrade" >> "$GITHUB_OUTPUT"
+          else
+            echo "action=install" >> "$GITHUB_OUTPUT"
+          fi
 
       # Porth 0.4.31 reads settings 0.4.30's install never wrote (roles.*,
       # tenants.*, directory.*, jwks.*, delegated.*, internal.*): write them
@@ -397,189 +320,18 @@ jobs:
           ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
         run: scripts/porth-settings-apply.sh
 
-      - name: Create change set
+      # PORTH-657: porth-install deploys the release — it checks the stack first
+      # (a stuck rollback, a Lambda deleted outside CloudFormation), refuses to
+      # remove or replace tables, keys, buckets or secrets, and executes the
+      # change set. See scripts/porth-deploy.sh.
+      - name: Deploy Porth (porth-install deploy)
         id: changeset
         env:
-          STACK: ${{ env.EFF_STACK_NAME }}
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
           CFN_EXECUTION_ROLE_ARN: ${{ vars.AWS_CFN_EXECUTION_ROLE_ARN }}
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.preflight.outputs.action }}" = "install" ]; then
-            CS_TYPE="CREATE"
-          else
-            CS_TYPE="UPDATE"
-          fi
-          CHANGE_SET_NAME="porth-${{ steps.preflight.outputs.action }}-$(date -u +%Y%m%d-%H%M%S)"
-
-          PARAMS=( "ParameterKey=Environment,ParameterValue=${{ env.EFF_ENV_NAME }}" )
-
-          # ADR-Z8 (PORTH-530): EMS is a single-environment instance — the authorizer pins
-          # every request to FixedEnvironment and IGNORES the X-Porth-Environment header.
-          #
-          # PORTH-557 (SAR 0.2.0): EnvironmentMode was REMOVED as a parameter. The
-          # presence of a non-empty FixedEnvironment now *is* the mode, so the pair
-          # can no longer disagree and the deploy-time Rule that policed them is gone.
-          # Passing it is not merely redundant — CloudFormation rejects unknown
-          # parameters, so change-set creation fails before anything is touched.
-          PARAMS+=( "ParameterKey=FixedEnvironment,ParameterValue=${{ env.EFF_FIXED_ENV }}" )
-
-          # PORTH-585 — log level, passed on EVERY install so the value is always
-          # explicit in the change set rather than inherited from whatever the last
-          # run happened to leave behind. Both template parameters take the same
-          # value: AuthorizerLogLevel drives the authorizer, ApiLogLevel drives BOTH
-          # the API and the auth-proxy Lambdas, and there is no diagnosis where you
-          # want one of the three turned up and not the others.
-          #
-          # LOG_LEVEL is read at MODULE LOAD (lambdas/*/handler.py), so a change
-          # takes effect on the next cold start, not on the next request. The
-          # env-var update replaces the function config, which forces one anyway.
-          #
-          # This is also what stops a same-version re-install being a no-op: the
-          # change set has a real parameter diff, so it will execute.
-          PARAMS+=( "ParameterKey=AuthorizerLogLevel,ParameterValue=${{ env.EFF_LOG_LEVEL }}" )
-          PARAMS+=( "ParameterKey=ApiLogLevel,ParameterValue=${{ env.EFF_LOG_LEVEL }}" )
-          echo "Log level: ${{ env.EFF_LOG_LEVEL }} (authorizer + api + auth-proxy)"
-
-          # PORTH-655: the browser gateway cache (Porth >= 0.4.16 has the parameter;
-          # CloudFormation rejects an unknown one, so older releases get nothing).
-          if scripts/porth-version-at-least.sh 0.4.16 "${{ env.EFF_PORTH_VERSION }}"; then
-            PARAMS+=( "ParameterKey=BrowserGatewayCacheTtl,ParameterValue=${{ env.EFF_BROWSER_CACHE_TTL }}" )
-            echo "Browser gateway cache: ${{ env.EFF_BROWSER_CACHE_TTL }} s"
-          fi
-
-          # PORTH-669 ruling 3: Porth >= 0.4.30 reads its settings from EMS's
-          # estyn-settings table (infra/terraform/ems-install-once/settings.tf).
-          # The "Write Porth's settings" step below fills it.
-          if scripts/porth-version-at-least.sh 0.4.30 "${{ env.EFF_PORTH_VERSION }}"; then
-            PARAMS+=( "ParameterKey=SettingsTableName,ParameterValue=${ESTYN_SETTINGS_TABLE}" )
-            echo "Settings table: ${ESTYN_SETTINGS_TABLE}"
-          fi
-
-          # PORTH-655: no AuthTestToken. The static-token bypass is gone from Porth
-          # (0.4.14 removes the parameter, so passing it would fail the change set).
-          # GitHubRepoOwner intentionally omitted → CreateDeployRole condition stays false.
-
-          # PORTH-655: no shared host. AcmCertificateArn/ApiDomainName are not passed,
-          # so HasCustomDomain is false and CloudFormation deletes the old
-          # porth-api.{zone} DomainName + ApiMapping. DnsZone (dot-less) is still
-          # passed: the authorizer derives tenant origins from it.
-          if [ -n "${PORTH_DNS_ZONE:-}" ]; then
-            PARAMS+=( "ParameterKey=DnsZone,ParameterValue=${PORTH_DNS_ZONE}" )
-          fi
-          echo "Shared Porth API host: retired (tenant API hosts only)"
-
-          # PORTH-556 (SAR 0.2.0): SpaOrigins was REMOVED as a parameter. The authorizer
-          # DERIVES its Origin allow-list from root_url + environments in the
-          # /porth/auth blob.
-          #
-          # PORTH-588 — this comment used to claim the "Seed OAuth-proxy config blob"
-          # step writes root_url + environments. It never did, and believing it cost a
-          # broken login and a wrong diagnosis ("the blob must predate 0.2.0" — it did
-          # not; it was rewritten on every install, without those keys). Those three
-          # keys are written by the "Conform the auth config blob" step, via
-          # `porth-install auth-config`. The seed step writes spa_origins from
-          # PORTH_SPA_ORIGINS, which is the LEGACY fallback and is only consulted when
-          # root_url is absent.
-          #
-          # PORTH_SPA_ORIGINS_RAW is therefore still required. Passing SpaOrigins as a
-          # parameter would fail change-set creation on an unknown parameter.
-          if [ -z "${PORTH_SPA_ORIGINS_RAW:-}" ]; then
-            echo "::warning::PORTH_SPA_ORIGINS is empty — the cookie path's CSRF/Origin gate will be OFF"
-          else
-            echo "SPA origins (via /porth/auth, no longer a stack parameter): ${PORTH_SPA_ORIGINS_RAW}"
-          fi
-
-          # CFN_EXECUTION_ROLE_ARN is optional. When set, CloudFormation assumes this
-          # role for all resource operations (recommended for least-privilege). When absent,
-          # CloudFormation uses the calling OIDC role (porth-install-role) directly.
-          ROLE_ARGS=()
-          if [ -n "${CFN_EXECUTION_ROLE_ARN:-}" ]; then
-            ROLE_ARGS=("--role-arn" "$CFN_EXECUTION_ROLE_ARN")
-            echo "CloudFormation execution role: $CFN_EXECUTION_ROLE_ARN"
-          else
-            echo "ℹ️  AWS_CFN_EXECUTION_ROLE_ARN not set — CloudFormation will use the calling role directly"
-          fi
-
-          echo "Creating $CS_TYPE change set: $CHANGE_SET_NAME"
-          CHANGE_SET_ID=$(aws cloudformation create-change-set \
-            --stack-name "$STACK" \
-            --change-set-name "$CHANGE_SET_NAME" \
-            --change-set-type "$CS_TYPE" \
-            --template-url "${{ steps.release.outputs.template_url }}" \
-            --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \
-            "${ROLE_ARGS[@]}" \
-            --parameters "${PARAMS[@]}" \
-            --query 'Id' --output text)
-          echo "change_set_id=$CHANGE_SET_ID" >> "$GITHUB_OUTPUT"
-          echo "Created change set: $CHANGE_SET_ID"
-
-          set +e
-          aws cloudformation wait change-set-create-complete --change-set-name "$CHANGE_SET_ID"
-          WAIT_RC=$?
-          set -e
-
-          if [ "$WAIT_RC" -ne 0 ]; then
-            DESCRIBE=$(aws cloudformation describe-change-set \
-              --change-set-name "$CHANGE_SET_ID" \
-              --query '{Status:Status,StatusReason:StatusReason}' --output json 2>/dev/null || echo '{}')
-            echo "$DESCRIBE"
-            REASON=$(echo "$DESCRIBE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("StatusReason") or "")' 2>/dev/null || echo "")
-            if echo "$REASON" | grep -qi "didn't contain changes\|no changes\|No updates"; then
-              echo "✅ Action: NO-OP — stack already at the requested version"
-              echo "no_changes=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "::error::Change set creation failed: $REASON"
-              exit "$WAIT_RC"
-            fi
-          fi
-
-      - name: Inspect change set for destructive DynamoDB actions
-        if: steps.changeset.outputs.no_changes != 'true'
-        run: |
-          set -euo pipefail
-          CHANGES=$(aws cloudformation describe-change-set \
-            --change-set-name "${{ steps.changeset.outputs.change_set_id }}" \
-            --query 'Changes[?ResourceChange.ResourceType==`AWS::DynamoDB::Table`].ResourceChange.{Id:LogicalResourceId,Action:Action,Replacement:Replacement}' \
-            --output json)
-          echo "DynamoDB table changes in change set: $CHANGES"
-          DESTRUCTIVE=$(echo "$CHANGES" | python3 -c 'import json, sys; changes = json.load(sys.stdin) or []; bad = [c for c in changes if c.get("Action") == "Remove" or c.get("Replacement") == "True"]; print(json.dumps(bad))')
-          if [ "$DESTRUCTIVE" != "[]" ]; then
-            echo "::error::Change set would Remove or Replace DynamoDB tables — aborting to protect data (ADR-Z1/Z2)."
-            echo "Destructive changes: $DESTRUCTIVE"
-            exit 1
-          fi
-          echo "✅ No destructive DynamoDB table changes in change set"
-
-      - name: Execute change set
-        env:
-          STACK: ${{ env.EFF_STACK_NAME }}
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.changeset.outputs.no_changes }}" = "true" ]; then
-            echo "No changes — skipping execute."
-            exit 0
-          fi
-          aws cloudformation execute-change-set \
-            --change-set-name "${{ steps.changeset.outputs.change_set_id }}"
-
-          set +e
-          if [ "${{ steps.preflight.outputs.action }}" = "install" ]; then
-            aws cloudformation wait stack-create-complete --stack-name "$STACK"
-          else
-            aws cloudformation wait stack-update-complete --stack-name "$STACK"
-          fi
-          WAIT_RC=$?
-          set -e
-
-          if [ "$WAIT_RC" -ne 0 ]; then
-            echo "::warning::Stack waiter failed (rc=$WAIT_RC) — capturing failed stack events"
-            aws cloudformation describe-stack-events \
-              --stack-name "$STACK" \
-              --query 'StackEvents[?contains(ResourceStatus, `FAILED`)] | [:20].{Time:Timestamp,LogicalId:LogicalResourceId,Status:ResourceStatus,Reason:ResourceStatusReason}' \
-              --output json || true
-            exit "$WAIT_RC"
-          fi
-          echo "✅ Stack $STACK reached terminal state for ${{ steps.preflight.outputs.action }}"
+          AUTHORIZER_PROVISIONED_CONCURRENCY: ${{ inputs.authorizer_provisioned_concurrency || '0' }}
+          RECREATE_MISSING: ${{ inputs.recreate_missing }}
+        run: scripts/porth-deploy.sh
 
       - name: Resolve Porth stack outputs
         id: tables
@@ -1001,7 +753,6 @@ jobs:
             echo "## Porth install/upgrade summary"
             echo ""
             echo "- **Action:** ${{ steps.preflight.outputs.action }}"
-            echo "- **No-op:** ${{ steps.changeset.outputs.no_changes || 'false' }}"
             echo "- **Target version:** ${{ env.EFF_PORTH_VERSION }}"
             echo "- **Stack:** ${{ env.EFF_STACK_NAME }}"
             echo "- **Environment param:** ${{ env.EFF_ENV_NAME }}"
