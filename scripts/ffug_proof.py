@@ -369,12 +369,141 @@ def stage_c(tenants: list[dict]) -> None:
     print(f"     and an envelope for {other} is served narrowed to {other}.")
 
 
+def stage_d(tenants: list[dict]) -> None:
+    """D: the persisted context through a Step Functions execution (2026-11-30).
+
+    ffug's `hash_sfn` starts its state machine with a persisted context in the
+    execution input. Two tasks, a Wait between them, each rebuilding its own
+    Director from `$$.Execution.Input.porthContext`. Checked here, from the
+    execution's output:
+
+    1. both tasks ran for the tenant the envelope named, under the same trace;
+    2. both digests are SHA256(prime : payload) for that tenant's stored prime;
+    3. the first task was refused another tenant's projection;
+    4. with FFUG_SFN_WAIT_SECONDS above 900, the second task ran on a fresh
+       issuance, because the first one had expired during the Wait;
+    5. this runner, which is not ffug's ingress, is refused StartExecution.
+       The execution input is only as trustworthy as that refusal.
+    """
+    import time
+    import uuid
+
+    from botocore.exceptions import ClientError
+    from porth_common.context import build_envelope
+
+    print("\n" + "=" * 72)
+    print("STAGE D - the persisted context through a Step Functions execution")
+    print("=" * 72)
+
+    machine = os.environ.get("FFUG_STATE_MACHINE_ARN", "").strip()
+    if not machine or machine == "None":
+        fail(
+            "FfugHashStateMachineArn is not a stack output.",
+            "The stack predates the Step Functions proof: deploy this branch first.",
+        )
+    wait_seconds = int(os.environ.get("FFUG_SFN_WAIT_SECONDS", "0") or 0)
+
+    row = tenants[0]
+    _, environment, _, tenant_id = row["pk"].split("#")
+    same_env = [r["pk"].split("#")[3] for r in tenants[1:] if r["pk"].split("#")[1] == environment]
+    foreign = same_env[0] if same_env else ""
+    trace_id = f"ffug-sfn-{uuid.uuid4().hex[:16]}"
+
+    print(f"\n  tenant {tenant_id} ({environment}), wait {wait_seconds}s, "
+          f"foreign probe {foreign or '(none - one tenant only)'}")
+
+    envelope = build_envelope(
+        Caller(environment=environment, tenant_id=tenant_id), service_id="ffug", trace_id=trace_id,
+    )
+    response = boto3.client("lambda").invoke(
+        FunctionName=_env("FFUG_FUNCTION_ARN"),
+        Payload=json.dumps(
+            {
+                "porth_context": envelope.to_payload_field(),
+                "operation": "hash_sfn",
+                "payload": {"document": PAYLOAD, "wait_seconds": wait_seconds,
+                            "foreign_tenant": foreign},
+            }
+        ).encode(),
+    )
+    body = json.loads(response["Payload"].read())
+    if response.get("FunctionError") or not body.get("ok"):
+        fail(f"ffug did not start the execution: {json.dumps(body)[:600]}",
+             "state_machine_unavailable  FFUG_STATE_MACHINE_ARN is unset on FfugFunction.",
+             "AccessDenied in the log     FfugFunctionRole lacks states:StartExecution.")
+    execution_arn = body["execution_arn"]
+    print(f"  started {execution_arn.rsplit(':', 1)[-1]} (trace {body['trace_id']})")
+
+    # 5 first: it costs nothing to wait for.
+    sfn = boto3.client("stepfunctions")
+    forged = {"environment": environment, "tenant_id": foreign or "someone-else",
+              "trace_id": "forged"}
+    try:
+        sfn.start_execution(stateMachineArn=machine, input=json.dumps(
+            {"porthContext": forged, "document": PAYLOAD, "wait_seconds": 0, "foreign_tenant": ""}))
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code not in ("AccessDeniedException", "AccessDenied"):
+            fail(f"StartExecution by the runner failed, but not as a refusal: {code}")
+        print("  runner StartExecution with a forged context: refused (AccessDenied)")
+    else:
+        fail("This runner STARTED an execution with a context it wrote itself.",
+             "Only FfugFunctionRole may hold states:StartExecution on the state machine.")
+
+    deadline = time.time() + wait_seconds + 600
+    while True:
+        described = sfn.describe_execution(executionArn=execution_arn)
+        if described["status"] != "RUNNING":
+            break
+        if time.time() > deadline:
+            fail(f"the execution is still RUNNING after {wait_seconds + 600}s.")
+        time.sleep(15)
+    if described["status"] != "SUCCEEDED":
+        fail(f"the execution ended {described['status']}: "
+             f"{described.get('error', '')} {described.get('cause', '')[:400]}")
+
+    output = json.loads(described["output"])
+    first, second = output["first"], output["second"]
+    expected = salt.digest(str(row["prime"]), PAYLOAD)
+    for task in (first, second):
+        print(f"\n  task {task['step']}: tenant {task['tenant_id']} trace {task['trace_id']}")
+        print(f"    digest      {task['digest']}   "
+              f"{'MATCH' if task['digest'] == expected else 'MISMATCH'}")
+        print(f"    credential  {task['credential']['scope']} "
+              f"expires {task['credential']['expires_at']}")
+        if task["tenant_id"] != tenant_id or task["environment"] != environment:
+            fail(f"task {task['step']} ran for {task['environment']}/{task['tenant_id']}, "
+                 f"not {environment}/{tenant_id}.")
+        if task["trace_id"] != trace_id:
+            fail(f"task {task['step']} carried trace {task['trace_id']}, not {trace_id}.")
+        if task["digest"] != expected:
+            fail(f"task {task['step']}'s digest is not SHA256(prime : payload).")
+        if task["credential"]["scope"] != f"{environment}/{tenant_id}":
+            fail(f"task {task['step']} ran on a credential scoped {task['credential']['scope']}.")
+    if not second.get("agrees_with_first"):
+        fail("the second task did not agree with the first.")
+
+    probe = first.get("foreign_probe")
+    print(f"\n  foreign probe ({foreign or '-'}): {probe}")
+    if foreign and probe != "denied":
+        fail(f"the first task read tenant {foreign}'s projection: {probe}.")
+
+    fresh = first["credential"]["expires_at"] != second["credential"]["expires_at"]
+    print(f"  second task's issuance: {'fresh' if fresh else 'the same as the first'}")
+    if wait_seconds > 900 and not fresh:
+        fail("after a Wait longer than an issuance, the second task reused the first's.")
+
+    print(f"\n  -> one execution, two tasks, one tenant and one trace, each Director")
+    print("     rebuilt from the execution input; the runner cannot write that input.")
+
+
 def main() -> None:
     active = stage_a()
     if not active:
         fail("no active tenants to call.")
     stage_b(active)
     stage_c(active)
+    stage_d(active)
 
     print("\n" + "=" * 72)
     print("PROVEN")
@@ -384,6 +513,9 @@ def main() -> None:
     print("     disagree on an identical payload.")
     print("  C. An environment's credentials are refused another environment's")
     print("     rows for the same tenant, and an envelope narrows to its claim.")
+    print("  D. A Step Functions execution carries the persisted context in its")
+    print("     input; each task narrows to that tenant, a foreign read is refused,")
+    print("     and nothing but ffug's ingress may start one.")
     print("\n  NOT proven here: that ffug CANNOT reach another tenant's prime.")
     print("  That is the cross-tenant denial (UAT-3) and needs its own change —")
     print("  assume FfugTenantRole under tenant A's session policy, read B's row,")

@@ -32,6 +32,10 @@ on:
         options:
           - porth-sample
           - porth-dau
+      sfn_wait_seconds:
+        description: 'Stage D: seconds between the two Step Functions tasks (above 900 shows a fresh issuance)'
+        type: string
+        default: '0'
 
 permissions:
   id-token: write
@@ -50,9 +54,9 @@ env:
 
 jobs:
   prove:
-    name: A - seeded from the bus, B - synchronous call, C - environment isolation
+    name: A - seeded from the bus, B - synchronous call, C - environment isolation, D - Step Functions
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     environment: sample-app-deploy
     env:
       PORTH_STACK_NAME: ${{ vars.PORTH_STACK_NAME || 'serverlessrepo-porth-components' }}
@@ -93,6 +97,7 @@ jobs:
           FFUG_FUNCTION_ARN=$(sample_output FfugFunctionArn)
           FFUG_TABLE_NAME=$(sample_output FfugTableName)
           UAT_ROLE_ARN=$(sample_output PorthUatRunnerRoleArn)
+          FFUG_STATE_MACHINE_ARN=$(sample_output FfugHashStateMachineArn)
           PORTH_BRANCH=$(porth_param Environment)
 
           # The signer needs no key named here (porth-common 0.0.18+): it signs with
@@ -125,6 +130,7 @@ jobs:
             echo "FFUG_FUNCTION_ARN=$FFUG_FUNCTION_ARN"
             echo "FFUG_TABLE_NAME=$FFUG_TABLE_NAME"
             echo "UAT_ROLE_ARN=$UAT_ROLE_ARN"
+            echo "FFUG_STATE_MACHINE_ARN=$FFUG_STATE_MACHINE_ARN"
             echo "PORTH_BRANCH=$PORTH_BRANCH"
           } >> "$GITHUB_ENV"
 
@@ -157,6 +163,9 @@ jobs:
         run: aws sts get-caller-identity
 
       - name: Prove it
+        env:
+          # Through env, not spliced into the script: a dispatch input is text.
+          FFUG_SFN_WAIT_SECONDS: ${{ inputs.sfn_wait_seconds || '0' }}
         # `set -o pipefail` is load-bearing, not hygiene. A pipeline's exit
         # status is its LAST command's — `tee` — so without it the script's
         # exit(1) is swallowed and a FAILED proof reports green. Run 32527214822

@@ -86,7 +86,27 @@ TABLE_NAME = os.environ.get("FFUG_TABLE_NAME", "")
 #: row in its own table. Porth owns the crossings; services own their insides.
 WORK_QUEUE_URL = os.environ.get("FFUG_WORK_QUEUE_URL", "")
 
+#: ffug's own state machine (the 2026-11-30 Step Functions proof). Like the queue,
+#: ffug's inside: the execution input is where the persisted context travels, and
+#: only this function's role may write it (states:StartExecution).
+STATE_MACHINE_ARN = os.environ.get("FFUG_STATE_MACHINE_ARN", "")
+
+#: The longest Wait the proof may ask for. Long enough to outlast a narrowed
+#: credential (900 s) so the second task has to be issued a fresh one; short
+#: enough that a typo cannot park an execution for a day.
+MAX_SFN_WAIT_SECONDS = 1800
+
 _sqs = None
+_sfn = None
+
+
+def _states():
+    global _sfn
+    if _sfn is None:
+        import boto3
+
+        _sfn = boto3.client("stepfunctions")
+    return _sfn
 
 
 def _queue():
@@ -585,11 +605,72 @@ def _op_hash_async(args: dict[str, Any], director: FfugDirector) -> dict[str, An
     }
 
 
+def _op_hash_sfn(args: dict[str, Any], director: FfugDirector) -> dict[str, Any]:
+    """Start the hash as a Step Functions execution, with the context in its input.
+
+    The same shape as `hash_async`, on a different carrier. The crossing ends
+    here and what travels is a `PersistedContext`, never the envelope. In a state
+    machine it travels as the execution input, which only `StartExecution` writes
+    and nothing rewrites, and every task reads it from there
+    (`$$.Execution.Input.porthContext`), not from the state flowing between tasks.
+
+    `wait_seconds` puts a Wait between the two tasks. Above 900 s the second task
+    runs after the first task's narrowed credential has expired, so it shows a
+    fresh issuance. `foreign_tenant` names a tenant the first task tries to read
+    and must be refused.
+    """
+    document = args.get("document")
+    if document is None:
+        raise FfugError("missing_payload", "hash_sfn requires a document to hash, under `document`")
+    try:
+        wait_seconds = int(args.get("wait_seconds") or 0)
+    except (TypeError, ValueError):
+        raise FfugError("bad_wait", "wait_seconds must be an integer") from None
+    if not 0 <= wait_seconds <= MAX_SFN_WAIT_SECONDS:
+        raise FfugError("bad_wait", f"wait_seconds must be 0 to {MAX_SFN_WAIT_SECONDS}")
+    foreign_tenant = str(args.get("foreign_tenant") or "").strip()
+    if not STATE_MACHINE_ARN:
+        raise FfugError(
+            "state_machine_unavailable",
+            "FFUG_STATE_MACHINE_ARN is not set - refusing to accept work that "
+            "cannot be started rather than acknowledging and dropping it",
+        )
+
+    _active_projection(director)
+
+    record = PersistedContext.from_director(director)
+    execution = _states().start_execution(
+        stateMachineArn=STATE_MACHINE_ARN,
+        input=json.dumps(
+            {
+                "porthContext": json.loads(record.to_json()),
+                "document": document,
+                "wait_seconds": wait_seconds,
+                "foreign_tenant": foreign_tenant,
+            },
+            separators=(",", ":"),
+        ),
+    )
+    log.info(
+        "ffug.started operation=hash_sfn tenant_id=%s wait_seconds=%d execution=%s trace_id=%s",
+        director.tenant_id, wait_seconds, execution["executionArn"].rsplit(":", 1)[-1],
+        director.async_trace_id,
+    )
+    return {
+        "ok": True,
+        "operation": "hash_sfn",
+        "status": "started",
+        "trace_id": director.async_trace_id,
+        "execution_arn": execution["executionArn"],
+    }
+
+
 _OPS = {
     "echo": _op_echo,
     "get": _op_get,
     "hash": _op_hash,
     "hash_async": _op_hash_async,
+    "hash_sfn": _op_hash_sfn,
     "isolation_probe": _op_isolation_probe,
 }
 

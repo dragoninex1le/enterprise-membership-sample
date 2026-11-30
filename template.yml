@@ -1708,6 +1708,13 @@ Resources:
               - Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt FfugWorkQueue.Arn
+              # The Step Functions proof (2026-11-30): its own state machine,
+              # start only. StartExecution is the write to the carrier, so this
+              # role is the only principal that holds it; the UAT runner reads
+              # executions and is refused this, which the proof checks.
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref FfugHashStateMachine
               - Effect: Allow
                 Action: ssm:GetParameter
                 Resource:
@@ -1757,6 +1764,7 @@ Resources:
           FFUG_TABLE_NAME: !Ref FfugTable
           FFUG_LOG_LEVEL: !Ref FfugLogLevel
           FFUG_WORK_QUEUE_URL: !Ref FfugWorkQueue
+          FFUG_STATE_MACHINE_ARN: !Ref FfugHashStateMachine
       # No Events — ffug is invoked directly (IAM/SigV4), never through a
       # public HTTP route. The internal plane is the whole point.
 
@@ -2012,6 +2020,184 @@ Resources:
             FunctionResponseTypes:
               - ReportBatchItemFailures
 
+  # ── ffug on Step Functions (the 2026-11-30 proof) ─────────────────────────
+  #
+  # The persisted context on a third carrier: a Step Functions execution input.
+  # `hash_sfn` on the request path starts the execution; each task reads the
+  # context from $$.Execution.Input, which StartExecution writes and nothing
+  # rewrites, and narrows its own Director from it. Same tenant role as the
+  # worker, no data access of its own.
+  FfugSfnTaskFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "ffug Step Functions task - narrows per task from the execution input's persisted context. Holds no data access."
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ffug-sfn-task
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !GetAtt FfugTenantRole.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/auth-session-policy/*
+              # No DynamoDB, no KMS, no invoke: it answers nobody but the state
+              # machine, and reads tenant data only through the narrowing.
+
+  FfugSfnTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ems-ffug-sfn-task-${EnvironmentSlot}
+      CodeUri: lambdas/
+      Handler: ffug.sfn_task.handler
+      Runtime: python3.12
+      Timeout: 30
+      MemorySize: 256
+      Role: !GetAtt FfugSfnTaskFunctionRole.Arn
+      Environment:
+        Variables:
+          PORTH_BRANCH: !Ref PorthBranch
+          PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
+          EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
+          PORTH_SERVICE_ID: ffug
+          PORTH_SERVICE_DATA_IDENTITY: !GetAtt FfugTenantRole.Arn
+          PORTH_SERVICE_DATA_SCOPE: !Select [4, !Split ["/", !Ref FfugSessionPolicy]]
+          FFUG_TABLE_NAME: !Ref FfugTable
+          FFUG_LOG_LEVEL: !Ref FfugLogLevel
+
+  FfugHashStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "ffug hash state machine - invokes its task function and nothing else."
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-ffug-sfn-task
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt FfugSfnTaskFunction.Arn
+                  - !Sub '${FfugSfnTaskFunction.Arn}:*'
+
+  FfugHashStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ems-ffug-hash-${EnvironmentSlot}
+      Type: STANDARD
+      Role: !GetAtt FfugHashStateMachineRole.Arn
+      DefinitionSubstitutions:
+        TaskFunctionArn: !GetAtt FfugSfnTaskFunction.Arn
+      Definition:
+        Comment: >-
+          ffug hash on Step Functions. Every task takes porthContext from
+          $$.Execution.Input, never from $: a task's output is the next state's
+          input, and only StartExecution writes the execution input.
+        StartAt: Hash
+        States:
+          Hash:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${TaskFunctionArn}
+              Payload:
+                step: hash
+                porthContext.$: $$.Execution.Input.porthContext
+                document.$: $$.Execution.Input.document
+                foreign_tenant.$: $$.Execution.Input.foreign_tenant
+            ResultSelector:
+              result.$: $.Payload
+            ResultPath: $.first
+            # Named Lambda faults only. States.ALL would retry a refusal, and
+            # the same input is refused the same way every time.
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [PorthContextRefused]
+                ResultPath: $.error
+                Next: Refused
+              - ErrorEquals: [TenantNotActive]
+                ResultPath: $.error
+                Next: TenantGone
+            Next: Wait
+          Wait:
+            Type: Wait
+            # A number, not a context: read from the flowing state, which still
+            # holds the execution input because the task above wrote under $.first.
+            SecondsPath: $.wait_seconds
+            Next: Complete
+          Complete:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${TaskFunctionArn}
+              Payload:
+                step: complete
+                porthContext.$: $$.Execution.Input.porthContext
+                document.$: $$.Execution.Input.document
+                first_digest.$: $.first.result.digest
+            ResultSelector:
+              result.$: $.Payload
+            ResultPath: $.second
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [PorthContextRefused]
+                ResultPath: $.error
+                Next: Refused
+              - ErrorEquals: [TenantNotActive]
+                ResultPath: $.error
+                Next: TenantGone
+            Next: Done
+          Done:
+            Type: Pass
+            Parameters:
+              first.$: $.first.result
+              second.$: $.second.result
+              wait_seconds.$: $.wait_seconds
+            End: true
+          Refused:
+            Type: Fail
+            Error: PorthContextRefused
+            Cause: A task's persisted context would not restore or narrow.
+          TenantGone:
+            Type: Fail
+            Error: TenantNotActive
+            Cause: The tenant has no active projection.
+
   # Role the Components-repo UAT suite assumes to reach ffug in this account
   # (Q13 ruling, 2026-08-05). Unnamed deliberately: the deploy runs with
   # CAPABILITY_IAM, and a named role would require CAPABILITY_NAMED_IAM.
@@ -2070,6 +2256,12 @@ Resources:
               - Effect: Allow
                 Action: lambda:InvokeFunction
                 Resource: !GetAtt FfugFunction.Arn
+              # The Step Functions proof reads the execution ffug started. It
+              # holds no states:StartExecution, and the proof checks it is
+              # refused one: the carrier's write belongs to ffug's ingress alone.
+              - Effect: Allow
+                Action: states:DescribeExecution
+                Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:ems-ffug-hash-${EnvironmentSlot}:*
               # Read-only on the table so UAT journeys can prove isolation and
               # residue-free teardown by inspection. Never write.
               #
@@ -2493,6 +2685,12 @@ Outputs:
       with that key when it stopped claiming to be its own service, so one
       output can no longer speak for both.
     Value: !If [HasFfugRequestSigningKey, 'yes', 'no']
+
+  FfugHashStateMachineArn:
+    Description: >
+      ffug's Step Functions hash (the 2026-11-30 proof). The execution input
+      carries the persisted context; only FfugFunctionRole may start one.
+    Value: !Ref FfugHashStateMachine
 
   FfugTenantRoleArn:
     Description: >
