@@ -145,3 +145,58 @@ resource "aws_iam_role_policy" "porth_install_settings" {
     ]
   })
 }
+
+# Porth 0.4.36: the app deploy (deploy-sample-app.yml) writes two of Porth's
+# settings components after its own stack deploys: the API mapping map
+# (`porth-install routes refresh`, because the stack adds the app's mappings) and
+# the auth-policy index (`policies edit --settings-table`, the app's prefixes).
+# The same table actions as the installer above, read through rows, so no key
+# secret; and estyn-platform-py, where porth-install's settings extra comes from.
+resource "aws_iam_role_policy" "deploy_role_settings" {
+  count = var.deploy_role_name == "" ? 0 : 1
+
+  name = "ems-settings-app-deploy"
+  role = var.deploy_role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "SettingsTablePorthComponents"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:Query",
+          "dynamodb:BatchGetItem",
+          "dynamodb:GetItem",
+          "dynamodb:TransactWriteItems",
+          "dynamodb:PutItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:ConditionCheckItem",
+          "dynamodb:DescribeTable",
+        ]
+        Resource = [
+          aws_dynamodb_table.settings.arn,
+          "${aws_dynamodb_table.settings.arn}/index/*",
+        ]
+      },
+      {
+        Sid      = "CodeArtifactAuthEstynPlatformPy"
+        Effect   = "Allow"
+        Action   = "codeartifact:GetAuthorizationToken"
+        Resource = "arn:aws:codeartifact:us-east-1:${var.codeartifact_owner}:domain/estyn-platform"
+      },
+      {
+        Sid    = "CodeArtifactReadEstynPlatformPy"
+        Effect = "Allow"
+        Action = [
+          "codeartifact:ReadFromRepository",
+          "codeartifact:GetRepositoryEndpoint",
+          "codeartifact:DescribePackageVersion",
+          "codeartifact:ListPackages",
+          "codeartifact:ListPackageVersions",
+        ]
+        Resource = "arn:aws:codeartifact:us-east-1:${var.codeartifact_owner}:repository/estyn-platform/estyn-platform-py"
+      },
+    ]
+  })
+}
