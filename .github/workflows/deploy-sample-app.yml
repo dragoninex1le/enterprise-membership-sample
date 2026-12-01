@@ -597,9 +597,10 @@ jobs:
       - name: Cover the app's prefixes in Porth's policy index
         env:
           # Its own venv: register-permissions above stays on its own pin.
-          # 0.4.26 (Porth 0.4.36): edits the documents where the authorizers read
-          # them, the settings table, as well as SSM.
-          PORTH_INSTALL_POLICIES_VERSION: '0.4.26'
+          # 0.4.27 (Porth 0.4.36): edits the documents where the authorizers read
+          # them, the settings table, as well as SSM. 0.4.26 could not read a
+          # DynamoDB settings table back (Components #478).
+          PORTH_INSTALL_POLICIES_VERSION: '0.4.27'
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           # Every top-level prefix the authorizers see for this app: the browser
           # API's routes and the bearer APIs' mapping keys. A template test keeps
@@ -1103,7 +1104,7 @@ jobs:
       # just added or moved the app's mappings (sample API, tenant API hosts).
       - name: Refresh Porth's API mapping map (porth-install routes refresh)
         env:
-          PORTH_INSTALL_VERSION: '0.4.26'
+          PORTH_INSTALL_VERSION: '0.4.27'
           EFF_PORTH_VERSION: '0.4.36'
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           CA_OWNER: '084847995635'
