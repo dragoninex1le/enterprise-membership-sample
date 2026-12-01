@@ -76,6 +76,20 @@ resource "aws_iam_role_policy" "porth_install_deploy" {
         Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
         Resource = "arn:aws:ecr:${var.aws_region}:${var.codeartifact_owner}:repository/porth"
       },
+      {
+        # Porth >= 0.4.36: `porth-install routes refresh` reads every custom domain
+        # and its API mappings to write the map the authorizers read. Read-only:
+        # GetDomainNames and GetApiMappings. (Components' receiving-account template
+        # grants the install role apigateway:* on its own; this role was not made
+        # from it.)
+        Sid    = "ReadApiMappings"
+        Effect = "Allow"
+        Action = "apigateway:GET"
+        Resource = [
+          "arn:aws:apigateway:${var.aws_region}::/domainnames",
+          "arn:aws:apigateway:${var.aws_region}::/domainnames/*",
+        ]
+      },
     ]
   })
 }

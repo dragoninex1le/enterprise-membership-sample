@@ -94,7 +94,7 @@ run afterwards, and nothing the application deploy does.
 | `aws_dynamodb_table.settings` | `ems-settings`: the application's estyn-settings table, which Porth >= 0.4.30 reads (PORTH-669) |
 | `aws_secretsmanager_secret.settings_key` | `ems-settings/key`: created empty; `porth-install settings apply` puts the private key |
 | `aws_iam_role_policy.porth_install_settings` | what `porth-install-role` needs to write Porth's settings, and to install estyn-settings |
-| `aws_iam_role_policy.porth_install_deploy` | what `porth-install-role` needs for `porth-install deploy`: continue a stuck rollback, look up Porth's Lambdas, and (`recreate_missing`) put a deleted one back |
+| `aws_iam_role_policy.porth_install_deploy` | what `porth-install-role` needs for `porth-install deploy`: continue a stuck rollback, look up Porth's Lambdas, (`recreate_missing`) put a deleted one back, and read the API mappings for `routes refresh` |
 
 ### The settings table is the application's
 
