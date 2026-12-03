@@ -712,17 +712,25 @@ jobs:
           # IAM existence is not checked here (--no-check-iam): this role has no
           # iam:GetRole. A binding naming a role that does not exist fails at the
           # assume, which the authorizer logs by name.
+          # Porth >= 0.4.36: the authorizers read the documents from the settings
+          # table, so they are written there as well as to SSM.
+          SETTINGS=()
+          if scripts/porth-version-at-least.sh 0.4.36 "${{ env.EFF_PORTH_VERSION }}"; then
+            SETTINGS=(--settings-table "$ESTYN_SETTINGS_TABLE")
+          fi
           porth-install policies apply \
             --dir deploy/porth \
             --branch "$ENV" \
             --environments "$ENV_SLOTS" \
             --no-check-iam \
+            "${SETTINGS[@]}" \
             --dry-run
           porth-install policies apply \
             --dir deploy/porth \
             --branch "$ENV" \
             --environments "$ENV_SLOTS" \
-            --no-check-iam
+            --no-check-iam \
+            "${SETTINGS[@]}"
 
           # PORTH-655: the auth test token is gone from Porth. Remove the SSM
           # fallback it was seeded into, if an earlier install left it.
@@ -734,6 +742,13 @@ jobs:
           else
             echo "✅ no /porth/${ENV}/auth-test-token"
           fi
+
+      # Porth >= 0.4.36: the authorizers read API mapping keys from this map, not
+      # from API Gateway. After the stack update, which can add Porth's mappings.
+      - name: Write the API mapping map (porth-install routes refresh)
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+        run: scripts/porth-routes-refresh.sh
 
       - name: Smoke test Porth API
         run: |

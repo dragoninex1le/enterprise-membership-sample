@@ -336,6 +336,30 @@ resource "aws_iam_role_policy" "deploy_role_async_work" {
         ]
       },
       {
+        # CONFIRMED by run 46494932351 (2026-11-30): `states:CreateStateMachine`
+        # denied on ems-ffug-hash-porth-dau. Step Functions was a resource type this
+        # stack had never used (the PORTH-658 Step Functions proof). The whole
+        # lifecycle, as for the queues above: an update reads tags back and a
+        # rollback without DeleteStateMachine strands the stack. iam:PassRole for
+        # the state machine's role is already covered by the stack-role grant.
+        Sid    = "StateMachinesForStack"
+        Effect = "Allow"
+        Action = [
+          "states:CreateStateMachine",
+          "states:UpdateStateMachine",
+          "states:DeleteStateMachine",
+          "states:DescribeStateMachine",
+          "states:ListStateMachineVersions",
+          "states:ListTagsForResource",
+          "states:TagResource",
+          "states:UntagResource",
+        ]
+        # The function naming convention again: ems-ffug-hash-{env}.
+        Resource = [
+          "arn:aws:states:${var.aws_region}:${data.aws_caller_identity.current.account_id}:stateMachine:ems-*",
+        ]
+      },
+      {
         # A SAM `Type: SQS` event compiles to an AWS::Lambda::EventSourceMapping,
         # and those actions are a different family from the lambda:* a function
         # needs. Resource "*" because a mapping is identified by a UUID that

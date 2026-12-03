@@ -47,6 +47,15 @@ params=(
 if [ -n "${PORTH_DNS_ZONE:-}" ]; then
   params+=( --parameter "DnsZone=${PORTH_DNS_ZONE}" )
 fi
+# Porth 0.4.36: tenant settings, once the install-once Terraform has written the
+# key's parameter. Before that the template leaves tenant settings out.
+tenant_settings_param="/porth/${EFF_ENV_NAME}/infra/tenant-settings-key-arn"
+if "$here/porth-version-at-least.sh" 0.4.36 "$EFF_PORTH_VERSION" \
+   && aws ssm get-parameter --name "$tenant_settings_param" >/dev/null 2>&1; then
+  params+=( --parameter "TenantSettingsKeyArnFromSsm=${tenant_settings_param}" )
+else
+  echo "tenant settings: not configured (no ${tenant_settings_param}, or Porth < 0.4.36)"
+fi
 # GitHubRepoOwner is never passed: CreateDeployRole stays false (PORTH-471).
 
 role=()

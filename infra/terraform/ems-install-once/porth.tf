@@ -37,7 +37,10 @@ provider "aws" {
 module "porth_install_once" {
   providers = { aws = aws.porth_install_once }
 
-  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=7e1ec2ed57a659abfb6c46a6b00f5dc88d7d94f8"
+  # porth-v0.4.36: adds the tenant-settings table, its RSA key and
+  # /porth/{branch}/infra/tenant-settings-key-arn (tenant settings). The tag exists
+  # once Porth 0.4.36 is released; apply after the release.
+  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.4.36"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A
   # mismatch deploys cleanly and then cannot find its tables.

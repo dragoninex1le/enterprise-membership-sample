@@ -597,7 +597,11 @@ jobs:
       - name: Cover the app's prefixes in Porth's policy index
         env:
           # Its own venv: register-permissions above stays on its own pin.
-          PORTH_INSTALL_POLICIES_VERSION: '0.4.9'
+          # 0.4.27 (Porth 0.4.36): edits the documents where the authorizers read
+          # them, the settings table, as well as SSM. 0.4.26 could not read a
+          # DynamoDB settings table back (Components #478).
+          PORTH_INSTALL_POLICIES_VERSION: '0.4.27'
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           # Every top-level prefix the authorizers see for this app: the browser
           # API's routes and the bearer APIs' mapping keys. A template test keeps
           # this list equal to what template.yml serves.
@@ -606,10 +610,9 @@ jobs:
           set -euo pipefail
 
           python -m venv .venv-policies
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
-          .venv-policies/bin/pip install --quiet "porth-install==${PORTH_INSTALL_POLICIES_VERSION}"
+          # With its `settings` extra (estyn-settings), which --settings-table needs.
+          ( . .venv-policies/bin/activate && \
+            CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_POLICIES_VERSION" )
           PI=.venv-policies/bin/porth-install
           echo "porth-install $(.venv-policies/bin/pip show porth-install | awk '/^Version:/ {print $2}')"
 
@@ -625,15 +628,15 @@ jobs:
 
           echo "── check ──"
           set +e
-          "$PI" policies check --branch "$PORTH_BRANCH" "${SET[@]}"
+          "$PI" policies check --branch "$PORTH_BRANCH" --settings-table "$ESTYN_SETTINGS_TABLE" "${SET[@]}"
           rc=$?
           set -e
           case "$rc" in
             0) echo "✅ the app's prefixes are already in /porth/${PORTH_BRANCH}/auth-policy/index" ;;
             3)
               echo "── edit ──"
-              "$PI" policies edit --branch "$PORTH_BRANCH" "${SET[@]}"
-              echo "✅ /porth/${PORTH_BRANCH}/auth-policy/index updated; the authorizer reads it within 5 minutes"
+              "$PI" policies edit --branch "$PORTH_BRANCH" --settings-table "$ESTYN_SETTINGS_TABLE" "${SET[@]}"
+              echo "✅ the auth-policy index is updated in the settings table and /porth/${PORTH_BRANCH}/auth-policy/index"
               ;;
             *)
               echo "::error::porth-install policies check exited $rc — the edited index would be invalid; nothing written."
@@ -1096,6 +1099,16 @@ jobs:
       - name: Upsert Route 53 aliases for the tenant API hosts (PORTH-656)
         if: env.TENANT_API_HOSTS == 'true'
         run: scripts/upsert-tenant-api-dns.sh "${{ env.SAM_STACK_NAME }}" "${{ env.DNS_ROOT }}"
+
+      # Porth >= 0.4.36 reads API mapping keys from a stored map, and this stack
+      # just added or moved the app's mappings (sample API, tenant API hosts).
+      - name: Refresh Porth's API mapping map (porth-install routes refresh)
+        env:
+          PORTH_INSTALL_VERSION: '0.4.27'
+          EFF_PORTH_VERSION: '0.4.36'
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
+          CA_OWNER: '084847995635'
+        run: scripts/porth-routes-refresh.sh
 
       - name: Resolve stack outputs
         id: outputs
