@@ -18,6 +18,7 @@ import DashboardPage from './pages/DashboardPage'
 import ARPage from './pages/ARPage'
 import APPage from './pages/APPage'
 import ApprovalsPage from './pages/ApprovalsPage'
+import JobsPage from './pages/JobsPage'
 import UnauthorizedPage from './pages/UnauthorizedPage'
 import OrganizationsPage from './pages/OrganizationsPage'
 import TenantsPage from './pages/TenantsPage'
@@ -79,6 +80,12 @@ export const router = createBrowserRouter([
         element: <ProtectedRoute roles={[CONTROLLER, TENANT_ADMIN, PLATFORM_ADMIN]} />,
         children: [
           { path: 'approvals', element: <ApprovalsPage /> },
+        ],
+      },
+      {
+        element: <ProtectedRoute roles={[CONTROLLER, TENANT_ADMIN]} />,
+        children: [
+          { path: 'jobs', element: <JobsPage /> },
         ],
       },
 

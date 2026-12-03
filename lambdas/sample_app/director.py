@@ -36,6 +36,7 @@ from porth_common.director import Director as PorthDirector
 from porth_common.director import DirectorMiddleware as _BaseDirectorMiddleware
 from porth_common.protocols.cloud_clients import DOCUMENT_STORE
 
+from .jobs import JobsRepository
 from .repository import SampleAppRepository
 
 #: This app's own table. Named from the same environment variable the repository
@@ -132,6 +133,17 @@ class SampleAppDirector(PorthDirector):
                 tenant_id=self.tenant_id,
             )
         return self._repository
+
+    @property
+    def jobs(self) -> JobsRepository:
+        """This tenant's background jobs, on the same narrowed credentials."""
+        if getattr(self, "_jobs", None) is None:
+            self._jobs = JobsRepository(
+                self.table(TABLE_NAME),
+                environment=self.environment,
+                tenant_id=self.tenant_id,
+            )
+        return self._jobs
 
 
 class DirectorMiddleware(_BaseDirectorMiddleware):

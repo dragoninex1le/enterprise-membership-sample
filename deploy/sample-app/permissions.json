@@ -8,6 +8,8 @@
     {"key": "ap.bills.write", "display_name": "Create/Edit Bills", "category": "Accounts Payable", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "approvals.read", "display_name": "View Approvals", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "approvals.write", "display_name": "Approve/Reject", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 20},
+    {"key": "jobs.read", "display_name": "View Jobs", "category": "Jobs", "admin_role": "tenant-admin", "sort_order": 10},
+    {"key": "jobs.run", "display_name": "Run Jobs", "category": "Jobs", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "supplier.invoices.submit", "display_name": "Submit invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "supplier.invoices.read", "display_name": "View own invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30}

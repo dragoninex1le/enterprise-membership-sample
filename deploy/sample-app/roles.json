@@ -23,7 +23,9 @@
       "ar.invoices.read",
       "ap.bills.read",
       "approvals.read",
-      "approvals.write"
+      "approvals.write",
+      "jobs.read",
+      "jobs.run"
     ],
     "supplier": [
       "supplier.invoices.submit",

@@ -209,6 +209,14 @@ Parameters:
       /porth/{branch}/auth-session-policy/*), the event bus name
       (porth-events-{branch}) and the context key alias. NOT the data slot.
 
+  SettingsTableName:
+    Type: String
+    Default: ems-settings
+    Description: >
+      EMS's estyn-settings table (ems-install-once). porth-common 0.0.33 and
+      later read Porth's own settings (component `porth`) from it in every
+      function that uses the persisted context or the internal plane.
+
   PorthEventBusName:
     Type: String
     Default: ''
@@ -1175,6 +1183,10 @@ Resources:
       MemorySize: 256
       Environment:
         Variables:
+          JOBS_STATE_MACHINE_ARN: !Ref JobsStateMachine
+          # Porth's settings, read by porth-common (SettingsReadAccess).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
           EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
           SAMPLE_APP_TABLE_NAME: !Ref SampleAppTable
           AWS_ACCOUNT_ID: !Ref AWS::AccountId
@@ -1301,6 +1313,12 @@ Resources:
                 # ARN and no alias. Both are gone with the identity.
                 Resource: !Ref FfugRequestSigningKeyArn
               - !Ref AWS::NoValue
+            # The write to the carrier: a job's context is trusted because only
+            # this function can start an execution of this state machine.
+            - Sid: StartJobs
+              Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref JobsStateMachine
             - Sid: CallFfug
               Effect: Allow
               Action: lambda:InvokeFunction
@@ -1420,6 +1438,9 @@ Resources:
       Role: !GetAtt SampleAppCallbackFunctionRole.Arn
       Environment:
         Variables:
+          # Porth's settings, read by porth-common (SettingsReadAccess).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
           # The same registered identity the API function uses, and it must be:
           # verify_callback recomputes the correlation hash from the callback's
           # own verified `aud`, which is this string. A second spelling would
@@ -1442,6 +1463,278 @@ Resources:
           # the two cannot disagree about which document is being asked for.
           PORTH_SERVICE_DATA_SCOPE: !Select [4, !Split ["/", !Ref SampleAppCallbackSessionPolicy]]
           # No signing key, deliberately. This end verifies and never mints.
+
+  # ── Porth's settings, for every function porth-common runs in ─────────────
+  #
+  # Read only, and no secretsmanager: no Porth setting is encrypted.
+  SettingsReadAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: porth-settings-read
+      Roles:
+        - !Ref SampleAppFunctionRole
+        - !Ref SampleAppCallbackFunctionRole
+        - !Ref JobsWorkerFunctionRole
+        - !Ref FfugFunctionRole
+        - !Ref FfugWorkerFunctionRole
+        # The ffug proof signs its own envelopes, with porth-common.
+        - !Ref PorthUatRunnerRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:BatchGetItem
+              - dynamodb:GetItem
+            Resource:
+              - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}
+              - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}/index/*
+
+  # ── Background jobs ───────────────────────────────────────────────────────
+  #
+  # POST /sample/jobs writes a row and starts an execution; the state machine
+  # counts the row's numbers in chunks. See README "Background jobs".
+  JobsWorkerFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "Jobs worker - narrows per step from the execution input's persisted context. Holds no data access."
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: jobs-worker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !GetAtt SampleAppTenantRole.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/auth-session-policy/*
+              # No DynamoDB but the settings above, no KMS, no invoke: tenant data
+              # only through the narrowing.
+
+  JobsWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ems-jobs-worker-${EnvironmentSlot}
+      CodeUri: lambdas/
+      Handler: sample_app_jobs.handler.handler
+      Runtime: python3.12
+      Timeout: 30
+      MemorySize: 256
+      Role: !GetAtt JobsWorkerFunctionRole.Arn
+      Environment:
+        Variables:
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
+          PORTH_SERVICE_ID: ffug
+          PORTH_BRANCH: !Ref PorthBranch
+          PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
+          SAMPLE_APP_LOG_LEVEL: !Ref FfugLogLevel
+          EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
+          SAMPLE_APP_TABLE_NAME: !Ref SampleAppTable
+          # The app's own data identity, narrowed by the document its callback
+          # ingress uses: one tenant, rendered from the context and passed inline.
+          PORTH_SERVICE_DATA_IDENTITY: !GetAtt SampleAppTenantRole.Arn
+          PORTH_SERVICE_DATA_SCOPE: !Select [4, !Split ["/", !Ref SampleAppCallbackSessionPolicy]]
+
+  JobsStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "Jobs state machine - invokes the jobs worker and nothing else."
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-jobs-worker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt JobsWorkerFunction.Arn
+
+  JobsStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ems-jobs-${EnvironmentSlot}
+      Type: STANDARD
+      Role: !GetAtt JobsStateMachineRole.Arn
+      DefinitionSubstitutions:
+        WorkerArn: !GetAtt JobsWorkerFunction.Arn
+      Definition:
+        Comment: >-
+          One job. Every step takes porthContext and job_number from
+          $$.Execution.Input, never from $: a step's output is the next state's
+          input, and only StartExecution writes the execution input.
+        StartAt: Start
+        TimeoutSeconds: 1800
+        States:
+          Start:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${WorkerArn}
+              Payload:
+                step: start
+                porthContext.$: $$.Execution.Input.porthContext
+                job_number.$: $$.Execution.Input.job_number
+                execution.$: $$.Execution.Id
+            ResultSelector:
+              result.$: $.Payload
+            Retry:
+              # Lambda's own faults only. A failed calculation or a refused
+              # context fails the same way every time.
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [PorthContextRefused]
+                ResultPath: $.error
+                Next: Refused
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: MarkFailed
+            ResultPath: $.start
+            Next: Chunk
+          Chunk:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${WorkerArn}
+              Payload:
+                step: chunk
+                porthContext.$: $$.Execution.Input.porthContext
+                job_number.$: $$.Execution.Input.job_number
+                execution.$: $$.Execution.Id
+            ResultSelector:
+              result.$: $.Payload
+            Retry:
+              # Lambda's own faults only. A failed calculation or a refused
+              # context fails the same way every time.
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [PorthContextRefused]
+                ResultPath: $.error
+                Next: Refused
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: MarkFailed
+            ResultPath: $.chunk
+            Next: More?
+          More?:
+            Type: Choice
+            Choices:
+              - Variable: $.chunk.result.done
+                BooleanEquals: true
+                Next: Complete
+              - Variable: $.chunk.result.wait_seconds
+                NumericGreaterThan: 0
+                Next: Pause
+            Default: Chunk
+          Pause:
+            Type: Wait
+            SecondsPath: $.chunk.result.wait_seconds
+            Next: Chunk
+          Complete:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${WorkerArn}
+              Payload:
+                step: complete
+                porthContext.$: $$.Execution.Input.porthContext
+                job_number.$: $$.Execution.Input.job_number
+                execution.$: $$.Execution.Id
+            ResultSelector:
+              result.$: $.Payload
+            Retry:
+              # Lambda's own faults only. A failed calculation or a refused
+              # context fails the same way every time.
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [PorthContextRefused]
+                ResultPath: $.error
+                Next: Refused
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.error
+                Next: MarkFailed
+            ResultPath: $.complete
+            Next: Done
+          Done:
+            Type: Succeed
+          MarkFailed:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${WorkerArn}
+              Payload:
+                step: fail
+                porthContext.$: $$.Execution.Input.porthContext
+                job_number.$: $$.Execution.Input.job_number
+                execution.$: $$.Execution.Id
+                error.$: $.error.Error
+                cause.$: $.error.Cause
+            ResultPath: $.failed
+            Retry:
+              # Lambda's own faults only. A failed calculation or a refused
+              # context fails the same way every time.
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [PorthContextRefused]
+                ResultPath: $.error
+                Next: Refused
+            Next: Failed
+          Failed:
+            Type: Fail
+            # What went wrong, as the step reported it.
+            ErrorPath: $.error.Error
+            CausePath: $.error.Cause
+          Refused:
+            Type: Fail
+            Error: PorthContextRefused
+            Cause: The job's persisted context would not restore or narrow.
 
   # ── Sample app EventBridge consumer Lambda ────────────────────────────────
 
@@ -1728,6 +2021,9 @@ Resources:
       Role: !GetAtt FfugFunctionRole.Arn
       Environment:
         Variables:
+          # Porth's settings, read by porth-common (SettingsReadAccess).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
           # The two axes, kept apart on purpose. PORTH_BRANCH addresses
           # CONFIGURATION — which /porth/{branch}/… tree this reads.
           # EMS_ENVIRONMENT_SLOT addresses DATA and names every resource.
@@ -1978,6 +2274,9 @@ Resources:
       Role: !GetAtt FfugWorkerFunctionRole.Arn
       Environment:
         Variables:
+          # Porth's settings, read by porth-common (SettingsReadAccess).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
           PORTH_BRANCH: !Ref PorthBranch
           # PORTH-623 — the library's own level. Which key signed and which
           # key verified are porth_common's lines, and a per-package logger
@@ -2493,6 +2792,10 @@ Outputs:
       with that key when it stopped claiming to be its own service, so one
       output can no longer speak for both.
     Value: !If [HasFfugRequestSigningKey, 'yes', 'no']
+
+  JobsStateMachineArn:
+    Description: Background jobs. Only the sample app's API function may start one.
+    Value: !Ref JobsStateMachine
 
   FfugTenantRoleArn:
     Description: >
