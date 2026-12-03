@@ -246,10 +246,13 @@ def test_the_request_serving_function_holds_no_standing_table_grant():
         "kms:DescribeKey",
         "lambda:InvokeFunction",
         "ssm:GetParameter",
+        # Starts a background job (jobs.run). No data in it: the worker narrows
+        # for the tenant in the context this function writes.
+        "states:StartExecution",
     }, (
         f"SampleAppFunction's standing grants changed: {sorted(granted)}. Only "
-        f"minting context, invoking ffug, and reading the two documents that "
-        f"resolve the internal plane are allowed here — everything else a "
+        f"minting context, invoking ffug, starting a job, and reading the two "
+        f"documents that resolve the internal plane are allowed here — everything else a "
         f"request needs comes from the credentials the authorizer minted for "
         f"it, and a grant underneath those makes the narrowing advisory."
     )

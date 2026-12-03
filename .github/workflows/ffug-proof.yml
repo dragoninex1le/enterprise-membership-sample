@@ -141,6 +141,7 @@ jobs:
           aws codeartifact login --tool pip \
             --domain porth --domain-owner 084847995635 \
             --repository porth-py --region "$AWS_REGION"
+          scripts/pip-estyn-platform-index.sh
           python -m pip install --quiet -r lambdas/requirements.txt
 
       # The identity that actually runs the proof. This is the one holding
@@ -157,6 +158,10 @@ jobs:
         run: aws sts get-caller-identity
 
       - name: Prove it
+        env:
+          # The proof signs its own envelopes, so it reads Porth's settings.
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
         # `set -o pipefail` is load-bearing, not hygiene. A pipeline's exit
         # status is its LAST command's — `tee` — so without it the script's
         # exit(1) is swallowed and a FAILED proof reports green. Run 32527214822

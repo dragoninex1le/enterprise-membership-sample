@@ -84,6 +84,7 @@ jobs:
           aws codeartifact login --tool pip \
             --domain porth --domain-owner 084847995635 \
             --repository porth-py --region "$AWS_REGION"
+          scripts/pip-estyn-platform-index.sh
 
       - name: Install test dependencies
         working-directory: lambdas

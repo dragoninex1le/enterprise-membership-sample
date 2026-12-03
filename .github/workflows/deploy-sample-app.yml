@@ -739,6 +739,7 @@ jobs:
           aws codeartifact login --tool pip \
             --domain porth --domain-owner 084847995635 \
             --repository porth-py --region "$AWS_REGION"
+          scripts/pip-estyn-platform-index.sh
 
       # PORTH-612 — sample_app/tests too, not just ffug. Those tests assert the
       # things this deploy is otherwise free to break silently: that the app's API
@@ -758,12 +759,12 @@ jobs:
           # dependency; this way the tests run against the same set the Lambda
           # will. porth-common is in it, which is why the CodeArtifact login now
           # comes first (PORTH-614).
-          python -m pip install --quiet -r requirements.txt pytest pyyaml
+          python -m pip install --quiet -r requirements.txt pytest pyyaml "moto[dynamodb]"
           # PORTH-621 — sample_app_callback/tests as well. That ingress is the
           # only place the correlation check runs, and it is a package no other
           # path collects: a test directory nothing invokes is a test directory
           # that passes.
-          python -m pytest ffug/tests sample_app/tests sample_app_callback/tests -q
+          python -m pytest ffug/tests sample_app/tests sample_app_callback/tests sample_app_jobs/tests -q
 
       # The supplier portal (supplier_portal/) deploys with its own porth-common
       # (>=0.0.22, for Porth's delegated mint), which cannot share an environment with
@@ -898,6 +899,7 @@ jobs:
           OPTIONAL+=("TenantApiHosts=${TENANT_API_HOSTS}")
           # PORTH-658, from deploy/porth/environments.json (mint_warm). Always passed.
           OPTIONAL+=("PorthMintWarm=${PORTH_MINT_WARM:-0}")
+          OPTIONAL+=("SettingsTableName=${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}")
           if [ -n "${PORTH_HTTP_API_ID:-}" ]; then
             OPTIONAL+=("PorthHttpApiId=${PORTH_HTTP_API_ID}")
           fi

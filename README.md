@@ -71,6 +71,51 @@ Typical order after a reset:
 Reset Dev Environment → Porth — seed testbed tenants → E2E Tests
 ```
 
+## Background jobs
+
+A small job system on Step Functions (`ems-jobs-{slot}`): the Jobs page, for tenant admins and
+controllers. A job divides 1,000 by each number in a set, adds up the results and counts as it
+goes. A 0 in the set is an impossible calculation, so the job fails there.
+
+```
+POST /sample/jobs   row #12 (queued) -> StartExecution(porthContext, job_number)
+
+Start -> Chunk (10 numbers) -> More? -> (Pause, once) -> Chunk ... -> Complete     row: done
+any error -> MarkFailed (row: failed) -> Failed            execution: FAILED
+PorthContextRefused -> Refused                             execution: FAILED
+```
+
+| | |
+|---|---|
+| API | `lambdas/sample_app/routers/jobs.py`: `POST /sample/jobs` (`jobs.run`), `GET /sample/jobs` and `GET /sample/jobs/{number}` (`jobs.read`) |
+| Rows | `lambdas/sample_app/jobs.py`: `JOB#{number}` in the tenant's own partition, numbered from 1 in each tenant |
+| Worker | `lambdas/sample_app_jobs/handler.py`: one step of one job per invocation |
+| Page | `frontend/src/pages/JobsPage.tsx`: polls every 2 seconds only while a job is queued or running |
+
+**The tenant.** The execution input carries Porth's persisted context. Each step reads it from
+`$$.Execution.Input`, which only StartExecution writes, and builds its own Director from it
+(`porth_common.director.step_functions.task_director`). The worker's role reaches no tenant data
+without that narrowing. Only the API function may start an execution.
+
+**A failed job** leaves three signals:
+
+1. One ERROR line in `/aws/lambda/ems-jobs-worker-{slot}`:
+   `{"event": "job_failed", "job", "error", "message", "position", "tenant_id", "environment", "trace_id"}`
+2. The worker's Lambda `Errors` metric.
+3. The state machine's `ExecutionsFailed` metric.
+
+An execution is limited to 30 minutes. One that reaches the limit is stopped by Step Functions
+and cannot mark its row, so the page shows a job still queued or running after 35 minutes as
+`stalled`. There is no schedule: a job runs only when someone runs it.
+
+## porth-common and Porth's settings
+
+From porth-common 0.0.33 the persisted context and the internal plane read Porth's settings from
+EMS's settings table (`SettingsTableName`, created by `ems-install-once`). The functions that use
+them get `ESTYN_SETTINGS_PROVIDER`, `ESTYN_SETTINGS_TABLE` and read access (`SettingsReadAccess`),
+and `estyn-settings` comes from `estyn-platform-py`, so the workflows give pip both indexes
+(`scripts/pip-estyn-platform-index.sh`).
+
 ## Configuration
 
 Set on the GitHub Environment named above, not at repo level unless stated.

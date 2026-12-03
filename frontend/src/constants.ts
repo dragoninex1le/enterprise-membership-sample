@@ -13,6 +13,8 @@ export const PERMISSIONS = {
   AP_BILLS_WRITE: 'ap.bills.write',
   APPROVALS_READ: 'approvals.read',
   APPROVALS_WRITE: 'approvals.write',
+  JOBS_READ: 'jobs.read',
+  JOBS_RUN: 'jobs.run',
 } as const
 
 export const SAMPLE_ROLES = {

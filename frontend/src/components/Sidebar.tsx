@@ -30,6 +30,7 @@ export default function Sidebar() {
   const canSeeAR = useHasRole(AR_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeAP = useHasRole(AP_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeApprovals = useHasRole(CONTROLLER, TENANT_ADMIN)
+  const canSeeJobs = useHasRole(CONTROLLER, TENANT_ADMIN)
 
   return (
     <nav className="w-56 bg-white border-r border-gray-200 flex flex-col py-4 shrink-0">
@@ -80,6 +81,11 @@ export default function Sidebar() {
             {canSeeApprovals && (
               <NavLink to="/approvals" className={linkClass}>
                 <span>✅</span>Approvals
+              </NavLink>
+            )}
+            {canSeeJobs && (
+              <NavLink to="/jobs" className={linkClass}>
+                <span>⚙️</span>Jobs
               </NavLink>
             )}
 
