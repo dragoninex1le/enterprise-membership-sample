@@ -899,6 +899,12 @@ jobs:
           OPTIONAL+=("TenantApiHosts=${TENANT_API_HOSTS}")
           # PORTH-658, from deploy/porth/environments.json (mint_warm). Always passed.
           OPTIONAL+=("PorthMintWarm=${PORTH_MINT_WARM:-0}")
+          # PORTH-696. The /supplierlink page's simulator API, for the UI's CSP
+          # connect-src (origin only). Only when the slot has the simulator.
+          SIM_ORIGIN=$(bash supplierlink_sim/scripts/sim-origin.sh)
+          if [ -n "$SIM_ORIGIN" ]; then
+            OPTIONAL+=("SupplierLinkSimOrigin=${SIM_ORIGIN}")
+          fi
           OPTIONAL+=("SettingsTableName=${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}")
           if [ -n "${PORTH_HTTP_API_ID:-}" ]; then
             OPTIONAL+=("PorthHttpApiId=${PORTH_HTTP_API_ID}")
