@@ -2436,6 +2436,50 @@ Resources:
         SigningBehavior: always
         SigningProtocol: sigv4
 
+  # PORTH-696 — the UI's security headers (PORTH-494 testbed: HSTS of at least
+  # 180 days, a CSP, frame options, nosniff). On the DEFAULT behaviour only: it
+  # serves the SPA. The API behaviours exist only on a shared-host slot and
+  # carry what Porth and the app answer.
+  #
+  # The CSP fits what the SPA does. Its scripts and styles are its own bundle
+  # (style-src keeps 'unsafe-inline' for component inline styles); it calls its
+  # API on its own slot's API hosts — {tenant}.api.{slot}.… or api.{slot}.… on a
+  # tenant-API-host slot, same-origin on a shared-host one — so connect-src is
+  # 'self' plus any host under this slot's apex. Sign-in and sign-out are
+  # full-page navigations, which CSP does not restrict. Nothing may frame it.
+  UiSecurityHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub ems-ui-security-headers-${EnvironmentSlot}
+        Comment: !Sub EMS Admin UI security headers - ${EnvironmentSlot}
+        SecurityHeadersConfig:
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 63072000 # 2 years
+            IncludeSubdomains: true
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: strict-origin-when-cross-origin
+            Override: true
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: !Sub >-
+              default-src 'self';
+              script-src 'self';
+              style-src 'self' 'unsafe-inline';
+              img-src 'self' data: https:;
+              font-src 'self' data:;
+              connect-src 'self' https://*.${CloudFrontApexAlias};
+              frame-ancestors 'none';
+              base-uri 'self';
+              form-action 'self' https://*.${CloudFrontApexAlias};
+              object-src 'none'
+            Override: true
+
   CloudFrontDistribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -2475,6 +2519,8 @@ Resources:
           ViewerProtocolPolicy: redirect-to-https
           # CachingOptimized managed policy
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          # PORTH-696 — HSTS, CSP, frame options, nosniff (UiSecurityHeadersPolicy).
+          ResponseHeadersPolicyId: !Ref UiSecurityHeadersPolicy
           AllowedMethods: [GET, HEAD, OPTIONS]
           CachedMethods: [GET, HEAD]
           Compress: true
