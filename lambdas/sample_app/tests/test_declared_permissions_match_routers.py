@@ -78,7 +78,7 @@ def test_the_declaration_is_one_register_permissions_accepts():
     """The shape porth-install's AppPermissionFile validates (extra keys forbidden),
     checked here so a typo fails CI rather than the deploy."""
     doc = _declaration()
-    assert set(doc) == {"namespace", "permissions"}
+    assert set(doc) <= {"namespace", "permissions", "features"} and {"namespace", "permissions"} <= set(doc)
     assert doc["namespace"] == "sample-app"
     allowed = {"key", "display_name", "category", "admin_role", "description",
                "icon_hint", "sort_order"}
@@ -108,3 +108,20 @@ def test_only_the_controller_can_approve():
     authors = {n for n, g in roles.items() if {"ar.invoices.write", "ap.bills.write"} & set(g)}
     assert approvers == {"controller"}
     assert not approvers & authors
+
+
+def test_every_feature_gates_declared_permissions():
+    """porth-common's FeatureDefinition (extra keys forbidden): each feature names
+    only keys this file declares, and the key is the shape Porth accepts."""
+    import re as _re
+
+    declared = _declared()
+    allowed = {"key", "display_name", "description", "permissions", "enable_permission"}
+    features = _declaration().get("features", [])
+    keys = [f["key"] for f in features]
+    assert len(keys) == len(set(keys)), "a feature is declared twice"
+    for f in features:
+        assert set(f) <= allowed, f"{f['key']}: unknown fields {sorted(set(f) - allowed)}"
+        assert _re.match(r"^[a-z0-9][a-z0-9._-]{0,63}$", f["key"]), f["key"]
+        assert f["display_name"] and f["permissions"]
+        assert set(f["permissions"]) <= declared, f"{f['key']} gates undeclared {sorted(set(f['permissions']) - declared)}"

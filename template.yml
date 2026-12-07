@@ -218,6 +218,16 @@ Parameters:
       /porth/{branch}/auth-session-policy/*), the event bus name
       (porth-events-{branch}) and the context key alias. NOT the data slot.
 
+  PorthTenantSettingsAccessPolicyArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Porth tranche item 2. The Porth stack's TenantSettingsAccessPolicyArn output
+      (porth-tenant-settings-access-{branch}; Porth >= 0.4.36 deployed with
+      TenantSettingsKeyArnFromSsm). Attached to SampleAppTenantRole as its tenant
+      settings ceiling. Empty: the app deploys without tenant settings and
+      /sample/settings answers 503.
+
   SettingsTableName:
     Type: String
     Default: ems-settings
@@ -346,6 +356,9 @@ Parameters:
       request assumes the app's role.
 
 Conditions:
+
+  # Porth tranche item 2: the Porth install has tenant settings (its access policy exists).
+  HasTenantSettings: !Not [!Equals [!Ref PorthTenantSettingsAccessPolicyArn, '']]
 
   # PORTH-696. The /supplierlink test page calls the simulator's own API host.
   HasSupplierLinkSim: !Not [!Equals [!Ref SupplierLinkSimOrigin, '']]
@@ -1018,6 +1031,12 @@ Resources:
             Principal:
               AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
             Action: sts:AssumeRole
+      # Porth tranche item 2 — the tenant-settings ceiling (any tenant), Porth's own
+      # managed policy (INSTALL §3f step 3). Which tenant is SampleAppSessionPolicy's.
+      ManagedPolicyArns: !If
+        - HasTenantSettings
+        - [!Ref PorthTenantSettingsAccessPolicyArn]
+        - !Ref AWS::NoValue
       Policies:
         - PolicyName: AppTableCeiling
           PolicyDocument:
@@ -1138,6 +1157,35 @@ Resources:
               # braces produce a better error.
               StringEquals:
                 aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+          # Porth tranche item 2 — tenant settings, narrowed as INSTALL §3f step 4
+          # says: this tenant's partition of Porth's settings table, this tenant's
+          # data-key secret, and the install key (a data key it unwraps is reachable
+          # only through the tenant's secret). Harmless where the ceiling lacks them.
+          - Sid: OneTenantsSettings
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:Query
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+            Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthBranch}
+            Condition:
+              ForAllValues:StringLike:
+                dynamodb:LeadingKeys:
+                  - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}"
+          - Sid: OneTenantsDataKey
+            Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/${PorthBranch}/tenant-data-key/${!aws:PrincipalTag/porth-env}/${!aws:PrincipalTag/porth-tenant}-*"
+          - Sid: TenantSettingsInstallKey
+            Effect: Allow
+            Action:
+              - kms:Decrypt
+              - kms:GetPublicKey
+            Resource: "*"
 
   # API Gateway assumes this to call Porth's authorizer, which lives in another
   # stack. Scoped to that one function ARN and nothing else.
@@ -1196,6 +1244,8 @@ Resources:
       Environment:
         Variables:
           JOBS_STATE_MACHINE_ARN: !Ref JobsStateMachine
+          # Porth tranche item 2 — Porth's tenant-settings table (install-once).
+          PORTH_TENANT_SETTINGS_TABLE: !Sub porth-tenant-settings-${PorthBranch}
           # Porth's settings, read by porth-common (SettingsReadAccess).
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
@@ -1360,6 +1410,13 @@ Resources:
                 # load and nothing here about services this call does not
                 # involve.
                 - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
+            # Porth tranche item 2 — the tenant-settings install key's ARN is read on
+            # the function's own role (porth-common reads it as configuration); the
+            # data itself only on the request's narrowed credentials.
+            - Sid: TenantSettingsKeyArn
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/infra/tenant-settings-key-arn
       Events:
         ApiProxy:
           Type: HttpApi

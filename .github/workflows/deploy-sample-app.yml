@@ -507,6 +507,17 @@ jobs:
           echo "✅ Environment  (data axis)   = ${{ env.ENVIRONMENT_SLOT }} (from the ref)"
           echo "✅ Porth event bus            = $PORTH_EVENT_BUS"
 
+          # Porth tranche item 2: tenant settings. Present only where Porth >= 0.4.36
+          # was deployed with TenantSettingsKeyArnFromSsm; absent, the app deploys
+          # without them and /sample/settings answers 503.
+          TENANT_SETTINGS_POLICY=$(get_output TenantSettingsAccessPolicyArn || true)
+          if [ -n "$TENANT_SETTINGS_POLICY" ] && [ "$TENANT_SETTINGS_POLICY" != "None" ]; then
+            echo "PORTH_TENANT_SETTINGS_POLICY=$TENANT_SETTINGS_POLICY" >> $GITHUB_ENV
+            echo "✅ Tenant settings access     = $TENANT_SETTINGS_POLICY"
+          else
+            echo "::warning::$STACK has no TenantSettingsAccessPolicyArn output - /sample/settings will answer 503"
+          fi
+
       # ── The app's own permissions (PORTH-610) ────────────────────────────────
       # These belong here, not in the Porth install. Porth owns the
       # porth-platform and porth-tenant namespaces; anything this app enforces
@@ -531,7 +542,9 @@ jobs:
       - name: Register the app's own Porth permissions
         env:
           # porth-install is a tool, pinned like every other. Bump deliberately.
-          PORTH_INSTALL_VERSION: '0.4.5'
+          # 0.4.27 (Porth 0.4.36): register-permissions also writes the file's
+          # `features` (the tenant-settings feature); 0.4.5 predates them.
+          PORTH_INSTALL_VERSION: '0.4.27'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
         run: |
           set -euo pipefail
@@ -904,6 +917,9 @@ jobs:
           SIM_ORIGIN=$(bash supplierlink_sim/scripts/sim-origin.sh)
           if [ -n "$SIM_ORIGIN" ]; then
             OPTIONAL+=("SupplierLinkSimOrigin=${SIM_ORIGIN}")
+          fi
+          if [ -n "${PORTH_TENANT_SETTINGS_POLICY:-}" ]; then
+            OPTIONAL+=("PorthTenantSettingsAccessPolicyArn=${PORTH_TENANT_SETTINGS_POLICY}")
           fi
           OPTIONAL+=("SettingsTableName=${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}")
           if [ -n "${PORTH_HTTP_API_ID:-}" ]; then

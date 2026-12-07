@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from supplier_portal import CONNECTOR, assertion, porth_session, trace
 from supplier_portal.links import ClaimedByAnotherTenant, Links
@@ -45,6 +46,10 @@ MANAGE = "suppliers.manage"
 
 class SessionRequest(BaseModel):
     assertion: str = Field(min_length=1, max_length=4096)
+    # How long the connector wants the session to last (Porth ≥ 0.4.36's mint ttl_seconds).
+    # Porth clamps a request above its other bounds - the host credential's expiry among
+    # them - and refuses one below delegated.min_session_seconds (ttl_below_minimum).
+    ttl_seconds: StrictInt | None = Field(default=None, gt=0)
 
 
 class LinkRequest(BaseModel):
@@ -186,12 +191,15 @@ def build() -> FastAPI:
             return JSONResponse({"error": "porth_unavailable"}, status_code=503)
 
         trace.event("session.context_ok", tenant=record.tenant_id)
-        outcome = porth_session.request_session(record, contact, call=transport, warming=warming)
+        outcome = porth_session.request_session(record, contact, call=transport, warming=warming,
+                                                ttl_seconds=body.ttl_seconds)
         trace.event("session.outcome", granted=outcome.granted, status=outcome.status, code=outcome.code or None)
         if not outcome.granted:
             return JSONResponse({"error": outcome.code}, status_code=outcome.status)
+        # expires_in: what the connector got, in seconds from now, beside the absolute time.
         return {"token": outcome.token, "session_id": outcome.session_id,
-                "expires_at": outcome.expires_at, "api_base_url": outcome.api_base_url or None}
+                "expires_at": outcome.expires_at, "expires_in": max(0, outcome.expires_at - int(time.time())),
+                "api_base_url": outcome.api_base_url or None}
 
     @api.get("/sample/suppliers/link")
     def show(who: Any = Depends(tenant_admin), store: Links = Depends(links)) -> Any:

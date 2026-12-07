@@ -57,6 +57,7 @@ ANSWER_STATUS = {
     "tenant_not_active": 403,
     "platform_tenant_refused": 403,
     "duplicate_reference": 409,
+    "ttl_below_minimum": 422,
     "rate_limited": 429,
 }
 
@@ -74,7 +75,7 @@ class Outcome:
     api_base_url: str = ""
 
 
-def request_body(contact: SupplierContact) -> dict[str, Any]:
+def request_body(contact: SupplierContact, ttl_seconds: int | None = None) -> dict[str, Any]:
     return {
         "connector_type": contact.connector,
         # Porth names the delegated principal {connector}:{external_id}; a contact id
@@ -89,6 +90,7 @@ def request_body(contact: SupplierContact) -> dict[str, Any]:
         "store_external_id": contact.supplier,
         **({"role_claim": contact.role} if contact.role else {}),
         **({"permission_claims": list(contact.permissions)} if contact.permissions else {}),
+        **({"ttl_seconds": ttl_seconds} if ttl_seconds is not None else {}),
     }
 
 
@@ -123,7 +125,7 @@ def _warm(send, record: Any, connector_type: str) -> None:
 
 
 def request_session(record: Any, contact: SupplierContact, *, call=None,
-                    warming: Future | None = None) -> Outcome:
+                    warming: Future | None = None, ttl_seconds: int | None = None) -> Outcome:
     """Ask Porth. ``call`` is the transport (tests replace it); by default porth-common's.
     ``warming`` is the warm call started for this login: the mint waits for it first."""
     if warming is not None:
@@ -131,14 +133,15 @@ def request_session(record: Any, contact: SupplierContact, *, call=None,
         done, _ = wait([warming], timeout=WARM_WAIT_SECONDS)  # never raises, never cancels
         trace.event("warm.waited", done=bool(done), ms=round((time.monotonic() - started) * 1000, 1))
     send = call or _over_internal_plane
-    body = request_body(contact)
+    body = request_body(contact, ttl_seconds)
     # The request carries no secret: ids, the reference, the host's words, expiry.
     trace.event("mint.request", service=SERVICE, tenant=record.tenant_id, **{
         "connector_type": body["connector_type"], "external_id": body["external_id"],
         "reference": body["verification"]["reference"], "role_claim": body.get("role_claim"),
         "permission_claims": body.get("permission_claims"),
         "store_external_id": body["store_external_id"],
-        "host_credential_expires_at": body["host_credential_expires_at"]})
+        "host_credential_expires_at": body["host_credential_expires_at"],
+        "ttl_seconds": body.get("ttl_seconds")})
     started = time.monotonic()
     try:
         answer = send(record, body)

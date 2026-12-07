@@ -10,8 +10,15 @@
     {"key": "approvals.write", "display_name": "Approve/Reject", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "jobs.read", "display_name": "View Jobs", "category": "Jobs", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "jobs.run", "display_name": "Run Jobs", "category": "Jobs", "admin_role": "tenant-admin", "sort_order": 20},
+    {"key": "settings.read", "display_name": "View tenant settings", "category": "Settings", "admin_role": "tenant-admin", "sort_order": 10},
+    {"key": "settings.write", "display_name": "Change tenant settings", "category": "Settings", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "supplier.invoices.submit", "display_name": "Submit invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "supplier.invoices.read", "display_name": "View own invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30}
+  ],
+  "features": [
+    {"key": "tenant-settings", "display_name": "Tenant settings",
+     "description": "The tenant's own settings, sensitive values sealed per tenant. Off until a platform admin turns it on for the tenant.",
+     "permissions": ["settings.read", "settings.write"]}
   ]
 }
