@@ -544,7 +544,9 @@ jobs:
           # porth-install is a tool, pinned like every other. Bump deliberately.
           # 0.4.27 (Porth 0.4.36): register-permissions also writes the file's
           # `features` (the tenant-settings feature); 0.4.5 predates them.
-          PORTH_INSTALL_VERSION: '0.4.27'
+          # 0.4.28 (Porth 0.4.39): also writes the file's `tenant_settings` into
+          # the tenant settings catalogue in ESTYN_SETTINGS_TABLE.
+          PORTH_INSTALL_VERSION: '0.4.28'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
           # 0.4.21+ takes the tenant-admin role's name from Porth's settings
           # (roles.tenant_admin), so it needs the table they live in and the

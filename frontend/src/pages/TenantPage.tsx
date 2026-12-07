@@ -56,6 +56,7 @@ export default function TenantPage() {
         <NavLink to={tenantPagePath(tenantId, 'roles')} className={tabClass}>Roles</NavLink>
         <NavLink to={tenantPagePath(tenantId, 'claim-mapping')} className={tabClass}>Claim mapping</NavLink>
         <NavLink to={tenantPagePath(tenantId, 'features')} className={tabClass}>Features</NavLink>
+        <NavLink to={tenantPagePath(tenantId, 'settings')} className={tabClass}>Settings</NavLink>
       </nav>
 
       <Outlet />

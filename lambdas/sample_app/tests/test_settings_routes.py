@@ -2,22 +2,35 @@
 
 API Gateway events through the real handler, as test_supplier_routes does. The
 store is a stand-in keyed by the Director's own tenant: the routes never name a
-tenant, so what one tenant writes another cannot read through them.
+tenant, so what one tenant writes another cannot read through them. What a caller
+may read and change is porth-common's own TenantSettingsAccess, over the catalogue
+built from this app's permission file, so these tests prove the declarations in
+deploy/sample-app/permissions.json, not a copy of them.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
+from porth_common import tenant_settings_catalogue as catalogue
 from porth_common.tenant_settings import MASK, Setting, SettingNotFound, TenantSettingsError
 
 from sample_app import handler
 from sample_app.director import SampleAppDirector
 
 HOST = "acme.api.porth-dau.ems.estynsoftware.cloud"
-BOTH = ("settings.read", "settings.write")
+BOTH = ("settings.read", "settings.write", "settings.secrets.reveal")
+PERMISSION_FILE = Path(__file__).resolve().parents[3] / "deploy" / "sample-app" / "permissions.json"
+
+
+def declared() -> catalogue.Catalogue:
+    raw = json.loads(PERMISSION_FILE.read_text())
+    document = catalogue.merge(catalogue.empty_document(), raw["namespace"],
+                               catalogue.definitions_from(raw["tenant_settings"]))
+    return catalogue.Catalogue.from_document(document)
 
 
 class FakeStore:
@@ -33,6 +46,7 @@ class FakeStore:
 class Bound:
     def __init__(self, store: FakeStore, environment: str, tenant: str, actor: str) -> None:
         self.store, self.env, self.tenant, self.actor = store, environment, tenant, actor
+        self.environment, self.tenant_id = environment, tenant
 
     def _k(self, key: str) -> tuple[str, str, str]:
         return (self.env, self.tenant, key)
@@ -63,8 +77,10 @@ class Bound:
 @pytest.fixture
 def store(monkeypatch) -> FakeStore:
     fake = FakeStore()
-    monkeypatch.setattr(SampleAppDirector, "tenant_settings",
-                        property(lambda self: fake.bound(self.environment, self.tenant_id, self.user_id)))
+    cat = declared()
+    monkeypatch.setattr(SampleAppDirector, "tenant_settings", property(
+        lambda self: catalogue.TenantSettingsAccess(
+            fake.bound(self.environment, self.tenant_id, self.user_id), cat, self.can_perform, "tenant")))
     asyncio.set_event_loop(asyncio.new_event_loop())
     return fake
 
@@ -92,45 +108,93 @@ def send(method: str, path: str, context: dict, body: Any = None) -> tuple[int, 
         return out["statusCode"], out["body"]
 
 
+def listed(context: dict) -> dict[str, dict]:
+    status, body = send("GET", "/sample/settings", context)
+    assert status == 200, body
+    return {s["key"]: s for s in body["settings"]}
+
+
 def test_a_plain_and_a_sensitive_value_round_trip(store):
-    assert send("PUT", "/sample/settings/greeting", ctx(), {"value": "hello"})[0] == 200
-    status, saved = send("PUT", "/sample/settings/partner.api_key", ctx(), {"value": "s3cr3t", "sensitive": True})
+    assert send("PUT", "/sample/settings/invoice.prefix", ctx(), {"value": "INV-"})[0] == 200
+    # Sealed because the catalogue says so: the caller does not say sensitive.
+    status, saved = send("PUT", "/sample/settings/supplierlink.api_key", ctx(), {"value": "s3cr3t"})
     assert status == 200 and saved["value"] == MASK and saved["sensitive"] is True
-    assert send("GET", "/sample/settings/partner.api_key", ctx())[1]["value"] == "s3cr3t"
-    listed = {s["key"]: s for s in send("GET", "/sample/settings", ctx())[1]["settings"]}
-    assert listed["greeting"]["value"] == "hello" and listed["partner.api_key"]["value"] == MASK
-    assert listed["greeting"]["updated_by"] == "u-acme"
+    assert send("GET", "/sample/settings/supplierlink.api_key", ctx())[1]["value"] == "s3cr3t"
+    shown = listed(ctx())
+    assert shown["invoice.prefix"]["value"] == "INV-" and shown["invoice.prefix"]["updated_by"] == "u-acme"
+    assert shown["supplierlink.api_key"]["value"] == MASK
+
+
+def test_the_list_offers_unset_settings_and_says_which_may_change(store):
+    shown = listed(ctx())
+    assert set(shown) == {"invoice.prefix", "supplierlink.api_key", "billing.plan"}
+    assert shown["billing.plan"]["set"] is False and shown["billing.plan"]["can_write"] is False
+    assert shown["invoice.prefix"]["can_write"] is True
+
+
+def test_a_tenant_cannot_change_what_only_the_platform_sets(store):
+    status, answer = send("PUT", "/sample/settings/billing.plan", ctx(), {"value": "gold"})
+    assert status == 403 and "billing.plan" in json.dumps(answer)
+
+
+def test_an_undeclared_key_is_404_both_ways(store):
+    assert send("PUT", "/sample/settings/greeting", ctx(), {"value": "hello"})[0] == 404
+    assert send("GET", "/sample/settings/greeting", ctx())[0] == 404
+
+
+def test_each_setting_answers_to_its_own_permissions(store):
+    """With the tenant-settings feature off a tenant holds neither settings.*
+    permission, but approvals.threshold answers to the approvals permissions."""
+    approver = ctx(permissions=("approvals.read", "approvals.write"))
+    assert set(listed(approver)) == {"approvals.threshold"}
+    assert send("PUT", "/sample/settings/approvals.threshold", approver, {"value": 5000})[0] == 200
+    assert send("PUT", "/sample/settings/invoice.prefix", approver, {"value": "X"})[0] == 403
+    reader = ctx(permissions=("settings.read",))
+    assert send("PUT", "/sample/settings/invoice.prefix", reader, {"value": "X"})[0] == 403
+
+
+def test_revealing_the_secret_is_its_own_permission(store):
+    send("PUT", "/sample/settings/supplierlink.api_key", ctx(), {"value": "s3cr3t"})
+    editor = ctx(permissions=("settings.read", "settings.write"))
+    shown = listed(editor)["supplierlink.api_key"]
+    assert shown["set"] is True and shown["value"] == MASK
+    assert shown["can_write"] is True and shown["can_reveal"] is False
+    status, answer = send("GET", "/sample/settings/supplierlink.api_key", editor)
+    assert status == 403 and "settings.secrets.reveal" in json.dumps(answer)
+    # Replacing it needs no reveal.
+    assert send("PUT", "/sample/settings/supplierlink.api_key", editor, {"value": "rotated"})[0] == 200
+    assert listed(ctx())["supplierlink.api_key"]["can_reveal"] is True
+    assert send("GET", "/sample/settings/supplierlink.api_key", ctx())[1]["value"] == "rotated"
 
 
 def test_another_tenant_sees_none_of_it(store):
-    send("PUT", "/sample/settings/probe", ctx("acme"), {"value": "acme-only"})
-    assert send("GET", "/sample/settings/probe", ctx("globex"))[0] == 404
-    assert send("GET", "/sample/settings", ctx("globex"))[1] == {"settings": []}
-    send("PUT", "/sample/settings/probe", ctx("globex"), {"value": "globex"})
-    assert send("GET", "/sample/settings/probe", ctx("acme"))[1]["value"] == "acme-only"
+    send("PUT", "/sample/settings/invoice.prefix", ctx("acme"), {"value": "acme-only"})
+    assert send("GET", "/sample/settings/invoice.prefix", ctx("globex"))[0] == 404
+    assert listed(ctx("globex"))["invoice.prefix"]["set"] is False
+    send("PUT", "/sample/settings/invoice.prefix", ctx("globex"), {"value": "globex"})
+    assert send("GET", "/sample/settings/invoice.prefix", ctx("acme"))[1]["value"] == "acme-only"
 
 
 def test_delete(store):
-    send("PUT", "/sample/settings/gone", ctx(), {"value": 1})
-    assert send("DELETE", "/sample/settings/gone", ctx())[0] == 204
-    assert send("DELETE", "/sample/settings/gone", ctx())[0] == 404
-
-
-@pytest.mark.parametrize("method,path,body,needs", [
-    ("GET", "/sample/settings", None, "settings.read"),
-    ("GET", "/sample/settings/greeting", None, "settings.read"),
-    ("PUT", "/sample/settings/greeting", {"value": 1}, "settings.write"),
-    ("DELETE", "/sample/settings/greeting", None, "settings.write"),
-])
-def test_each_route_needs_its_permission(store, method, path, body, needs):
-    """Without the feature on, Porth hands neither permission: every route is 403."""
-    others = tuple(p for p in BOTH if p != needs)
-    status, answer = send(method, path, ctx(permissions=others), body)
-    assert status == 403 and needs in json.dumps(answer)
+    send("PUT", "/sample/settings/invoice.prefix", ctx(), {"value": 1})
+    assert send("DELETE", "/sample/settings/invoice.prefix", ctx())[0] == 204
+    assert send("DELETE", "/sample/settings/invoice.prefix", ctx())[0] == 404
 
 
 def test_a_key_porth_would_refuse_is_422(store):
     assert send("PUT", "/sample/settings/-bad", ctx(), {"value": 1})[0] == 422
+
+
+def test_no_catalogue_closes_everything(monkeypatch):
+    fake = FakeStore()
+    empty = catalogue.Catalogue.from_document(None, installed=False)
+    monkeypatch.setattr(SampleAppDirector, "tenant_settings", property(
+        lambda self: catalogue.TenantSettingsAccess(
+            fake.bound(self.environment, self.tenant_id, self.user_id), empty, self.can_perform, "tenant")))
+    asyncio.set_event_loop(asyncio.new_event_loop())
+    assert listed(ctx()) == {}
+    status, answer = send("PUT", "/sample/settings/invoice.prefix", ctx(), {"value": 1})
+    assert status == 404
 
 
 def test_settings_that_are_not_installed_are_503(monkeypatch):

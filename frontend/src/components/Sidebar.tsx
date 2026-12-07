@@ -1,7 +1,7 @@
 import { NavLink, useMatch, useSearchParams } from 'react-router-dom'
 import { useHasRole } from '../hooks/useRoles'
 import { usePorthContext } from '../context/PorthContext'
-import { PERMISSIONS, PLATFORM_ADMIN, SAMPLE_ROLES } from '../constants'
+import { PLATFORM_ADMIN, SAMPLE_ROLES } from '../constants'
 import { TENANT_PAGE, tenantPagePath } from '../hooks/useManagedTenant'
 
 const { TENANT_ADMIN, AR_CLERK, AP_CLERK, CONTROLLER } = SAMPLE_ROLES
@@ -31,8 +31,6 @@ export default function Sidebar() {
   const canSeeAP = useHasRole(AP_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeApprovals = useHasRole(CONTROLLER, TENANT_ADMIN)
   const canSeeJobs = useHasRole(CONTROLLER, TENANT_ADMIN)
-  // Behind the tenant-settings feature: held only while a platform admin has it on for this tenant.
-  const canSeeSettings = currentUser?.permissions?.includes(PERMISSIONS.SETTINGS_READ) ?? false
 
   return (
     <nav className="w-56 bg-white border-r border-gray-200 flex flex-col py-4 shrink-0">
@@ -62,6 +60,9 @@ export default function Sidebar() {
                 </NavLink>
                 <NavLink to={tenantPagePath(managing, 'features')} className={linkClass}>
                   <span>🧩</span>Features
+                </NavLink>
+                <NavLink to={tenantPagePath(managing, 'settings')} className={linkClass}>
+                  <span>🔧</span>Settings
                 </NavLink>
               </>
             )}
@@ -93,6 +94,10 @@ export default function Sidebar() {
                 <span>⚙️</span>Jobs
               </NavLink>
             )}
+            {/* Every user: Porth's catalogue decides which settings each may see (the page says when none). */}
+            <NavLink to="/admin/tenant/settings" className={linkClass}>
+              <span>🔧</span>Settings
+            </NavLink>
 
             {/* Tenant admin tools — only shown to tenant-admins */}
             {isTenantAdmin && (
@@ -112,11 +117,6 @@ export default function Sidebar() {
                 <NavLink to="/admin/tenant/suppliers" className={linkClass}>
                   <span>🤝</span>Supplier network
                 </NavLink>
-                {canSeeSettings && (
-                  <NavLink to="/admin/tenant/settings" className={linkClass}>
-                    <span>🔧</span>Settings
-                  </NavLink>
-                )}
               </>
             )}
           </>

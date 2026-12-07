@@ -31,6 +31,7 @@ import RolesPage from './pages/RolesPage'
 import SupplierNetworkPage from './pages/SupplierNetworkPage'
 import SettingsPage from './pages/SettingsPage'
 import TenantFeaturesPage from './pages/TenantFeaturesPage'
+import TenantSettingsPage from './pages/TenantSettingsPage'
 
 /**
  * /admin/tenant/{roles,claim-config} are a tenant admin's own screens. A platform admin manages a
@@ -106,6 +107,7 @@ export const router = createBrowserRouter([
               { path: 'roles', element: <RolesPage /> },
               { path: 'claim-mapping', element: <ClaimMappingConfigPage /> },
               { path: 'features', element: <TenantFeaturesPage /> },
+              { path: 'settings', element: <TenantSettingsPage /> },
             ],
           },
           // legacy redirect

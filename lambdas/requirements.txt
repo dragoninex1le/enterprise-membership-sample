@@ -38,7 +38,10 @@ fastapi==0.111.0
 #           (the jobs worker). From 0.0.33 it reads Porth's settings from EMS's
 #           settings table wherever the persisted context or the internal plane
 #           is used, hence estyn-settings and the template's SettingsReadAccess.
-porth-common>=0.0.36,<0.0.37
+#   0.0.37  the release Porth 0.4.39 ships. director.tenant_settings checks every
+#           key against the tenant settings catalogue (deploy/sample-app/
+#           permissions.json `tenant_settings`) and returns SettingViews from list().
+porth-common>=0.0.37,<0.0.38
 # From estyn-platform-py, not porth-py: the workflow gives pip both indexes.
 estyn-settings==0.1.0
 mangum==0.17.0
