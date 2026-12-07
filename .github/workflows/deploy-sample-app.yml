@@ -571,10 +571,9 @@ jobs:
             fi
           done
 
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
-          pip install --quiet "porth-install==${PORTH_INSTALL_VERSION}"
+          # With its `settings` extra (estyn-settings): register-permissions reads
+          # the tenant-admin role's name from Porth's settings.
+          CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_VERSION"
           echo "porth-install $(pip show porth-install | awk '/^Version:/ {print $2}')"
 
           # The slot these rows are keyed under is THIS deployment's environment
