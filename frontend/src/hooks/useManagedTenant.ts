@@ -9,7 +9,7 @@ export const PLATFORM_TENANT_ID = 'platform'
 /** The tenant-page route a platform admin manages a tenant under. */
 export const TENANT_PAGE = '/admin/platform/tenants/:tenantId/*'
 
-export function tenantPagePath(tenantId: string, section: 'roles' | 'claim-mapping' = 'roles'): string {
+export function tenantPagePath(tenantId: string, section: 'roles' | 'claim-mapping' | 'features' = 'roles'): string {
   return `/admin/platform/tenants/${encodeURIComponent(tenantId)}/${section}`
 }
 

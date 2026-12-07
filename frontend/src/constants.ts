@@ -15,6 +15,8 @@ export const PERMISSIONS = {
   APPROVALS_WRITE: 'approvals.write',
   JOBS_READ: 'jobs.read',
   JOBS_RUN: 'jobs.run',
+  SETTINGS_READ: 'settings.read',
+  SETTINGS_WRITE: 'settings.write',
 } as const
 
 export const SAMPLE_ROLES = {
