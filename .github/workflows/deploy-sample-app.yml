@@ -546,6 +546,9 @@ jobs:
           # `features` (the tenant-settings feature); 0.4.5 predates them.
           PORTH_INSTALL_VERSION: '0.4.27'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
+          # 0.4.21+ takes the tenant-admin role's name from Porth's settings
+          # (roles.tenant_admin), so it needs the table they live in.
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
         run: |
           set -euo pipefail
 
