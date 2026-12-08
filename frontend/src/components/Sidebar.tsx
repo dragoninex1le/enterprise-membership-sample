@@ -58,6 +58,12 @@ export default function Sidebar() {
                 <NavLink to={tenantPagePath(managing, 'claim-mapping')} className={linkClass}>
                   <span>🗒️</span>Claim Mapping
                 </NavLink>
+                <NavLink to={tenantPagePath(managing, 'features')} className={linkClass}>
+                  <span>🧩</span>Features
+                </NavLink>
+                <NavLink to={tenantPagePath(managing, 'settings')} className={linkClass}>
+                  <span>🔧</span>Settings
+                </NavLink>
               </>
             )}
           </>
@@ -88,6 +94,10 @@ export default function Sidebar() {
                 <span>⚙️</span>Jobs
               </NavLink>
             )}
+            {/* Every user: Porth's catalogue decides which settings each may see (the page says when none). */}
+            <NavLink to="/admin/tenant/settings" className={linkClass}>
+              <span>🔧</span>Settings
+            </NavLink>
 
             {/* Tenant admin tools — only shown to tenant-admins */}
             {isTenantAdmin && (

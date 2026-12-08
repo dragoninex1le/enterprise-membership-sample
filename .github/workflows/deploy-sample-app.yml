@@ -507,6 +507,17 @@ jobs:
           echo "✅ Environment  (data axis)   = ${{ env.ENVIRONMENT_SLOT }} (from the ref)"
           echo "✅ Porth event bus            = $PORTH_EVENT_BUS"
 
+          # Porth tranche item 2: tenant settings. Present only where Porth >= 0.4.36
+          # was deployed with TenantSettingsKeyArnFromSsm; absent, the app deploys
+          # without them and /sample/settings answers 503.
+          TENANT_SETTINGS_POLICY=$(get_output TenantSettingsAccessPolicyArn || true)
+          if [ -n "$TENANT_SETTINGS_POLICY" ] && [ "$TENANT_SETTINGS_POLICY" != "None" ]; then
+            echo "PORTH_TENANT_SETTINGS_POLICY=$TENANT_SETTINGS_POLICY" >> $GITHUB_ENV
+            echo "✅ Tenant settings access     = $TENANT_SETTINGS_POLICY"
+          else
+            echo "::warning::$STACK has no TenantSettingsAccessPolicyArn output - /sample/settings will answer 503"
+          fi
+
       # ── The app's own permissions (PORTH-610) ────────────────────────────────
       # These belong here, not in the Porth install. Porth owns the
       # porth-platform and porth-tenant namespaces; anything this app enforces
@@ -531,8 +542,17 @@ jobs:
       - name: Register the app's own Porth permissions
         env:
           # porth-install is a tool, pinned like every other. Bump deliberately.
-          PORTH_INSTALL_VERSION: '0.4.5'
+          # 0.4.27 (Porth 0.4.36): register-permissions also writes the file's
+          # `features` (the tenant-settings feature); 0.4.5 predates them.
+          # 0.4.28 (Porth 0.4.39): also writes the file's `tenant_settings` into
+          # the tenant settings catalogue in ESTYN_SETTINGS_TABLE.
+          PORTH_INSTALL_VERSION: '0.4.28'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
+          # 0.4.21+ takes the tenant-admin role's name from Porth's settings
+          # (roles.tenant_admin), so it needs the table they live in and the
+          # provider (estyn-settings has no default), as porth-install.yml sets.
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
         run: |
           set -euo pipefail
 
@@ -555,10 +575,9 @@ jobs:
             fi
           done
 
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
-          pip install --quiet "porth-install==${PORTH_INSTALL_VERSION}"
+          # With its `settings` extra (estyn-settings): register-permissions reads
+          # the tenant-admin role's name from Porth's settings.
+          CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_VERSION"
           echo "porth-install $(pip show porth-install | awk '/^Version:/ {print $2}')"
 
           # The slot these rows are keyed under is THIS deployment's environment
@@ -904,6 +923,9 @@ jobs:
           SIM_ORIGIN=$(bash supplierlink_sim/scripts/sim-origin.sh)
           if [ -n "$SIM_ORIGIN" ]; then
             OPTIONAL+=("SupplierLinkSimOrigin=${SIM_ORIGIN}")
+          fi
+          if [ -n "${PORTH_TENANT_SETTINGS_POLICY:-}" ]; then
+            OPTIONAL+=("PorthTenantSettingsAccessPolicyArn=${PORTH_TENANT_SETTINGS_POLICY}")
           fi
           OPTIONAL+=("SettingsTableName=${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}")
           if [ -n "${PORTH_HTTP_API_ID:-}" ]; then

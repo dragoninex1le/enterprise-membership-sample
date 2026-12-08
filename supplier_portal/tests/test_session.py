@@ -162,3 +162,37 @@ def test_an_unreadable_network_key_is_named_not_a_500(network_key, monkeypatch, 
     r = TestClient(api, base_url=f"https://{HOST}").post("/suppliers/session", json={"assertion": "a.b.c"})
     assert (r.status_code, r.json()) == (503, {"error": "network_key_unavailable"})
     assert "/ems/test/suppliers/supplierlink/public-key" in caplog.text
+
+
+# --- PORTH-658 item 1: the connector chooses how long its session lasts -----------------
+
+def test_ttl_seconds_is_sent_to_porth_and_the_answer_says_how_long(make, network_key):
+    porth = FakePorth()
+    client = make(linked(), porth)
+    r = client.post("/suppliers/session", json={"assertion": assertion_for(network_key), "ttl_seconds": 90},
+                    headers={"host": HOST})
+    assert r.status_code == 200, r.text
+    assert porth.asked[0][1]["ttl_seconds"] == 90
+    assert 0 < r.json()["expires_in"] <= 120
+
+
+def test_without_ttl_seconds_porth_is_asked_as_before(make, network_key):
+    porth = FakePorth()
+    post(make(linked(), porth), assertion_for(network_key))
+    assert "ttl_seconds" not in porth.asked[0][1]
+
+
+@pytest.mark.parametrize("ttl", [0, -5, 1.5, "120", True])
+def test_a_ttl_that_is_not_a_positive_whole_number_never_reaches_porth(make, network_key, ttl):
+    porth = FakePorth()
+    r = make(linked(), porth).post("/suppliers/session", json={"assertion": assertion_for(network_key),
+                                                                "ttl_seconds": ttl}, headers={"host": HOST})
+    assert r.status_code == 422 and not porth.asked
+
+
+def test_porths_floor_is_answered_422(make, network_key):
+    porth = FakePorth({"ok": False, "error": {"code": "ttl_below_minimum",
+                                              "message": "ttl_seconds 30 is below the minimum of 60"}})
+    r = make(linked(), porth).post("/suppliers/session", json={"assertion": assertion_for(network_key),
+                                                                "ttl_seconds": 30}, headers={"host": HOST})
+    assert (r.status_code, r.json()) == (422, {"error": "ttl_below_minimum"})

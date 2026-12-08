@@ -16,6 +16,10 @@ refused it. So the two lists are compared here rather than by eye.
 deploy/sample-app/roles.json (the business roles a tenant seeder creates) is
 held to the same declaration: a role granted a key that is not declared would
 be granted nothing.
+
+The tenant settings catalogue (``tenant_settings``, Porth >= 0.4.39) enforces
+permissions too: porth-common checks each setting's read and write permission,
+so a key named there counts as enforced.
 """
 from __future__ import annotations
 
@@ -40,7 +44,17 @@ def _enforced() -> set[str]:
     for path in ROUTERS.glob("*.py"):
         keys |= set(_ENFORCED.findall(path.read_text()))
     keys |= set(_PORTAL_KEY.findall(SUPPLIER_PORTAL.read_text()))
+    keys |= {k for k in _setting_permissions() if not k.startswith("platform.")}
     return keys
+
+
+def _setting_permissions() -> set[str]:
+    """Every permission the tenant settings catalogue checks, at either level."""
+    out: set[str] = set()
+    for setting in json.loads(DECLARED.read_text()).get("tenant_settings", []):
+        for level in ("tenant", "platform"):
+            out |= {v for v in (setting.get(level) or {}).values() if v}
+    return out
 
 
 def _declaration() -> dict:
@@ -78,7 +92,7 @@ def test_the_declaration_is_one_register_permissions_accepts():
     """The shape porth-install's AppPermissionFile validates (extra keys forbidden),
     checked here so a typo fails CI rather than the deploy."""
     doc = _declaration()
-    assert set(doc) == {"namespace", "permissions"}
+    assert set(doc) <= {"namespace", "permissions", "features", "tenant_settings"} and {"namespace", "permissions"} <= set(doc)
     assert doc["namespace"] == "sample-app"
     allowed = {"key", "display_name", "category", "admin_role", "description",
                "icon_hint", "sort_order"}
@@ -108,3 +122,31 @@ def test_only_the_controller_can_approve():
     authors = {n for n, g in roles.items() if {"ar.invoices.write", "ap.bills.write"} & set(g)}
     assert approvers == {"controller"}
     assert not approvers & authors
+
+
+def test_every_feature_gates_declared_permissions():
+    """porth-common's FeatureDefinition (extra keys forbidden): each feature names
+    only keys this file declares, and the key is the shape Porth accepts."""
+    import re as _re
+
+    declared = _declared()
+    allowed = {"key", "display_name", "description", "permissions", "enable_permission"}
+    features = _declaration().get("features", [])
+    keys = [f["key"] for f in features]
+    assert len(keys) == len(set(keys)), "a feature is declared twice"
+    for f in features:
+        assert set(f) <= allowed, f"{f['key']}: unknown fields {sorted(set(f) - allowed)}"
+        assert _re.match(r"^[a-z0-9][a-z0-9._-]{0,63}$", f["key"]), f["key"]
+        assert f["display_name"] and f["permissions"]
+        assert set(f["permissions"]) <= declared, f"{f['key']} gates undeclared {sorted(set(f['permissions']) - declared)}"
+
+
+def test_every_tenant_setting_names_permissions_porth_accepts():
+    """porth-common's own AppPermissionFile: each setting's permissions are this
+    file's keys or Porth's platform.tenant_settings.* ones."""
+    from porth_common.permissions.app_permissions import AppPermissionFile
+
+    parsed = AppPermissionFile.model_validate(_declaration())
+    assert parsed.tenant_settings, "no tenant settings declared"
+    assert _setting_permissions() <= _declared() | {
+        "platform.tenant_settings.read", "platform.tenant_settings.write"}

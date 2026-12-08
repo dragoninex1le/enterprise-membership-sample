@@ -10,8 +10,34 @@
     {"key": "approvals.write", "display_name": "Approve/Reject", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "jobs.read", "display_name": "View Jobs", "category": "Jobs", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "jobs.run", "display_name": "Run Jobs", "category": "Jobs", "admin_role": "tenant-admin", "sort_order": 20},
+    {"key": "settings.read", "display_name": "View tenant settings", "category": "Settings", "admin_role": "tenant-admin", "sort_order": 10},
+    {"key": "settings.write", "display_name": "Change tenant settings", "category": "Settings", "admin_role": "tenant-admin", "sort_order": 20},
+    {"key": "settings.secrets.reveal", "display_name": "Reveal sensitive tenant settings", "category": "Settings", "admin_role": "tenant-admin", "sort_order": 30},
     {"key": "supplier.invoices.submit", "display_name": "Submit invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "supplier.invoices.read", "display_name": "View own invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30}
+  ],
+  "features": [
+    {"key": "tenant-settings", "display_name": "Tenant settings",
+     "description": "The tenant's own settings, sensitive values sealed per tenant. Off until a platform admin turns it on for the tenant.",
+     "permissions": ["settings.read", "settings.write", "settings.secrets.reveal"]}
+  ],
+  "tenant_settings": [
+    {"key": "invoice.prefix", "description": "Prefix for new invoice numbers",
+     "tenant": {"read": "settings.read", "write": "settings.write"},
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
+    {"key": "approvals.threshold", "description": "Bills at or above this amount need approval",
+     "tenant": {"read": "approvals.read", "write": "approvals.write"},
+     "platform": {"read": "platform.tenant_settings.read"}},
+    {"key": "supplierlink.api_key", "description": "The tenant's SupplierLink API key", "sensitive": true,
+     "tenant": {"read": "settings.read", "write": "settings.write", "reveal": "settings.secrets.reveal"},
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
+    {"key": "billing.plan", "description": "The tenant's plan, set by the platform",
+     "tenant": {"read": "settings.read"},
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
+    {"key": "billing.credit_limit", "description": "The credit the platform extends to this tenant. Platform only: the tenant never sees it",
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
+    {"key": "support.notes", "description": "The platform's support notes on this tenant. Platform only: the tenant never sees it",
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}}
   ]
 }

@@ -268,8 +268,11 @@ def test_the_request_serving_function_holds_no_standing_table_grant():
     # Still a prefix under `services/` and not `/porth/{branch}/*`, which would
     # be a standing read over every parameter the install has — session-policy
     # templates included.
+    #
+    # Plus, exactly, the tenant-settings install key's ARN (Porth tranche item 2):
+    # one named parameter, read as configuration on this role, never a prefix.
     reads = re.findall(r"parameter/porth/\$\{PorthBranch\}/([^\s]+)", yaml_only)
-    assert sorted(reads) == ["services/*"], reads
+    assert sorted(reads) == ["infra/tenant-settings-key-arn", "services/*"], reads
 
     assert "kms:Verify" not in yaml_only, (
         "SampleAppFunction holds kms:Verify. It is the CALLER on the internal "
