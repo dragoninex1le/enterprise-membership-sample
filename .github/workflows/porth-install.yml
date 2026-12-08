@@ -645,12 +645,24 @@ jobs:
           # No --installed-version: omitted means "unknown", which considers
           # every migration up to the target. Convergence makes that affordable,
           # and an install nobody can date is the one most likely to be behind.
+          # Multi-IdP (Porth 0.4.40, porth-install 0.4.29): the tenant-idps
+          # migration gives each tenant its primary IdP row and copies its claim
+          # mapping onto that IdP; it needs the tenants table. Passed only when
+          # this porth-install knows the flag, so dispatching an older release
+          # still installs.
+          tenants=()
+          help_text=$(porth-install migrate-keys --help)
+          if [[ "$help_text" == *--tenants-table* ]]; then
+            tenants=(--tenants-table "porth-tenants-${ENV_NAME}")
+          fi
+
           echo "── plan ──"
           porth-install migrate-keys \
             --roles-table "porth-roles-${ENV_NAME}" \
             --users-table "porth-users-${ENV_NAME}" \
             --permissions-table "porth-permissions-${ENV_NAME}" \
             --claim-mapping-configs-table "porth-claim-mapping-configs-${ENV_NAME}" \
+            ${tenants[@]+"${tenants[@]}"} \
             --target-version "${EFF_PORTH_VERSION}" \
             --dry-run
 
@@ -660,6 +672,7 @@ jobs:
             --users-table "porth-users-${ENV_NAME}" \
             --permissions-table "porth-permissions-${ENV_NAME}" \
             --claim-mapping-configs-table "porth-claim-mapping-configs-${ENV_NAME}" \
+            ${tenants[@]+"${tenants[@]}"} \
             --target-version "${EFF_PORTH_VERSION}"
 
       # ── The policy documents (auth-policy + auth-session-policy) ────────────
