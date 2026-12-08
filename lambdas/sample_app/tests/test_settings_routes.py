@@ -137,6 +137,30 @@ def test_a_tenant_cannot_change_what_only_the_platform_sets(store):
     assert status == 403 and "billing.plan" in json.dumps(answer)
 
 
+PLATFORM_ONLY = ("billing.credit_limit", "support.notes")
+EVERY_TENANT_PERMISSION = BOTH + ("approvals.read", "approvals.write")
+
+
+def test_platform_only_settings_are_invisible_to_the_tenant(store):
+    """Declared with no tenant-level access: not listed, and every route refuses,
+    however many tenant permissions the caller holds."""
+    admin = ctx(permissions=EVERY_TENANT_PERMISSION)
+    assert not set(PLATFORM_ONLY) & set(listed(admin))
+    for key in PLATFORM_ONLY:
+        assert send("GET", f"/sample/settings/{key}", admin)[0] == 403
+        assert send("PUT", f"/sample/settings/{key}", admin, {"value": 1})[0] == 403
+        assert send("DELETE", f"/sample/settings/{key}", admin)[0] == 403
+
+
+def test_platform_only_settings_are_the_platforms(store):
+    cat = declared()
+    for key in PLATFORM_ONLY:
+        definition = cat.get(key)
+        assert definition.tenant == catalogue.Access()
+        assert definition.platform.read == "platform.tenant_settings.read"
+        assert definition.platform.write == "platform.tenant_settings.write"
+
+
 def test_an_undeclared_key_is_404_both_ways(store):
     assert send("PUT", "/sample/settings/greeting", ctx(), {"value": "hello"})[0] == 404
     assert send("GET", "/sample/settings/greeting", ctx())[0] == 404

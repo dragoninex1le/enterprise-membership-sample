@@ -34,6 +34,10 @@
      "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
     {"key": "billing.plan", "description": "The tenant's plan, set by the platform",
      "tenant": {"read": "settings.read"},
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
+    {"key": "billing.credit_limit", "description": "The credit the platform extends to this tenant. Platform only: the tenant never sees it",
+     "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}},
+    {"key": "support.notes", "description": "The platform's support notes on this tenant. Platform only: the tenant never sees it",
      "platform": {"read": "platform.tenant_settings.read", "write": "platform.tenant_settings.write"}}
   ]
 }
