@@ -531,8 +531,14 @@ jobs:
       - name: Register the app's own Porth permissions
         env:
           # porth-install is a tool, pinned like every other. Bump deliberately.
-          PORTH_INSTALL_VERSION: '0.4.5'
+          # 0.4.30 (Porth 0.4.41): porth-common reads the platform tenant from the
+          # settings table, so this step needs the table and the `settings` extra
+          # like the other porth-install steps. 0.4.5 resolved a porth-common that
+          # does, without either, and died with SettingsUnavailable.
+          PORTH_INSTALL_VERSION: '0.4.30'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
+          CA_OWNER: '084847995635'
         run: |
           set -euo pipefail
 
@@ -555,11 +561,9 @@ jobs:
             fi
           done
 
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
-          pip install --quiet "porth-install==${PORTH_INSTALL_VERSION}"
-          echo "porth-install $(pip show porth-install | awk '/^Version:/ {print $2}')"
+          # With its `settings` extra (estyn-settings): porth-common reads the
+          # platform tenant from ESTYN_SETTINGS_TABLE.
+          scripts/porth-install-pip.sh "$PORTH_INSTALL_VERSION"
 
           # The slot these rows are keyed under is THIS deployment's environment
           # (PORTH-627). --event-bus: the repositories publish Permission.* and
