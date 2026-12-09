@@ -4,26 +4,12 @@ import { useAuth } from '@estyn/porth-admin/auth'
 // origin as a logout return without organisation context, which signoutRedirect sends.
 import { signOutThroughPorth } from '../lib/signInRefusal'
 import Sidebar from './Sidebar'
+import SignInScreen from './SignInScreen'
 
 export default function Layout() {
-  const { isAuthenticated, signinRedirect, user } = useAuth()
+  const { isAuthenticated, user } = useAuth()
 
-  if (!isAuthenticated) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">Porth Admin</h1>
-          <p className="text-gray-500 mb-6">Enterprise membership management</p>
-          <button
-            onClick={() => signinRedirect()}
-            className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors font-medium"
-          >
-            Sign in
-          </button>
-        </div>
-      </div>
-    )
-  }
+  if (!isAuthenticated) return <SignInScreen />
 
   return (
     <div className="flex h-screen bg-gray-50">
