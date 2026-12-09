@@ -16,8 +16,6 @@ one this dataset did not write is never added to, so it is refused, not adopted.
 """
 from __future__ import annotations
 
-import os
-
 import datasets
 import ledger
 from envelope import ContractError
@@ -55,15 +53,6 @@ def _handle(tenant_id: str, config_id: str | None, outcome: str, run_id: str) ->
     return handle
 
 
-def _versions(porth: Porth, env_scope: str, tenant_id: str) -> list[dict]:
-    return porth.db.query(
-        TableName=os.environ["PORTH_CLAIM_MAPPING_CONFIGS_TABLE"],
-        KeyConditionExpression="PK = :pk",
-        ExpressionAttributeValues={":pk": {"S": f"ENV#{env_scope}#TENANT#{tenant_id}"}},
-        ConsistentRead=True,
-    ).get("Items", [])
-
-
 def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[list[dict], list[str]]:
     dataset = datasets.accept(payload)
     wanted = [_mapping(r) for r in dataset["resources"]]
@@ -86,7 +75,10 @@ def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[l
                 "refused", "dataset_conflict",
                 f"claim mapping names tenant {m['tenant_id']!r}, which does not exist in {env_scope}; seed porth-tenant first",
             )
-        if _versions(porth, env_scope, m["tenant_id"]):
+        # A mapping is one IdP's (porth-common 0.0.39): the tenant's primary, or the tenant lineage
+        # for a tenant with no IdP of its own. porth-common decides which; the adapter asks.
+        m["idp_id"] = porth.claims.lineage_idp(m["tenant_id"])
+        if porth.claims.get_for_idp(m["tenant_id"], m["idp_id"]) is not None:
             raise ContractError(
                 "refused", "dataset_conflict",
                 f"tenant {m['tenant_id']!r} already has a claim mapping in {env_scope}, not written by this dataset; "
@@ -98,11 +90,13 @@ def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[l
 
     handles = []
     for m in wanted:
-        # The version Porth assigns is not known in advance, so the ledger names the tenant's lineage:
-        # every version under a tenant that had none before this run.
-        ledger.record(porth.db, env_scope, run_id, ENTITY, {"kind": "claims", "tenant_id": m["tenant_id"]})
+        # The version Porth assigns is not known in advance, so the ledger names the lineage: every
+        # version in a lineage that had none before this run. "" is the tenant lineage.
+        ledger.record(porth.db, env_scope, run_id, ENTITY,
+                      {"kind": "claims", "tenant_id": m["tenant_id"], "idp_id": m["idp_id"]})
         config = porth.claims.save(
             tenant_id=m["tenant_id"],
+            idp_id=m["idp_id"] or None,
             mapping_source=m["mapping_source"],
             compiled_source=m["compiled"].compiled_source,
             compiled_hash=m["compiled"].compiled_hash,
@@ -119,11 +113,10 @@ def teardown(env_scope: str, run_id: str, target_run: str) -> tuple[list[dict], 
     writes = ledger.writes(porth.db, env_scope, target_run, ENTITY)
     if writes is None:
         return [], [f"nothing in {ENTITY} is labelled with run {target_run}"]
-    table = os.environ["PORTH_CLAIM_MAPPING_CONFIGS_TABLE"]
     removed = []
     for entry in reversed(writes):
-        for row in _versions(porth, env_scope, entry["tenant_id"]):
-            porth.db.delete_item(TableName=table, Key={"PK": row["PK"], "SK": row["SK"]})
+        # An entry from before porth-common 0.0.39 names no IdP: it wrote the tenant lineage.
+        porth.claims.delete_lineage(entry["tenant_id"], entry.get("idp_id", ""))
         removed.append(entry["tenant_id"])
     ledger.forget(porth.db, env_scope, target_run, ENTITY)
     return [], [f"run {target_run}: removed the claim mapping of {', '.join(removed) or '(none left)'}"]

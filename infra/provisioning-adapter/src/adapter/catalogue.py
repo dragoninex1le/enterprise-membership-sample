@@ -89,6 +89,7 @@ ENTITIES: tuple[Entity, ...] = (
         destructive=True,
         resources=(
             "tenants: PK=ENV#{s}#TENANT#{tid} SK=METADATA (in an existing porth-org)",
+            "tenants: PK=ENV#{s}#TENANT#{tid} SK=IDP#{idp} + PK=ENV#{s}#IDPKEY#{hash} SK=IDPKEY (its IdPs, written from idp_config_override)",
             "roles: pk=ENV#{s}#TENANT#{tid} sk=ROLE#{uuid} (tenant-admin) + pk=...#ROLE#{uuid} sk=PERM#{key}",
             "permissions: pk=ENV#{s}#TENANT#{tid}#NS#porth-tenant sk=PERM#{key}",
             "users: PK=ENV#{s}#TENANT#{tid}#USER#{uuid}, removed by reset and teardown (Porth creates them at login)",
@@ -116,7 +117,7 @@ ENTITIES: tuple[Entity, ...] = (
         description="A tenant's versioned claim-mapping configuration.",
         destructive=True,
         resources=(
-            "claim-mapping-configs: PK=ENV#{s}#TENANT#{tid} SK=VERSION#{n:06d} (compiled_hash computed, never supplied)",
+            "claim-mapping-configs: PK=ENV#{s}#TENANT#{tid}#IDP#{primary} (ENV#{s}#TENANT#{tid} for a tenant with no IdP of its own) SK=VERSION#{n:06d} (compiled_hash computed, never supplied)",
         ),
         verbs=("seed", "teardown"),
     ),

@@ -34,6 +34,10 @@ def load(name):
     return yaml.load((HERE / name).read_text("utf-8"), Loader=_Cfn)  # noqa: S506 - SafeLoader subclass
 
 
+def boot_parameters():
+    return load("bootstrap.yml")["Parameters"]
+
+
 @pytest.fixture(scope="module")
 def boot():
     return load("bootstrap.yml")["Resources"]
@@ -110,9 +114,18 @@ def _boundary(boot):
 def test_the_boundary_names_porth_tables_and_never_the_apps(boot):
     tables = [r for st in _boundary(boot) if st["Effect"] == "Allow" for r in resources(st) if ":table/" in r]
     families = sorted(r.rsplit(":table/", 1)[1] for r in tables)
-    assert families == ["porth-audit-log-*", "porth-claim-mapping-configs-*", "porth-org-units-*", "porth-permissions-*",
+    assert families == ["${SettingsTableName}", "${SettingsTableName}/index/*",
+                        "porth-audit-log-*", "porth-claim-mapping-configs-*", "porth-org-units-*", "porth-permissions-*",
                         "porth-roles-*", "porth-sessions-*", "porth-tenants-*", "porth-users-*", "prawf-adapter-*"]
     assert not any(f in ("porth-*", "prawf-*", "*") for f in families)
+
+
+def test_the_applications_settings_table_is_read_only_and_named_exactly(boot):
+    """porth-common reads its rules from the application's settings table: that one table, by name."""
+    (st,) = [st for st in _boundary(boot) if any("${SettingsTableName}" in r for r in resources(st))]
+    assert st["Sid"] == "ReadApplicationSettings"
+    assert sorted(actions(st)) == ["dynamodb:BatchGetItem", "dynamodb:GetItem", "dynamodb:Query"]
+    assert boot_parameters()["SettingsTableName"]["Default"] == "ems-settings"
 
 
 def test_porths_audit_log_is_append_only_under_the_boundary(boot):
@@ -204,7 +217,8 @@ _RESOLVED = {"AWS::Region": "us-east-1", "AWS::AccountId": "195950944420", "Port
              "PorthUsersTable": "porth-users-dev", "PorthOrgUnitsTable": "porth-org-units-dev",
              "PorthSessionsTable": "porth-sessions-dev",
              "PorthAuditLogTable": "porth-audit-log-dev",
-             "PorthEventBus": "porth-events-dev", "SnapshotBucket.Arn": "arn:aws:s3:::prawf-adapter-snapshots-195950944420"}
+             "PorthEventBus": "porth-events-dev", "SnapshotBucket.Arn": "arn:aws:s3:::prawf-adapter-snapshots-195950944420",
+             "SettingsTableName": "ems-settings"}
 
 
 def _arn(x) -> str:
@@ -272,7 +286,8 @@ def test_the_boundary_publishes_on_porths_bus_family_only(boot):
 def test_the_deploy_role_reads_porth_common_and_nothing_else_of_codeartifact(boot):
     reads = [st for st in statements(boot["DeployRole"]) if "codeartifact:ReadFromRepository" in actions(st)]
     repos = {str(_value(r)).rsplit(":", 1)[-1] for st in reads for r in resources(st)}
-    assert repos == {"domain/estyn-prawf", "repository/estyn-prawf/estyn-prawf-py", "domain/porth", "repository/porth/porth-py"}
+    assert repos == {"domain/estyn-prawf", "repository/estyn-prawf/estyn-prawf-py", "domain/porth", "repository/porth/porth-py",
+                     "domain/estyn-platform", "repository/estyn-platform/estyn-platform-py"}
     assert not any("Publish" in a or "Delete" in a for st in reads for a in actions(st)), "read, never publish"
 
 

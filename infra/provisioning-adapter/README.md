@@ -80,8 +80,9 @@ entity removes tenants first. Resource type `porth.org` (an extension type), e.g
 ## `porth-tenant`: seed and teardown
 
 `seed` takes an inline, enumerated dataset (contract §4.3, §8) and writes what Porth writes for
-`PUT /tenants/`, with **Porth's own code**: porth-common 0.0.21, the release Porth 0.4.10 ships (pinned
-in `src/adapter/requirements.txt`), for the tenant row and its events on Porth's bus, and porth-common's
+`PUT /tenants/`, with **Porth's own code**: porth-common 0.0.39, the release Porth 0.4.41 ships (pinned
+in `src/adapter/requirements.txt`), for the tenant row, its primary IdP (written from `idp_config_override`)
+and their events on Porth's bus, and porth-common's
 `ensure_tenant_admin_role` (PORTH-643) for the tenant-admin role and its grants - the function Porth's
 API and porth-install both call. The grants are Porth's tenant permissions from its static catalogue,
 `tenant.claim_mappings.manage` among them, plus whatever applications registered in the environment's
@@ -125,10 +126,14 @@ to a tenant's role. Teardown removes the role and its grants (`delete_role` casc
 
 What Porth 0.3.1 writes for `POST /claim-mapping-configs/?tenant_id=…`, with Porth's own code: the
 dataset's `mapping_source` is validated by `MappingSource`, compiled by `compile_mapping_source`, and
-saved as the tenant's next version by `ClaimMappingConfigRepository.save` (`ClaimMappingConfig.created`).
+saved as the next version by `ClaimMappingConfigRepository.save` (`ClaimMappingConfig.created`). A mapping
+is one IdP's (Porth 0.4.40): porth-common puts it on the tenant's primary IdP, or the tenant lineage for a
+tenant with no IdP of its own (`lineage_idp`), and the ledger records which, so teardown removes that
+lineage (`delete_lineage`). Tenant teardown removes the tenant's IdPs and their identity claims
+(`TenantIdpRepository.delete_all`).
 The authorizer runs that compiled mapping to turn a token's roles claim into Porth roles - a tenant
 without one signs in with no roles (PORTH-479). The tenant must exist (seed `porth-tenant` first) and
-have no claim mapping of its own. Teardown with no entity removes it before its tenant. The porth-common
+have no claim mapping of its own on that lineage. Teardown with no entity removes it before its tenant. The porth-common
 pin moves when a Porth change affects what the seed writes - not on every porth-common release
 (Richard, 2026-11-05).
 
@@ -159,7 +164,9 @@ roles use `pk`/`sk`.
 
 ## Isolation between slots — IAM, not routing
 
-- The function's role (`ExecutionRole`) has **no DynamoDB access**.
+- The function's role (`ExecutionRole`) has **no access to Porth's data or prawf's**. It reads one table:
+  the application's settings (`ems-settings`, read only), which porth-common reads its rules from -
+  reserved tenant ids, role names - with the process's own credentials.
 - Every data call assumes `DataRole` with an inline session policy admitting only partition keys under
   `ENV#{slot}#` (`dynamodb:LeadingKeys`, `ForAllValues:StringLike`). A request routed to the wrong slot
   is denied by AWS, not avoided by code. This is the pattern Porth's own Director uses.
@@ -200,7 +207,7 @@ SAR-era stack without it falls back to its `serverlessrepo:semanticVersion` tag.
 `prawf-adapter`. `bootstrap.yml`, deployed by hand once, holds only what **deploys** the adapter: the
 deploy role, the CloudFormation execution role, and `prawf-adapter-boundary` - the scope the pipeline may
 grant, by service and resource family (Porth's table families' data plane, Porth's and the adapter's
-parameters read-only, Porth's stack read, Porth's event buses, objects in the adapter's own
+parameters read-only, the application's settings table read-only, Porth's stack read, Porth's event buses, objects in the adapter's own
 `prawf-adapter-*` buckets, the adapter's own logs and roles; nothing in IAM). What the adapter may **do**
 at runtime is `template.yml`'s, and changes through the pipeline: which actions, the one-slot session,
 Scan on Porth's data tables alone, the snapshot bucket, the denials. A runtime change that
@@ -215,9 +222,9 @@ a role invokes directly, so the condition would deny every call.
 python -m pytest infra/provisioning-adapter/tests -q
 ```
 
-Offline, with in-memory fakes, and every response is validated against the real schemas from the
+Offline, with in-memory fakes - Porth's settings served from memory (`tests/conftest.py`) - and every response is validated against the real schemas from the
 `prawf-schemas` package (CodeArtifact `estyn-prawf-py`). `tests/test_porth_tenant.py` runs the real
-porth-common 0.0.21 (CodeArtifact `porth/porth-py`) against an in-memory AWS (moto) and reads every
+porth-common (CodeArtifact `porth/porth-py`) against an in-memory AWS (moto) and reads every
 seeded row back through Porth's own repositories and its tenant directory scan. A canary proves the validator can fail. The
 C1 test is behavioural: anything the adapter declares must not answer `unsupported`.
 

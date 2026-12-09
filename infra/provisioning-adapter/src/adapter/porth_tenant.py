@@ -62,6 +62,7 @@ class Porth:
         from porth_common.providers.aws.repositories.organization_repo import OrganizationRepository
         from porth_common.providers.aws.repositories.permission_repo import PermissionRepository
         from porth_common.providers.aws.repositories.role_repo import RoleRepository
+        from porth_common.providers.aws.repositories.tenant_idp_repo import TenantIdpRepository
         from porth_common.providers.aws.repositories.tenant_repo import TenantRepository
         from porth_common.providers.aws.events.publisher import EventPublisher
 
@@ -82,8 +83,11 @@ class Porth:
         audit_logger.init(AuditLogRepository(os.environ["PORTH_AUDIT_LOG_TABLE"], connect, environment=env_scope))
         self.orgs = OrganizationRepository(tenants, connect, event_publisher=self.publisher, environment=env_scope)
         self.tenants = TenantRepository(tenants, connect, event_publisher=self.publisher, environment=env_scope)
+        # The tenants table too: porth-common 0.0.39 puts a mapping on the tenant's primary IdP, read there.
         self.claims = ClaimMappingConfigRepository(os.environ["PORTH_CLAIM_MAPPING_CONFIGS_TABLE"], connect,
-                                                   event_publisher=self.publisher, environment=env_scope)
+                                                   event_publisher=self.publisher, environment=env_scope,
+                                                   tenants_table=tenants)
+        self.idps = TenantIdpRepository(tenants, connect, event_publisher=self.publisher, environment=env_scope)
         self.roles = RoleRepository(roles, connect, events_client=self.events, environment=env_scope)
         self.permissions = PermissionRepository(permissions, connect, events_client=self.events, environment=env_scope)
 
@@ -114,7 +118,7 @@ def _tenant(resource: object) -> dict:
         if dropped:
             raise ContractError(
                 "refused", "dataset_conflict",
-                f"tenant {tenant_id!r}: idp_config_override fields {dropped} are not ones Porth 0.3.1 keeps "
+                f"tenant {tenant_id!r}: idp_config_override fields {dropped} are not ones Porth keeps "
                 f"(it keeps {', '.join(sorted(TenantIdpConfig.model_fields))})",
             )
 
@@ -228,11 +232,16 @@ def teardown(env_scope: str, run_id: str, target_run: str) -> tuple[list[dict], 
             _sweep_tenant(porth, env_scope, entry["tenant_id"])
         else:
             key = entry["key"]
+            is_tenant = key.get("SK") == "METADATA" and "#TENANT#" in key.get("PK", "")
+            tid = key["PK"].split("#TENANT#", 1)[1] if is_tenant else ""
+            if is_tenant:
+                # The tenant's IdPs (porth-common 0.0.39 writes them from its idp_config_override), and
+                # the claims they hold on their (issuer, client_id, provider_org_id), go first.
+                porth.idps.delete_all(tid, actor=f"prawf:{run_id}")
             porth.db.delete_item(TableName=entry["table"], Key={k: {"S": v} for k, v in key.items()})
-            if key.get("SK") == "METADATA" and "#TENANT#" in key.get("PK", ""):
-                # The tenant row itself. Porth 0.3.1 has no hard delete to call, so the row goes
+            if is_tenant:
+                # The tenant row itself. Porth has no hard delete to call, so the row goes
                 # directly - and the events its consumers would expect go with it.
-                tid = key["PK"].split("#TENANT#", 1)[1]
                 porth.publisher.publish(entity_type="Tenant", action="deleted", entity_id=tid,
                                         metadata={"tenant_id": tid})
                 porth.publisher.publish_tenant_lifecycle(action="deleted", tenant_id=tid)

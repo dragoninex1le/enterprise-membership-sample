@@ -73,15 +73,11 @@ jobs:
             --repository estyn-prawf-py
 
       # An extra index, not a second login: `codeartifact login` rewrites pip's one index-url.
-      - name: pip from CodeArtifact (porth-py, extra index)
-        run: |
-          set -euo pipefail
-          token=$(aws codeartifact get-authorization-token --domain "$PORTH_DOMAIN" \
-            --domain-owner "$PRAWF_DOMAIN_OWNER" --region "$AWS_REGION" --query authorizationToken --output text)
-          echo "::add-mask::$token"
-          url=$(aws codeartifact get-repository-endpoint --domain "$PORTH_DOMAIN" --domain-owner "$PRAWF_DOMAIN_OWNER" \
-            --repository porth-py --format pypi --region "$AWS_REGION" --query repositoryEndpoint --output text)
-          echo "PIP_EXTRA_INDEX_URL=${url/https:\/\//https://aws:$token@}simple/" >> "$GITHUB_ENV"
+      # porth-common (porth-py) and estyn-settings (estyn-platform-py), which it reads Porth's settings with.
+      - name: pip from CodeArtifact (porth-py and estyn-platform-py, extra indexes)
+        env:
+          CA_OWNER: ${{ env.PRAWF_DOMAIN_OWNER }}
+        run: infra/provisioning-adapter/scripts/codeartifact-extra-index.sh "$PORTH_DOMAIN/porth-py" estyn-platform/estyn-platform-py
 
       # porth-common is pinned in src/adapter/requirements.txt; moto runs the real porth-common
       # against an in-memory AWS, which is how the tests know the rows are Porth's own.
@@ -197,16 +193,11 @@ jobs:
           check porth-events- "$BUS"
           exit $bad
 
-      # sam build pip-installs src/adapter/requirements.txt (porth-common) into the function.
-      - name: pip from CodeArtifact (porth-py, extra index for the build)
-        run: |
-          set -euo pipefail
-          token=$(aws codeartifact get-authorization-token --domain "$PORTH_DOMAIN" \
-            --domain-owner "$PRAWF_DOMAIN_OWNER" --region "$AWS_REGION" --query authorizationToken --output text)
-          echo "::add-mask::$token"
-          url=$(aws codeartifact get-repository-endpoint --domain "$PORTH_DOMAIN" --domain-owner "$PRAWF_DOMAIN_OWNER" \
-            --repository porth-py --format pypi --region "$AWS_REGION" --query repositoryEndpoint --output text)
-          echo "PIP_EXTRA_INDEX_URL=${url/https:\/\//https://aws:$token@}simple/" >> "$GITHUB_ENV"
+      # sam build pip-installs src/adapter/requirements.txt (porth-common, estyn-settings) into the function.
+      - name: pip from CodeArtifact (porth-py and estyn-platform-py, extra indexes for the build)
+        env:
+          CA_OWNER: ${{ env.PRAWF_DOMAIN_OWNER }}
+        run: infra/provisioning-adapter/scripts/codeartifact-extra-index.sh "$PORTH_DOMAIN/porth-py" estyn-platform/estyn-platform-py
 
       - name: SAM build
         run: sam build --template-file infra/provisioning-adapter/template.yml

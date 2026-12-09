@@ -279,12 +279,13 @@ def test_an_idp_config_porth_would_reject_is_refused_before_anything_is_written(
 
 
 def test_an_idp_field_porth_would_drop_is_refused_by_name(porth):
-    """end_session_endpoint is in the testbed manifest but not in Porth 0.3.1's TenantIdpConfig, which
-    ignores it - so the seeded tenant would quietly differ from its dataset."""
+    """Porth's TenantIdpConfig ignores a field it does not define - so the seeded tenant would quietly
+    differ from its dataset. end_session_endpoint was the case until porth-common kept it; userinfo_endpoint
+    still is."""
     before = rows()
-    response = call("seed", {"dataset": ems_test(idp_config_override={**IDP, "end_session_endpoint": "https://x/logout"})})
+    response = call("seed", {"dataset": ems_test(idp_config_override={**IDP, "userinfo_endpoint": "https://x/userinfo"})})
     assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
-    assert "['end_session_endpoint']" in response["diagnostics"]["messages"][0]
+    assert "['userinfo_endpoint']" in response["diagnostics"]["messages"][0]
     assert rows() == before
 
 
@@ -363,6 +364,17 @@ def test_c7_teardown_leaves_nothing_labelled_with_the_run(porth):
     assert response["outcome"] == "ok"
     assert rows() == before, "back to exactly the slot as it was: platform tenant and org untouched"
     assert {"Tenant.deleted", "tenant.deleted"} <= set(porth["published"]())
+
+
+def test_teardown_removes_the_tenants_idps_and_their_claims(porth):
+    """porth-common 0.0.39 writes the override as the tenant's primary IdP row, and a claim on its
+    (issuer, client_id, provider_org_id). Teardown takes both, through porth-common."""
+    before = rows()
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    assert any(str(sk).startswith("IDP#") for _, _, sk in rows()), "the primary IdP row is written"
+    call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
+    assert rows() == before
+    assert call("seed", {"dataset": ems_test(idp_config_override=IDP)}, run_id="run-seed-2")["outcome"] == "ok"
 
 
 def test_teardown_is_idempotent(porth):
