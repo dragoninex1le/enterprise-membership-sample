@@ -537,6 +537,7 @@ jobs:
           # does, without either, and died with SettingsUnavailable.
           PORTH_INSTALL_VERSION: '0.4.30'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
+          ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           CA_OWNER: '084847995635'
         run: |
