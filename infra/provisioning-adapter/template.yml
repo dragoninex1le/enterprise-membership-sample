@@ -61,6 +61,12 @@ Parameters:
     Description: >
       The application's estyn-settings table, Porth's SettingsTableName. porth-common reads its rules
       from it (component porth, written by porth-install settings apply); read only.
+  PorthEnvironment:
+    Type: String
+    AllowedPattern: '^[a-z][a-z0-9-]*$'
+    Description: >
+      Porth's Environment (its tables' suffix; the deploy derives it). Names the tenant-settings table,
+      the tenants' data-key secrets and the SSM parameter holding the install's tenant-settings key.
   AdapterVersion:
     Type: String
     Default: 0.0.0-dev
@@ -226,6 +232,34 @@ Resources:
                   - s3:PutObject
                   - s3:DeleteObject
                 Resource: !Sub ${SnapshotBucket.Arn}/*
+              # Multi-IdP (2026-12-08): a seeded IdP's client secret is a sealed tenant setting, as Porth
+              # seals one - Porth's porth-tenant-settings-access ceiling, statement for statement. The
+              # session policy holds the rows to ENV#{slot}# and the data keys to the slot's tenants.
+              - Sid: TenantSettingsRows
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthEnvironment}
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys:
+                      - ENV#*#TENANT#*
+              - Sid: TenantDataKeys
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:TagResource
+                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/${PorthEnvironment}/tenant-data-key/*
+              - Sid: UnwrapWithTheInstallKey
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GetPublicKey
+                Resource: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn}}'
               - Sid: ScanNothingElse
                 Effect: Deny
                 Action: dynamodb:Scan
@@ -380,6 +414,11 @@ Resources:
           # porth-common's settings (porth_common.settings): the application's table, as Porth's stack names it.
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
+          # porth-common's tenant settings (porth_common.tenant_settings): where a seeded IdP's client
+          # secret is sealed. PORTH_BRANCH names the data-key secrets, porth/{branch}/tenant-data-key/...
+          PORTH_BRANCH: !Ref PorthEnvironment
+          PORTH_TENANT_SETTINGS_TABLE: !Sub porth-tenant-settings-${PorthEnvironment}
+          PORTH_TENANT_SETTINGS_KEY_ARN: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn}}'
           PRAWF_AUDIT_TABLE: !Ref AuditTable
           PRAWF_SNAPSHOT_BUCKET: !Ref SnapshotBucket
           ADAPTER_VERSION: !Ref AdapterVersion
