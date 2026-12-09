@@ -17,12 +17,6 @@
    it but porth-common 0.0.9's `create` drops it, so in 0.3.1 it is set by `PATCH /tenants/{id}` -
    which is `update`, and what this does.
 
-4. the tenant's other IdPs (`idps`), each through porth-common's `put_idp` - what Porth's
-   `PUT /tenants/{t}/idps/{idp_id}` calls. The `idp_config_override` stays the primary; these are the
-   tenant's "Sign in another way" options (multi-IdP, 2026-12-08). A client secret is sealed into the
-   tenant's settings under the tenant's data key, as Porth seals one; it is never in a row, an event,
-   a response or a log.
-
 Nothing else: no claim mapping (`porth-claim-mapping`, its own table and entity - one call, one
 entity, D12) and nothing in the identity provider. porth-common is pinned to the release the Porth
 EMS runs shipped; when a Porth change affects what a seed writes, the pin moves with it.
@@ -45,10 +39,7 @@ import slots
 from envelope import ContractError
 
 ENTITY = "porth-tenant"
-ATTRIBUTES = {"tenant_tier", "org", "admin_role_source_key", "idp_config_override", "idps"}
-#: What one of a tenant's other IdPs takes: porth-common's IdpSpec with its own config, the id it is
-#: picked by (`?idp=`), and its client secret. Not copy_from or shareable - a seeded IdP stands alone.
-IDP_FIELDS = {"idp_id", "display_name", "description", "enabled", "config", "client_secret"}
+ATTRIBUTES = {"tenant_tier", "org", "admin_role_source_key", "idp_config_override"}
 
 
 def _tables() -> tuple[str, str, str]:
@@ -98,74 +89,7 @@ class Porth:
                                                    tenants_table=tenants)
         self.idps = TenantIdpRepository(tenants, connect, event_publisher=self.publisher, environment=env_scope)
         self.roles = RoleRepository(roles, connect, events_client=self.events, environment=env_scope)
-        self._creds, self._env_scope, self._actor = creds, env_scope, f"prawf:{run_id}"
         self.permissions = PermissionRepository(permissions, connect, events_client=self.events, environment=env_scope)
-
-    def settings(self, tenant_id: str):
-        """The tenant's settings, where porth-common seals an IdP's client secret - on this run's one-slot
-        session, which reaches the slot's rows and the slot's data keys and nothing else."""
-        from porth_common.tenant_settings import TenantSettings
-
-        for name in ("PORTH_TENANT_SETTINGS_TABLE", "PORTH_TENANT_SETTINGS_KEY_ARN", "PORTH_BRANCH"):
-            if not os.environ.get(name):
-                raise ContractError("failed", "upstream_error",
-                                    f"{name} is not set, so an IdP's client secret has nowhere to go")
-        return TenantSettings(
-            environment=self._env_scope, tenant_id=tenant_id, dynamodb=self.db,
-            secrets=aws.client("secretsmanager", **self._creds), kms=aws.client("kms", **self._creds),
-            key_arn=os.environ["PORTH_TENANT_SETTINGS_KEY_ARN"], actor=self._actor,
-            table=os.environ["PORTH_TENANT_SETTINGS_TABLE"],
-        )
-
-
-def _idps(tenant_id: str, attributes: dict) -> list[dict]:
-    """The tenant's other IdPs, each validated by porth-common's own IdpSpec before anything is written."""
-    entries = attributes.get("idps")
-    if entries is None:
-        return []
-    if not isinstance(entries, list):
-        raise ContractError("refused", "dataset_conflict", f"tenant {tenant_id!r}: idps must be a list")
-    if entries and not isinstance(attributes.get("idp_config_override"), dict):
-        raise ContractError("refused", "dataset_conflict",
-                            f"tenant {tenant_id!r}: idps need an idp_config_override, the tenant's primary IdP")
-    from pydantic import ValidationError
-    from porth_common.models.tenant import TenantIdpConfig
-    from porth_common.models.tenant_idp import IdpSpec, check_idp_id
-
-    out, seen = [], set()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise ContractError("refused", "dataset_conflict", f"tenant {tenant_id!r}: each of idps is an object")
-        where = f"tenant {tenant_id!r} IdP {entry.get('idp_id')!r}"
-        extra = sorted(set(entry) - IDP_FIELDS)
-        if extra:
-            raise ContractError("refused", "dataset_conflict",
-                                f"{where}: fields {extra} are not taken (it takes {', '.join(sorted(IDP_FIELDS))})")
-        try:
-            idp_id = check_idp_id(entry.get("idp_id"))
-        except ValueError as e:
-            raise ContractError("refused", "dataset_conflict", f"{where}: {e}") from e
-        if idp_id in seen:
-            raise ContractError("refused", "dataset_conflict", f"{where} is named twice")
-        seen.add(idp_id)
-        config = entry.get("config")
-        if not isinstance(config, dict):
-            raise ContractError("refused", "dataset_conflict", f"{where}: config is required")
-        dropped = sorted(set(config) - set(TenantIdpConfig.model_fields))
-        if dropped:
-            raise ContractError("refused", "dataset_conflict",
-                                f"{where}: config fields {dropped} are not ones Porth keeps")
-        secret = entry.get("client_secret")
-        if secret is not None and (not isinstance(secret, str) or not secret):
-            raise ContractError("refused", "dataset_conflict", f"{where}: client_secret must be a non-empty string")
-        try:
-            spec = IdpSpec(display_name=entry.get("display_name"), description=entry.get("description") or "",
-                           enabled=entry.get("enabled", True), config=config)
-        except ValidationError as e:
-            problems = "; ".join(f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors())
-            raise ContractError("refused", "dataset_conflict", f"{where} is not valid for Porth: {problems}") from e
-        out.append({"idp_id": idp_id, "spec": spec, "client_secret": secret})
-    return out
 
 
 def _tenant(resource: object) -> dict:
@@ -219,7 +143,6 @@ def _tenant(resource: object) -> dict:
         "org": attributes["org"],
         "admin_role_source_key": attributes["admin_role_source_key"],
         "idp_config_override": attributes.get("idp_config_override"),
-        "idps": _idps(tenant_id, attributes),
     }
 
 
@@ -281,13 +204,6 @@ def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[l
             # PATCH /tenants/{id}, Porth 0.3.1: TenantPatch's dump, without unset fields, through update.
             from porth_common.models.tenant import TenantPatch
             porth.tenants.update(tid, TenantPatch(idp_config_override=t["idp_config_override"]).model_dump(exclude_none=True))
-        if t["idps"]:
-            # PUT /tenants/{t}/idps/{idp_id}: porth-common's put_idp, the one way Porth writes an IdP. The
-            # override above is the primary; these are not. A client secret is sealed before the row.
-            from porth_common.tenants.idps import put_idp
-            for idp in t["idps"]:
-                put_idp(porth.idps, porth.settings, tid, idp["idp_id"], idp["spec"],
-                        actor=f"prawf:{run_id}", client_secret=idp["client_secret"])
 
         # The tenant-admin role, the one way Porth provisions it (porth-common 0.0.21, PORTH-643): the
         # API's PUT /tenants/ and porth-install both call this. Porth's own tenant permissions come from
@@ -319,11 +235,8 @@ def teardown(env_scope: str, run_id: str, target_run: str) -> tuple[list[dict], 
             is_tenant = key.get("SK") == "METADATA" and "#TENANT#" in key.get("PK", "")
             tid = key["PK"].split("#TENANT#", 1)[1] if is_tenant else ""
             if is_tenant:
-                # The tenant's IdPs (porth-common 0.0.39 writes them from its idp_config_override, and
-                # put_idp the others), and the claims they hold on their (issuer, client_id,
-                # provider_org_id), go first - after the client secrets they name, sealed in the
-                # tenant's settings, which nothing would reach once the rows are gone.
-                _remove_client_secrets(porth, tid)
+                # The tenant's IdPs (porth-common 0.0.39 writes them from its idp_config_override), and
+                # the claims they hold on their (issuer, client_id, provider_org_id), go first.
                 porth.idps.delete_all(tid, actor=f"prawf:{run_id}")
             porth.db.delete_item(TableName=entry["table"], Key={k: {"S": v} for k, v in key.items()})
             if is_tenant:
@@ -335,19 +248,6 @@ def teardown(env_scope: str, run_id: str, target_run: str) -> tuple[list[dict], 
                 removed.append(tid)
     ledger.forget(porth.db, env_scope, target_run, ENTITY)
     return [], [f"run {target_run}: removed tenant(s) {', '.join(removed) or '(none left)'} and everything under them"]
-
-
-def _remove_client_secrets(porth: Porth, tenant_id: str) -> None:
-    from porth_common.providers.aws.repositories.tenant_idp_repo import IdpNotFound
-
-    try:
-        refs = [i.client_secret_ref for i in porth.idps.list(tenant_id) if i.client_secret_ref]
-    except IdpNotFound:
-        return
-    if refs:
-        settings = porth.settings(tenant_id)
-        for ref in refs:
-            settings.delete(ref)
 
 
 def _query_all(porth: Porth, table: str, pk_attr: str, value: str, index: str | None = None) -> list[dict]:

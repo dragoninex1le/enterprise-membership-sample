@@ -84,7 +84,7 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --quiet 'prawf-schemas>=1.1.0,<2' pytest boto3 pyyaml \
-            -r infra/provisioning-adapter/src/adapter/requirements.txt 'moto[dynamodb,events,sqs,ssm,secretsmanager]'
+            -r infra/provisioning-adapter/src/adapter/requirements.txt 'moto[dynamodb,events,sqs,ssm]'
 
 
       - name: Test the adapter
@@ -159,8 +159,6 @@ jobs:
           # OrgUnitsTableName (Porth 0.4.x) to fit SAR's inline cap. Porth names every table
           # porth-{family}-{Environment}, so the tenants table's suffix is theirs too.
           suffix=$(out TenantsTableName); suffix=${suffix#porth-tenants-}
-          # Porth's Environment: names its tenant-settings table, data keys and key parameter too.
-          echo "PorthEnvironment=$suffix" >> "$GITHUB_OUTPUT"
           for pair in OrgUnitsTableName:porth-org-units AuditLogTableName:porth-audit-log; do
             echo "${pair%%:*}=${pair#*:}-$suffix" >> "$GITHUB_OUTPUT"
             echo "${pair%%:*}: ${pair#*:}-$suffix (derived)"
@@ -297,7 +295,6 @@ jobs:
                 "PorthSessionsTable=${{ steps.porth.outputs.SessionsTableName }}" \
                 "PorthAuditLogTable=${{ steps.porth.outputs.AuditLogTableName }}" \
                 "PorthEventBus=${{ steps.porth.outputs.EventBusName }}" \
-                "PorthEnvironment=${{ steps.porth.outputs.PorthEnvironment }}" \
                 "AdapterVersion=${GITHUB_SHA::12}" \
                 "$@"
           }

@@ -55,11 +55,6 @@ SCAN = "dynamodb:Scan"
 #: The snapshot bucket: the session reaches its own slot's prefix and no other.
 SNAPSHOT_ACTIONS = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject")
 #: Porth's tables whose rows bootstrap captures - snapshot.TABLES, by environment variable.
-#: Multi-IdP (2026-12-08): an IdP's client secret is a sealed tenant setting. Sealing reads - or, for a
-#: tenant's first, creates - the tenant's data key in Secrets Manager and unwraps it with the install's
-#: tenant-settings key. The settings rows themselves are DynamoDB, held to the slot by OneSlotOnly.
-DATA_KEY_ACTIONS = ("secretsmanager:GetSecretValue", "secretsmanager:CreateSecret", "secretsmanager:TagResource")
-UNWRAP_ACTIONS = ("kms:Decrypt", "kms:GetPublicKey")
 SNAPSHOT_TABLES = ("PORTH_TENANTS_TABLE", "PORTH_ROLES_TABLE", "PORTH_PERMISSIONS_TABLE",
                    "PORTH_CLAIM_MAPPING_CONFIGS_TABLE", "PORTH_USERS_TABLE", "PORTH_ORG_UNITS_TABLE")
 
@@ -181,24 +176,8 @@ def session_policy(env_scope: str) -> str:
             {"Sid": "OwnSnapshots", "Effect": "Allow", "Action": list(SNAPSHOT_ACTIONS),
              "Resource": f"arn:aws:s3:::{os.environ['PRAWF_SNAPSHOT_BUCKET']}/{env_scope}/*"},
             {"Sid": "NeverPartiQL", "Effect": "Deny", "Action": list(NEVER), "Resource": "*"},
-            *_tenant_settings_statements(env_scope),
         ],
     }, separators=(",", ":"))
-
-
-def _tenant_settings_statements(env_scope: str) -> list[dict]:
-    """The slot's tenants' data keys - porth/{branch}/tenant-data-key/{slot}/{tenant} - and the install key
-    that unwraps them. None when the install has no tenant settings (no key ARN in the environment)."""
-    branch, key_arn = os.environ.get("PORTH_BRANCH", ""), os.environ.get("PORTH_TENANT_SETTINGS_KEY_ARN", "")
-    if not (branch and key_arn):
-        return []
-    if not _SLOT_NAME.fullmatch(branch):
-        raise ValueError(f"refusing to build a secret pattern from {branch!r}")
-    return [
-        {"Sid": "TheSlotsDataKeys", "Effect": "Allow", "Action": list(DATA_KEY_ACTIONS),
-         "Resource": f"arn:aws:secretsmanager:*:*:secret:porth/{branch}/tenant-data-key/{env_scope}/*"},
-        {"Sid": "UnwrapWithTheInstallKey", "Effect": "Allow", "Action": list(UNWRAP_ACTIONS), "Resource": key_arn},
-    ]
 
 
 def data_credentials(env_scope: str) -> dict:

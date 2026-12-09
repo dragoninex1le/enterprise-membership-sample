@@ -103,15 +103,6 @@ catalogue. Permissions are no longer registered under the tenant.
   it lives on the tenant row, and is set with Porth's own `PATCH /tenants/{id}` path (`update`,
   validated by `TenantPatch`) - Porth 0.3.1's `PUT` accepts it but porth-common 0.0.9's `create` drops it.
 
-- The tenant's other IdPs (`idps`, multi-IdP 2026-12-08) - its "Sign in another way" options. The
-  override stays the primary. Each entry is `idp_id`, `display_name`, `description`, `enabled`, `config`
-  (a whole `TenantIdpConfig`) and `client_secret`, written through porth-common's `put_idp` - what
-  Porth's `PUT /tenants/{t}/idps/{idp_id}` calls. The client secret (a `$secret` in the dataset) is
-  sealed into Porth's tenant settings under the tenant's data key, as Porth seals one, and teardown
-  removes it before the IdP rows. The data key itself stays, and the next seed of the tenant uses it
-  again. This needs Porth's tenant settings (Porth 0.4.36+): `PorthEnvironment` names the table, the
-  data keys and the install key's parameter.
-
 Claim mappings are their own table and entity (`porth-claim-mapping`), and nothing here writes to the
 identity provider.
 
