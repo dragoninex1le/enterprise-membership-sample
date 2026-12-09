@@ -21,7 +21,7 @@ from test_adapter import aws, handler  # noqa: F401 - the adapter's modules, on 
 SLOT = "porth-dau"
 TABLES = {"tenants": "porth-tenants-dev", "roles": "porth-roles-dev", "permissions": "porth-permissions-dev",
           "claims": "porth-claim-mapping-configs-dev", "users": "porth-users-dev", "org_units": "porth-org-units-dev",
-          "sessions": "porth-sessions-dev"}
+          "sessions": "porth-sessions-dev", "tenant_settings": "porth-tenant-settings-dev"}
 #: Porth's audit trail: porth-common appends to it and nothing reads it back, so it is not one of the
 #: tables a slot is made of (teardown and reset leave it, as Porth's own deletes do).
 PORTH_AUDIT_LOG = "porth-audit-log-dev"
@@ -76,6 +76,7 @@ def porth(monkeypatch):
         _table(ddb, TABLES["claims"], "PK", "SK", [("gsi1", "gsi1pk", "gsi1sk")])
         _table(ddb, TABLES["users"], "PK", "SK", [("gsi3", "gsi3pk", "gsi3sk")])
         _table(ddb, TABLES["org_units"], "PK", "SK", [])
+        _table(ddb, TABLES["tenant_settings"], "pk", "sk", [])
         ddb.create_table(TableName=TABLES["sessions"], BillingMode="PAY_PER_REQUEST",
                          KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
                          AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}])
@@ -114,6 +115,7 @@ def porth(monkeypatch):
         monkeypatch.setenv("PORTH_USERS_TABLE", TABLES["users"])
         monkeypatch.setenv("PORTH_ORG_UNITS_TABLE", TABLES["org_units"])
         monkeypatch.setenv("PORTH_SESSIONS_TABLE", TABLES["sessions"])
+        monkeypatch.setenv("PORTH_TENANT_SETTINGS_TABLE", TABLES["tenant_settings"])
         monkeypatch.setenv("PORTH_AUDIT_LOG_TABLE", PORTH_AUDIT_LOG)
         monkeypatch.setenv("PRAWF_AUDIT_TABLE", AUDIT)
         monkeypatch.setenv("PRAWF_SNAPSHOT_BUCKET", SNAPSHOTS)
@@ -427,7 +429,7 @@ def test_no_response_carries_a_credential(porth):
 # ---------------------------------------------------------------- the tenant's other IdPs (multi-IdP)
 
 KEY_ARN = "arn:aws:kms:us-east-1:123456789012:key/install-tenant-settings"
-SETTINGS = "porth-tenant-settings-dev"
+SETTINGS = TABLES["tenant_settings"]
 CLIENT_SECRET = "synthetic-keycloak-client-secret"
 KC = "https://keycloak.synthetic.test/realms/ems"
 KEYCLOAK = {
@@ -468,11 +470,7 @@ class FakeKms:
 def settings(porth, monkeypatch):
     """The install's tenant settings: the table, its key, and the environment the adapter reads them from."""
     from porth_common import tenant_settings
-    ddb = boto3.client("dynamodb")
-    ddb.create_table(TableName=SETTINGS, BillingMode="PAY_PER_REQUEST",
-                     KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
-                     AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"},
-                                           {"AttributeName": "sk", "AttributeType": "S"}])
+    # The table is the porth fixture's: it is one of the slot's tables.
     kms = FakeKms()
     real = aws.client
     monkeypatch.setattr(aws, "client", lambda service, **kw: kms if service == "kms" else real(service, **kw))

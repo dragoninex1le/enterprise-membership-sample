@@ -194,6 +194,7 @@ Resources:
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthClaimMappingConfigsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthUsersTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthEnvironment}
               # reset of porth-session clears Porth's sessions, whose keys carry no environment, so
               # LeadingKeys can't hold them to a slot. Find rows and delete them; nothing else.
               - Sid: ClearTheSessionsTable
@@ -235,11 +236,15 @@ Resources:
               # Multi-IdP (2026-12-08): a seeded IdP's client secret is a sealed tenant setting, as Porth
               # seals one - Porth's porth-tenant-settings-access ceiling, statement for statement. The
               # session policy holds the rows to ENV#{slot}# and the data keys to the slot's tenants.
+              # Bootstrap reads the slot's rows and reset writes the baseline's back (DescribeTable, PutItem),
+              # as for Porth's other tables; its Scan is ScanPorthTables'.
               - Sid: TenantSettingsRows
                 Effect: Allow
                 Action:
                   - dynamodb:GetItem
                   - dynamodb:Query
+                  - dynamodb:DescribeTable
+                  - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                 Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthEnvironment}
@@ -271,6 +276,7 @@ Resources:
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthUsersTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthSessionsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthEnvironment}
               - Sid: NeverPartiQL
                 Effect: Deny
                 Action:

@@ -40,12 +40,13 @@ on every response, `baseline_kind` on each entity, and `prune`. `prawf-schemas` 
 `bootstrap` holds no idea of what an install should contain — that changes version to version, and
 checking it is the job of post-deploy test scripts (Richard, 2026-11-05). It is called after a deploy,
 with the `installed_version` prawf supplies, and copies **every row of the slot** — every row whose
-partition key starts `ENV#{s}#` — from Porth's six data tables, verbatim, with each table's key schema,
+partition key starts `ENV#{s}#` — from Porth's six data tables and its tenant-settings table, verbatim, with each table's key schema,
 into the audit table under `ENV#{s}#ENTITY#porth` / `BASELINE#{installed_version}#{content_digest}`.
 The digest is sha256 over a canonical form of exactly those rows, so an untouched slot hashes the same
 every time. A snapshot too big for its item (gzipped, over 300 KB) goes to the adapter's bucket,
 `prawf-adapter-snapshots-{account}`, under `{s}/porth/…`, with the object's hash on the item. Sessions
-are not captured: their keys carry no environment.
+are not captured: their keys carry no environment. Tenant settings are stored sealed, so a baseline holds
+their ciphertext only.
 
 `prune` deletes the baselines prawf names — a version, or a version and a digest — and nothing else.
 The adapter never records which baseline is current, and never chooses one.
@@ -53,11 +54,13 @@ The adapter never records which baseline is current, and never chooses one.
 ## `reset`: back to what was bootstrapped
 
 `reset porth` names the baseline (`payload.baseline {installed_version, content_digest}`). It removes
-every row of the slot from those six tables and writes the baseline back, then hashes the slot again and
+every row of the slot from those seven tables and writes the baseline back - a seeded tenant's sealed
+IdP client secrets go with it, the install's own settings stay - then hashes the slot again and
 answers `snapshot_invalid` on a mismatch — as it does for a baseline never stored, or one whose stored
 hash no longer matches. What is live is not consulted: whatever a seed or a test changed, the platform
 tenant's IdP config included, goes back to what was captured, and a test that needs it seeds it again.
-`expected_current_digest` is accepted and not checked. Back to *seeded* is `reset` then `seed` of the
+`expected_current_digest` is accepted and not checked. A baseline captured before tenant settings were
+in the snapshot restores its own tables and leaves the settings as they are: bootstrap again. Back to *seeded* is `reset` then `seed` of the
 same dataset (PRF-14); the seed entities' ledgers go with their rows, so the same dataset is written
 again, not answered `unchanged`. Tenants, organisations and users removed and not written back are
 announced with Porth's `deleted` events, which is how Porth's consumers (FFUG) learn they have gone.
@@ -148,7 +151,7 @@ pin moves when a Porth change affects what the seed writes - not on every porth-
 
 | Entity | Destructive | Porth resources | Planned | Ruled out |
 |---|---|---|---|---|
-| `porth` | yes | every row under `ENV#{s}#` in tenants, roles, permissions, claim-mapping-configs, users and org-units; `baseline_kind: snapshot` | `bootstrap`, `reset`, `prune` — PRF-20, implemented (contract 1.1) | `seed` (an override; not built yet); `teardown` (nothing here is run-created) |
+| `porth` | yes | every row under `ENV#{s}#` in tenants, roles, permissions, claim-mapping-configs, users, org-units and tenant-settings; `baseline_kind: snapshot` | `bootstrap`, `reset`, `prune` — PRF-20, implemented (contract 1.1) | `seed` (an override; not built yet); `teardown` (nothing here is run-created) |
 | `porth-tenant` | yes | tenants `ENV#{s}#TENANT#{tid}` / `METADATA`, its IdP config (`idp_config_override`) included; its roles, grants and permissions | `seed` PRF-12, `teardown` PRF-15 — implemented | |
 | `porth-claim-mapping` | yes | claim-mapping-configs `ENV#{s}#TENANT#{tid}` / `VERSION#{n:06d}` | `seed` PRF-13, `teardown` — implemented | |
 | `porth-app-permission` | yes | permissions `ENV#{s}#NS#{app}` / `PERM#{key}` — bootstrapped: the app's deploy registers them (Richard, 2026-11-07) | `seed`, `absent` | |

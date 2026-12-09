@@ -107,7 +107,8 @@ def test_only_porths_tables_may_ever_be_scanned(tpl):
             if st["Sid"] == "ScanPorthTables":
                 assert _actions(st) == ["dynamodb:Scan"], "the scan grant carries nothing else"
                 assert all(f"table/${{{t}}}" in str(st["Resource"]) for t in DATA_TABLES)
-                assert len(st["Resource"]) == 6 and "Sessions" not in str(st["Resource"]) and "Audit" not in str(st["Resource"])
+                assert "table/porth-tenant-settings-${PorthEnvironment}" in str(st["Resource"]), "bootstrap captures tenant settings"
+                assert len(st["Resource"]) == 7 and "Sessions" not in str(st["Resource"]) and "Audit" not in str(st["Resource"])
             else:
                 assert sorted(_actions(st)) == ["dynamodb:DeleteItem", "dynamodb:DescribeTable", "dynamodb:Scan"], "find and delete, nothing else"
                 assert "table/${PorthSessionsTable}" in str(st["Resource"])
@@ -115,7 +116,8 @@ def test_only_porths_tables_may_ever_be_scanned(tpl):
     (deny,) = [st for n, st in _statements(tpl) if n == "DataRole" and st.get("Sid") == "ScanNothingElse"]
     assert deny["Effect"] == "Deny" and _actions(deny) == ["dynamodb:Scan"]
     assert all(f"table/${{{t}}}" in str(deny["NotResource"]) for t in DATA_TABLES + ["PorthSessionsTable"])
-    assert len(deny["NotResource"]) == 7
+    assert "table/porth-tenant-settings-${PorthEnvironment}" in str(deny["NotResource"])
+    assert len(deny["NotResource"]) == 8
 
 
 def test_porths_audit_log_is_append_only(tpl):

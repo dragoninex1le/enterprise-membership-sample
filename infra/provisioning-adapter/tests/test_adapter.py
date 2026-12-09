@@ -45,7 +45,8 @@ TENANTS = "porth-tenants-test"
 SESSIONS = "porth-sessions-test"
 PORTH_TABLES = {"PORTH_ROLES_TABLE": "porth-roles-test", "PORTH_PERMISSIONS_TABLE": "porth-permissions-test",
                 "PORTH_CLAIM_MAPPING_CONFIGS_TABLE": "porth-claim-mapping-configs-test",
-                "PORTH_USERS_TABLE": "porth-users-test", "PORTH_ORG_UNITS_TABLE": "porth-org-units-test"}
+                "PORTH_USERS_TABLE": "porth-users-test", "PORTH_ORG_UNITS_TABLE": "porth-org-units-test",
+                "PORTH_TENANT_SETTINGS_TABLE": "porth-tenant-settings-test"}
 BUCKET = "prawf-adapter-snapshots-111111111111"
 FAKE_CREDS = {"AccessKeyId": "FAKEKEYID", "SecretAccessKey": "FAKE-SECRET-VALUE", "SessionToken": "FAKE-TOKEN"}
 

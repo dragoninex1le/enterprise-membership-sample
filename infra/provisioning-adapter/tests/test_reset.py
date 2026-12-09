@@ -285,6 +285,52 @@ def test_reset_removes_users_assignments_and_org_units_that_were_not_installed(t
     assert people() == (set(), set(), set())
 
 
+def setting(tenant_id, name, scope=SLOT):
+    """A tenant setting as Porth stores one, sealed: the reset handles rows, whatever they hold."""
+    boto3.resource("dynamodb").Table(TABLES["tenant_settings"]).put_item(Item={
+        "pk": f"ENV#{scope}#TENANT#{tenant_id}", "sk": f"SETTING#{name}", "sensitive": True,
+        "sealed": "c2VhbGVkLWJ5dGVz", "updated_at": NOW})
+
+
+def settings_of(scope=SLOT):
+    return {(i["pk"].split("#TENANT#")[1], i["sk"])
+            for i in boto3.resource("dynamodb").Table(TABLES["tenant_settings"]).scan()["Items"]
+            if i["pk"].startswith(f"ENV#{scope}#")}
+
+
+def test_reset_removes_a_seeded_tenants_settings_and_keeps_the_installs(installed):
+    """Multi-IdP: a seeded IdP's client secret is a sealed tenant setting. Reset takes the seeded
+    tenant's away with the tenant, and leaves the ones the install had when the baseline was taken."""
+    setting("platform", "porth.idp.corp.client_secret")
+    two_slots()
+    setting("acme-test", "porth.idp.keycloak.client_secret", scope=OTHER)
+    boot = bootstrap()
+    baseline = {k: boot["results"][0][k] for k in ("installed_version", "content_digest")}
+    setting("acme-test", "porth.idp.keycloak.client_secret")
+    setting("platform", "porth.idp.extra.client_secret")
+    response = reset(baseline=baseline)
+    assert response["outcome"] == "ok", response
+    assert settings_of() == {("platform", "SETTING#porth.idp.corp.client_secret")}
+    assert settings_of(OTHER) == {("acme-test", "SETTING#porth.idp.keycloak.client_secret")}, "another slot's stay"
+
+
+def test_a_baseline_from_before_tenant_settings_restores_without_them(installed):
+    """A baseline captured before tenant settings joined the snapshot still restores - its own tables,
+    checked against its own digest - and says the settings were left as they are."""
+    every = snapshot.TABLES
+    snapshot.TABLES = {k: v for k, v in every.items() if k != "tenant-settings"}
+    try:
+        boot = bootstrap()
+    finally:
+        snapshot.TABLES = every
+    baseline = {k: boot["results"][0][k] for k in ("installed_version", "content_digest")}
+    setting("acme-test", "porth.idp.keycloak.client_secret")
+    response = reset(baseline=baseline)
+    assert response["outcome"] == "ok", response
+    assert any("predates tenant-settings" in m for m in response["diagnostics"]["messages"]), response
+    assert settings_of() == {("acme-test", "SETTING#porth.idp.keycloak.client_secret")}
+
+
 def test_reset_never_touches_another_slot(testbed, monkeypatch):
     two_slots()
     legacy_testbed(scope=OTHER, tenant_id="sample-test")

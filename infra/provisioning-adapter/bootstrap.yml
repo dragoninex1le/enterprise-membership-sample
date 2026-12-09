@@ -129,13 +129,17 @@ Resources:
             Resource:
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}/index/*
-          # Porth's tenant settings: a seeded IdP's client secret is sealed there, as Porth seals one.
+          # Porth's tenant settings: a seeded IdP's client secret is sealed there, as Porth seals one, and
+          # bootstrap and reset snapshot the slot's rows as for Porth's other tables.
           # The table family, the tenants' data-key secrets, and unwrapping with the install's key.
           - Sid: PorthTenantSettings
             Effect: Allow
             Action:
               - dynamodb:GetItem
               - dynamodb:Query
+              - dynamodb:Scan
+              - dynamodb:DescribeTable
+              - dynamodb:PutItem
               - dynamodb:UpdateItem
               - dynamodb:DeleteItem
             Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-*

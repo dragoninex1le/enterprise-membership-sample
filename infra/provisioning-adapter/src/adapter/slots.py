@@ -61,7 +61,8 @@ SNAPSHOT_ACTIONS = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject")
 DATA_KEY_ACTIONS = ("secretsmanager:GetSecretValue", "secretsmanager:CreateSecret", "secretsmanager:TagResource")
 UNWRAP_ACTIONS = ("kms:Decrypt", "kms:GetPublicKey")
 SNAPSHOT_TABLES = ("PORTH_TENANTS_TABLE", "PORTH_ROLES_TABLE", "PORTH_PERMISSIONS_TABLE",
-                   "PORTH_CLAIM_MAPPING_CONFIGS_TABLE", "PORTH_USERS_TABLE", "PORTH_ORG_UNITS_TABLE")
+                   "PORTH_CLAIM_MAPPING_CONFIGS_TABLE", "PORTH_USERS_TABLE", "PORTH_ORG_UNITS_TABLE",
+                   "PORTH_TENANT_SETTINGS_TABLE")
 
 
 class SlotMapError(Exception):
