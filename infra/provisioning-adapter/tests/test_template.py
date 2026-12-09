@@ -75,9 +75,22 @@ def test_the_function_is_named_for_its_role_not_its_slot(tpl):
 
 
 def test_the_execution_role_has_no_data_access(tpl):
+    """Porth's data and prawf's go through DataRole. The one table the execution role reads is the
+    application's settings, which porth-common reads its rules from with the process's credentials."""
     for name, st in _statements(tpl):
         if name in ("ExecutionRole", "ExecutionRoleMayAssumeDataRole") and st["Effect"] == "Allow":
+            if st.get("Sid") == "ReadApplicationSettings":
+                assert sorted(_actions(st)) == ["dynamodb:BatchGetItem", "dynamodb:GetItem", "dynamodb:Query"]
+                assert all("table/${SettingsTableName}" in str(r) for r in st["Resource"]), st
+                continue
             assert not any(a.startswith("dynamodb:") for a in _actions(st)), st
+
+
+def test_porth_common_reads_the_applications_settings_table(tpl):
+    env = tpl["Resources"]["AdapterFunction"]["Properties"]["Environment"]["Variables"]
+    assert env["ESTYN_SETTINGS_PROVIDER"] == "aws"
+    assert env["ESTYN_SETTINGS_TABLE"] == {"Ref": "SettingsTableName"}
+    assert tpl["Parameters"]["SettingsTableName"]["Default"] == "ems-settings"
 
 
 DATA_TABLES = ["PorthTenantsTable", "PorthRolesTable", "PorthPermissionsTable", "PorthClaimMappingConfigsTable",
@@ -94,7 +107,8 @@ def test_only_porths_tables_may_ever_be_scanned(tpl):
             if st["Sid"] == "ScanPorthTables":
                 assert _actions(st) == ["dynamodb:Scan"], "the scan grant carries nothing else"
                 assert all(f"table/${{{t}}}" in str(st["Resource"]) for t in DATA_TABLES)
-                assert len(st["Resource"]) == 6 and "Sessions" not in str(st["Resource"]) and "Audit" not in str(st["Resource"])
+                assert "table/porth-tenant-settings-${PorthEnvironment}" in str(st["Resource"]), "bootstrap captures tenant settings"
+                assert len(st["Resource"]) == 7 and "Sessions" not in str(st["Resource"]) and "Audit" not in str(st["Resource"])
             else:
                 assert sorted(_actions(st)) == ["dynamodb:DeleteItem", "dynamodb:DescribeTable", "dynamodb:Scan"], "find and delete, nothing else"
                 assert "table/${PorthSessionsTable}" in str(st["Resource"])
@@ -102,11 +116,12 @@ def test_only_porths_tables_may_ever_be_scanned(tpl):
     (deny,) = [st for n, st in _statements(tpl) if n == "DataRole" and st.get("Sid") == "ScanNothingElse"]
     assert deny["Effect"] == "Deny" and _actions(deny) == ["dynamodb:Scan"]
     assert all(f"table/${{{t}}}" in str(deny["NotResource"]) for t in DATA_TABLES + ["PorthSessionsTable"])
-    assert len(deny["NotResource"]) == 7
+    assert "table/porth-tenant-settings-${PorthEnvironment}" in str(deny["NotResource"])
+    assert len(deny["NotResource"]) == 8
 
 
 def test_porths_audit_log_is_append_only(tpl):
-    """porth-common 0.0.21 appends an entry for every write. The adapter may add one and do nothing else."""
+    """porth-common appends an entry for every write. The adapter may add one and do nothing else."""
     grants = [(n, st) for n, st in _statements(tpl) if "${PorthAuditLogTable}" in str(st.get("Resource"))]
     assert [(n, st["Sid"]) for n, st in grants] == [("DataRole", "AppendPorthAuditLog")]
     assert _actions(grants[0][1]) == ["dynamodb:PutItem"] and grants[0][1]["Effect"] == "Allow"

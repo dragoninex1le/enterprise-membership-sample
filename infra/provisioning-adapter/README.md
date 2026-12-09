@@ -40,12 +40,13 @@ on every response, `baseline_kind` on each entity, and `prune`. `prawf-schemas` 
 `bootstrap` holds no idea of what an install should contain — that changes version to version, and
 checking it is the job of post-deploy test scripts (Richard, 2026-11-05). It is called after a deploy,
 with the `installed_version` prawf supplies, and copies **every row of the slot** — every row whose
-partition key starts `ENV#{s}#` — from Porth's six data tables, verbatim, with each table's key schema,
+partition key starts `ENV#{s}#` — from Porth's six data tables and its tenant-settings table, verbatim, with each table's key schema,
 into the audit table under `ENV#{s}#ENTITY#porth` / `BASELINE#{installed_version}#{content_digest}`.
 The digest is sha256 over a canonical form of exactly those rows, so an untouched slot hashes the same
 every time. A snapshot too big for its item (gzipped, over 300 KB) goes to the adapter's bucket,
 `prawf-adapter-snapshots-{account}`, under `{s}/porth/…`, with the object's hash on the item. Sessions
-are not captured: their keys carry no environment.
+are not captured: their keys carry no environment. Tenant settings are stored sealed, so a baseline holds
+their ciphertext only.
 
 `prune` deletes the baselines prawf names — a version, or a version and a digest — and nothing else.
 The adapter never records which baseline is current, and never chooses one.
@@ -53,11 +54,13 @@ The adapter never records which baseline is current, and never chooses one.
 ## `reset`: back to what was bootstrapped
 
 `reset porth` names the baseline (`payload.baseline {installed_version, content_digest}`). It removes
-every row of the slot from those six tables and writes the baseline back, then hashes the slot again and
+every row of the slot from those seven tables and writes the baseline back - a seeded tenant's sealed
+IdP client secrets go with it, the install's own settings stay - then hashes the slot again and
 answers `snapshot_invalid` on a mismatch — as it does for a baseline never stored, or one whose stored
 hash no longer matches. What is live is not consulted: whatever a seed or a test changed, the platform
 tenant's IdP config included, goes back to what was captured, and a test that needs it seeds it again.
-`expected_current_digest` is accepted and not checked. Back to *seeded* is `reset` then `seed` of the
+`expected_current_digest` is accepted and not checked. A baseline captured before tenant settings were
+in the snapshot restores its own tables and leaves the settings as they are: bootstrap again. Back to *seeded* is `reset` then `seed` of the
 same dataset (PRF-14); the seed entities' ledgers go with their rows, so the same dataset is written
 again, not answered `unchanged`. Tenants, organisations and users removed and not written back are
 announced with Porth's `deleted` events, which is how Porth's consumers (FFUG) learn they have gone.
@@ -80,8 +83,9 @@ entity removes tenants first. Resource type `porth.org` (an extension type), e.g
 ## `porth-tenant`: seed and teardown
 
 `seed` takes an inline, enumerated dataset (contract §4.3, §8) and writes what Porth writes for
-`PUT /tenants/`, with **Porth's own code**: porth-common 0.0.21, the release Porth 0.4.10 ships (pinned
-in `src/adapter/requirements.txt`), for the tenant row and its events on Porth's bus, and porth-common's
+`PUT /tenants/`, with **Porth's own code**: porth-common 0.0.39, the release Porth 0.4.41 ships (pinned
+in `src/adapter/requirements.txt`), for the tenant row, its primary IdP (written from `idp_config_override`)
+and their events on Porth's bus, and porth-common's
 `ensure_tenant_admin_role` (PORTH-643) for the tenant-admin role and its grants - the function Porth's
 API and porth-install both call. The grants are Porth's tenant permissions from its static catalogue,
 `tenant.claim_mappings.manage` among them, plus whatever applications registered in the environment's
@@ -101,6 +105,15 @@ catalogue. Permissions are no longer registered under the tenant.
 - The tenant's IdP config (`idp_config_override`, `provider_org_id` included) is part of the tenant:
   it lives on the tenant row, and is set with Porth's own `PATCH /tenants/{id}` path (`update`,
   validated by `TenantPatch`) - Porth 0.3.1's `PUT` accepts it but porth-common 0.0.9's `create` drops it.
+
+- The tenant's other IdPs (`idps`, multi-IdP 2026-12-08) - its "Sign in another way" options. The
+  override stays the primary. Each entry is `idp_id`, `display_name`, `description`, `enabled`, `config`
+  (a whole `TenantIdpConfig`) and `client_secret`, written through porth-common's `put_idp` - what
+  Porth's `PUT /tenants/{t}/idps/{idp_id}` calls. The client secret (a `$secret` in the dataset) is
+  sealed into Porth's tenant settings under the tenant's data key, as Porth seals one, and teardown
+  removes it before the IdP rows. The data key itself stays, and the next seed of the tenant uses it
+  again. This needs Porth's tenant settings (Porth 0.4.36+): `PorthEnvironment` names the table, the
+  data keys and the install key's parameter.
 
 Claim mappings are their own table and entity (`porth-claim-mapping`), and nothing here writes to the
 identity provider.
@@ -125,16 +138,20 @@ to a tenant's role. Teardown removes the role and its grants (`delete_role` casc
 
 What Porth 0.3.1 writes for `POST /claim-mapping-configs/?tenant_id=…`, with Porth's own code: the
 dataset's `mapping_source` is validated by `MappingSource`, compiled by `compile_mapping_source`, and
-saved as the tenant's next version by `ClaimMappingConfigRepository.save` (`ClaimMappingConfig.created`).
+saved as the next version by `ClaimMappingConfigRepository.save` (`ClaimMappingConfig.created`). A mapping
+is one IdP's (Porth 0.4.40): porth-common puts it on the tenant's primary IdP, or the tenant lineage for a
+tenant with no IdP of its own (`lineage_idp`), and the ledger records which, so teardown removes that
+lineage (`delete_lineage`). Tenant teardown removes the tenant's IdPs and their identity claims
+(`TenantIdpRepository.delete_all`).
 The authorizer runs that compiled mapping to turn a token's roles claim into Porth roles - a tenant
 without one signs in with no roles (PORTH-479). The tenant must exist (seed `porth-tenant` first) and
-have no claim mapping of its own. Teardown with no entity removes it before its tenant. The porth-common
+have no claim mapping of its own on that lineage. Teardown with no entity removes it before its tenant. The porth-common
 pin moves when a Porth change affects what the seed writes - not on every porth-common release
 (Richard, 2026-11-05).
 
 | Entity | Destructive | Porth resources | Planned | Ruled out |
 |---|---|---|---|---|
-| `porth` | yes | every row under `ENV#{s}#` in tenants, roles, permissions, claim-mapping-configs, users and org-units; `baseline_kind: snapshot` | `bootstrap`, `reset`, `prune` — PRF-20, implemented (contract 1.1) | `seed` (an override; not built yet); `teardown` (nothing here is run-created) |
+| `porth` | yes | every row under `ENV#{s}#` in tenants, roles, permissions, claim-mapping-configs, users, org-units and tenant-settings; `baseline_kind: snapshot` | `bootstrap`, `reset`, `prune` — PRF-20, implemented (contract 1.1) | `seed` (an override; not built yet); `teardown` (nothing here is run-created) |
 | `porth-tenant` | yes | tenants `ENV#{s}#TENANT#{tid}` / `METADATA`, its IdP config (`idp_config_override`) included; its roles, grants and permissions | `seed` PRF-12, `teardown` PRF-15 — implemented | |
 | `porth-claim-mapping` | yes | claim-mapping-configs `ENV#{s}#TENANT#{tid}` / `VERSION#{n:06d}` | `seed` PRF-13, `teardown` — implemented | |
 | `porth-app-permission` | yes | permissions `ENV#{s}#NS#{app}` / `PERM#{key}` — bootstrapped: the app's deploy registers them (Richard, 2026-11-07) | `seed`, `absent` | |
@@ -159,7 +176,9 @@ roles use `pk`/`sk`.
 
 ## Isolation between slots — IAM, not routing
 
-- The function's role (`ExecutionRole`) has **no DynamoDB access**.
+- The function's role (`ExecutionRole`) has **no access to Porth's data or prawf's**. It reads one table:
+  the application's settings (`ems-settings`, read only), which porth-common reads its rules from -
+  reserved tenant ids, role names - with the process's own credentials.
 - Every data call assumes `DataRole` with an inline session policy admitting only partition keys under
   `ENV#{slot}#` (`dynamodb:LeadingKeys`, `ForAllValues:StringLike`). A request routed to the wrong slot
   is denied by AWS, not avoided by code. This is the pattern Porth's own Director uses.
@@ -200,7 +219,7 @@ SAR-era stack without it falls back to its `serverlessrepo:semanticVersion` tag.
 `prawf-adapter`. `bootstrap.yml`, deployed by hand once, holds only what **deploys** the adapter: the
 deploy role, the CloudFormation execution role, and `prawf-adapter-boundary` - the scope the pipeline may
 grant, by service and resource family (Porth's table families' data plane, Porth's and the adapter's
-parameters read-only, Porth's stack read, Porth's event buses, objects in the adapter's own
+parameters read-only, the application's settings table read-only, Porth's stack read, Porth's event buses, objects in the adapter's own
 `prawf-adapter-*` buckets, the adapter's own logs and roles; nothing in IAM). What the adapter may **do**
 at runtime is `template.yml`'s, and changes through the pipeline: which actions, the one-slot session,
 Scan on Porth's data tables alone, the snapshot bucket, the denials. A runtime change that
@@ -215,9 +234,9 @@ a role invokes directly, so the condition would deny every call.
 python -m pytest infra/provisioning-adapter/tests -q
 ```
 
-Offline, with in-memory fakes, and every response is validated against the real schemas from the
+Offline, with in-memory fakes - Porth's settings served from memory (`tests/conftest.py`) - and every response is validated against the real schemas from the
 `prawf-schemas` package (CodeArtifact `estyn-prawf-py`). `tests/test_porth_tenant.py` runs the real
-porth-common 0.0.21 (CodeArtifact `porth/porth-py`) against an in-memory AWS (moto) and reads every
+porth-common (CodeArtifact `porth/porth-py`) against an in-memory AWS (moto) and reads every
 seeded row back through Porth's own repositories and its tenant directory scan. A canary proves the validator can fail. The
 C1 test is behavioural: anything the adapter declares must not answer `unsupported`.
 

@@ -34,6 +34,10 @@ Parameters:
     Type: String
     Default: '084847995635'
     Description: The Components account, which owns the estyn-prawf CodeArtifact domain.
+  SettingsTableName:
+    Type: String
+    Default: ems-settings
+    Description: The application's estyn-settings table, which porth-common reads its rules from.
 
 Resources:
   # What the pipeline may grant the adapter - a deploy-time scope, not the adapter's runtime policy
@@ -95,7 +99,7 @@ Resources:
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-users-*
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-org-units-*
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-sessions-*
-          # Porth's audit trail: porth-common 0.0.21 appends an entry for every write. Append only.
+          # Porth's audit trail: porth-common appends an entry for every write. Append only.
           - Sid: PorthAuditLogAppend
             Effect: Allow
             Action: dynamodb:PutItem
@@ -114,6 +118,44 @@ Resources:
               - dynamodb:DeleteItem
               - dynamodb:BatchWriteItem
             Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/prawf-adapter-*
+          # porth-common reads its rules (reserved tenant ids, role names) from the application's
+          # settings table. That table by name, read only - never the application's other tables.
+          - Sid: ReadApplicationSettings
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:BatchGetItem
+              - dynamodb:Query
+            Resource:
+              - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}
+              - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}/index/*
+          # Porth's tenant settings: a seeded IdP's client secret is sealed there, as Porth seals one, and
+          # bootstrap and reset snapshot the slot's rows as for Porth's other tables.
+          # The table family, the tenants' data-key secrets, and unwrapping with the install's key.
+          - Sid: PorthTenantSettings
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:Query
+              - dynamodb:Scan
+              - dynamodb:DescribeTable
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+            Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-*
+          - Sid: PorthTenantDataKeys
+            Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/*/tenant-data-key/*
+          - Sid: PorthTenantSettingsKey
+            Effect: Allow
+            Action:
+              - kms:Decrypt
+              - kms:GetPublicKey
+            Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
           - Sid: PorthEventBuses
             Effect: Allow
             Action: events:PutEvents
@@ -203,6 +245,16 @@ Resources:
                 Resource:
                   - !Sub arn:aws:codeartifact:${AWS::Region}:${PrawfDomainOwner}:domain/porth
                   - !Sub arn:aws:codeartifact:${AWS::Region}:${PrawfDomainOwner}:repository/porth/porth-py
+              # estyn-settings, which porth-common reads the application's settings with.
+              - Sid: ReadEstynSettings
+                Effect: Allow
+                Action:
+                  - codeartifact:GetAuthorizationToken
+                  - codeartifact:GetRepositoryEndpoint
+                  - codeartifact:ReadFromRepository
+                Resource:
+                  - !Sub arn:aws:codeartifact:${AWS::Region}:${PrawfDomainOwner}:domain/estyn-platform
+                  - !Sub arn:aws:codeartifact:${AWS::Region}:${PrawfDomainOwner}:repository/estyn-platform/estyn-platform-py
               - Sid: CodeArtifactBearerToken
                 Effect: Allow
                 Action: sts:GetServiceBearerToken
@@ -239,6 +291,14 @@ Resources:
                 Effect: Allow
                 Action: cloudformation:CreateChangeSet
                 Resource: !Sub arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              # template.yml resolves the install's tenant-settings key ARN with {{resolve:ssm:...}},
+              # which CloudFormation reads as THIS role. That parameter, read only.
+              - Sid: ResolveTheTenantSettingsKey
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/*/infra/tenant-settings-key-arn
               - Sid: GrantOnlyWithTheBoundary
                 Effect: Allow
                 Action:

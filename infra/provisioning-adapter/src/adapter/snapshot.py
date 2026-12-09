@@ -17,6 +17,12 @@ Checking that it is right is the job of post-deploy test scripts, never this mod
   again; a mismatch is `snapshot_invalid`.
 * **prune** deletes the baselines prawf names, and nothing else.
 
+**Tenant settings are in it** (multi-IdP, 2026-12-08). A seeded IdP's client secret is a sealed row in
+Porth's tenant-settings table, keyed under the slot like every other row. Reset removes the ones the
+baseline does not hold - a seeded tenant's secrets go with the tenant - and keeps the install's own.
+A row is stored sealed, so a baseline holds ciphertext only. A baseline captured before this table was
+in the list restores the tables it holds and leaves this one as it is: bootstrap again.
+
 **Sessions are not in it.** Their keys carry no environment, so a slot's sessions cannot be told from
 another's; `porth-session` clears them on its own.
 
@@ -55,6 +61,7 @@ TABLES: dict[str, str] = {
     "claim-mapping-configs": "PORTH_CLAIM_MAPPING_CONFIGS_TABLE",
     "users": "PORTH_USERS_TABLE",
     "org-units": "PORTH_ORG_UNITS_TABLE",
+    "tenant-settings": "PORTH_TENANT_SETTINGS_TABLE",
 }
 
 #: An item may be 400 KB. Inline payloads stay well under it, leaving room for the other attributes.
@@ -118,10 +125,10 @@ def _row_key(row: dict, schema: list[str]) -> tuple:
     return tuple(json.dumps(row.get(k), sort_keys=True) for k in schema)
 
 
-def capture(db, env_scope: str) -> dict:
-    """The slot's rows in every table, canonical. Pure data: what restore writes back."""
+def capture(db, env_scope: str, names=None) -> dict:
+    """The slot's rows in every table (or the ones named), canonical. Pure data: what restore writes back."""
     content = {}
-    for name in TABLES:
+    for name in names if names is not None else TABLES:
         table = physical(name)
         schema = key_schema(db, table)
         rows = [_canon_row(r) for r in scan_slot(db, table, schema[0], env_scope)]
@@ -310,6 +317,9 @@ def restore(env_scope: str, run_id: str, dry_run: bool, payload: object, publish
     store = Store(env_scope)
     content = store.load(installed_version, content_digest)
     notes = []
+    missing = [n for n in TABLES if n not in content["tables"]]
+    if missing:
+        notes.append(f"this baseline predates {', '.join(missing)}: left as they are; bootstrap again to include them")
     if isinstance(payload, dict) and "expected_current_digest" in payload:
         notes.append("expected_current_digest is not checked: reset returns to the baseline whatever is live")
 
@@ -337,7 +347,8 @@ def restore(env_scope: str, run_id: str, dry_run: bool, payload: object, publish
         for row in rows:
             store.db.put_item(TableName=table, Item=_item(row))
 
-    after = digest(capture(store.db, env_scope))
+    # The tables the baseline holds: one captured before a table joined the list restores without it.
+    after = digest(capture(store.db, env_scope, list(content["tables"])))
     if after != content_digest:
         raise ContractError("failed", "snapshot_invalid",
                             f"after restoring, the slot hashes to {after}, not {content_digest}: something wrote "

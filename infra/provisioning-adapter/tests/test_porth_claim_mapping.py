@@ -1,4 +1,4 @@
-"""`seed` and `teardown` on porth-claim-mapping (PRF-13), on porth-common 0.0.9 over moto.
+"""`seed` and `teardown` on porth-claim-mapping (PRF-13), on porth-common over moto.
 
 The proof that matters is the last link of sign-in: the authorizer loads the tenant's latest claim
 mapping and runs its compiled source to turn the token's roles claim into Porth role ids. So the
@@ -7,7 +7,7 @@ tests run the seeded mapping exactly that way - Porth's repository, then Porth's
 """
 import boto3
 
-from test_porth_tenant import AUDIT, SLOT, TABLES, call, ems_test, porth, signed  # noqa: F401 - porth is a fixture
+from test_porth_tenant import AUDIT, IDP, SLOT, TABLES, call, ems_test, porth, rows, signed  # noqa: F401 - porth is a fixture
 
 NAMESPACE = "https://api.synthetic.test/roles"
 
@@ -32,7 +32,8 @@ def seed_tenant_then_claims(run_id="run-seed-1"):
 
 def repo():
     from porth_common.providers.aws.repositories.claim_mapping_config_repo import ClaimMappingConfigRepository
-    return ClaimMappingConfigRepository(TABLES["claims"], lambda: boto3.resource("dynamodb"), environment=SLOT)
+    return ClaimMappingConfigRepository(TABLES["claims"], lambda: boto3.resource("dynamodb"), environment=SLOT,
+                                        tenants_table=TABLES["tenants"])
 
 
 def admin_role_id():
@@ -53,6 +54,27 @@ def test_the_seeded_mapping_resolves_a_tokens_tenant_admin_claim_to_the_role(por
     mapped = claim_mapping_cache.load_and_cache("ems-test", latest.compiled_hash, latest.compiled_source)["map_claims"](
         {NAMESPACE: ["tenant-admin"]}, {"tenant-admin": admin_role_id()})
     assert mapped["roles"] == [admin_role_id()], "a signed-in tenant admin gets the tenant-admin role"
+
+
+def test_on_a_tenant_with_an_idp_the_mapping_is_its_primarys_which_sign_in_reads(porth):
+    """porth-common 0.0.39: a mapping is one IdP's. The tenant seeded with an idp_config_override has
+    it as its primary IdP, and a sign-in through it reads that IdP's lineage - never the tenant's."""
+    assert call("seed", {"dataset": ems_test(idp_config_override=IDP)})["outcome"] == "ok"
+    response = call("seed", {"dataset": claims_dataset()}, entity="porth-claim-mapping")
+    assert response["outcome"] == "ok", response
+    primary = repo().lineage_idp("ems-test")
+    assert primary, "the tenant has a primary IdP"
+    assert repo().get_for_idp("ems-test", primary).version == 1
+    assert repo().get_for_idp("ems-test", "") is None
+
+
+def test_teardown_removes_the_mapping_from_the_lineage_it_was_written_to(porth):
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    before = rows()
+    call("seed", {"dataset": claims_dataset()}, entity="porth-claim-mapping")
+    response = call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1", entity="porth-claim-mapping")
+    assert response["outcome"] == "ok", response
+    assert rows() == before
 
 
 def test_it_publishes_the_event_porth_would(porth):

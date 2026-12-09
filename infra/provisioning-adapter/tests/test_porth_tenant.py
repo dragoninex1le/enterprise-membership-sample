@@ -21,7 +21,7 @@ from test_adapter import aws, handler  # noqa: F401 - the adapter's modules, on 
 SLOT = "porth-dau"
 TABLES = {"tenants": "porth-tenants-dev", "roles": "porth-roles-dev", "permissions": "porth-permissions-dev",
           "claims": "porth-claim-mapping-configs-dev", "users": "porth-users-dev", "org_units": "porth-org-units-dev",
-          "sessions": "porth-sessions-dev"}
+          "sessions": "porth-sessions-dev", "tenant_settings": "porth-tenant-settings-dev"}
 #: Porth's audit trail: porth-common appends to it and nothing reads it back, so it is not one of the
 #: tables a slot is made of (teardown and reset leave it, as Porth's own deletes do).
 PORTH_AUDIT_LOG = "porth-audit-log-dev"
@@ -76,6 +76,7 @@ def porth(monkeypatch):
         _table(ddb, TABLES["claims"], "PK", "SK", [("gsi1", "gsi1pk", "gsi1sk")])
         _table(ddb, TABLES["users"], "PK", "SK", [("gsi3", "gsi3pk", "gsi3sk")])
         _table(ddb, TABLES["org_units"], "PK", "SK", [])
+        _table(ddb, TABLES["tenant_settings"], "pk", "sk", [])
         ddb.create_table(TableName=TABLES["sessions"], BillingMode="PAY_PER_REQUEST",
                          KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
                          AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}])
@@ -114,6 +115,7 @@ def porth(monkeypatch):
         monkeypatch.setenv("PORTH_USERS_TABLE", TABLES["users"])
         monkeypatch.setenv("PORTH_ORG_UNITS_TABLE", TABLES["org_units"])
         monkeypatch.setenv("PORTH_SESSIONS_TABLE", TABLES["sessions"])
+        monkeypatch.setenv("PORTH_TENANT_SETTINGS_TABLE", TABLES["tenant_settings"])
         monkeypatch.setenv("PORTH_AUDIT_LOG_TABLE", PORTH_AUDIT_LOG)
         monkeypatch.setenv("PRAWF_AUDIT_TABLE", AUDIT)
         monkeypatch.setenv("PRAWF_SNAPSHOT_BUCKET", SNAPSHOTS)
@@ -279,12 +281,13 @@ def test_an_idp_config_porth_would_reject_is_refused_before_anything_is_written(
 
 
 def test_an_idp_field_porth_would_drop_is_refused_by_name(porth):
-    """end_session_endpoint is in the testbed manifest but not in Porth 0.3.1's TenantIdpConfig, which
-    ignores it - so the seeded tenant would quietly differ from its dataset."""
+    """Porth's TenantIdpConfig ignores a field it does not define - so the seeded tenant would quietly
+    differ from its dataset. end_session_endpoint was the case until porth-common kept it; userinfo_endpoint
+    still is."""
     before = rows()
-    response = call("seed", {"dataset": ems_test(idp_config_override={**IDP, "end_session_endpoint": "https://x/logout"})})
+    response = call("seed", {"dataset": ems_test(idp_config_override={**IDP, "userinfo_endpoint": "https://x/userinfo"})})
     assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
-    assert "['end_session_endpoint']" in response["diagnostics"]["messages"][0]
+    assert "['userinfo_endpoint']" in response["diagnostics"]["messages"][0]
     assert rows() == before
 
 
@@ -365,6 +368,17 @@ def test_c7_teardown_leaves_nothing_labelled_with_the_run(porth):
     assert {"Tenant.deleted", "tenant.deleted"} <= set(porth["published"]())
 
 
+def test_teardown_removes_the_tenants_idps_and_their_claims(porth):
+    """porth-common 0.0.39 writes the override as the tenant's primary IdP row, and a claim on its
+    (issuer, client_id, provider_org_id). Teardown takes both, through porth-common."""
+    before = rows()
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    assert any(str(sk).startswith("IDP#") for _, _, sk in rows()), "the primary IdP row is written"
+    call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
+    assert rows() == before
+    assert call("seed", {"dataset": ems_test(idp_config_override=IDP)}, run_id="run-seed-2")["outcome"] == "ok"
+
+
 def test_teardown_is_idempotent(porth):
     call("seed", {"dataset": ems_test()})
     call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
@@ -410,3 +424,132 @@ def test_no_response_carries_a_credential(porth):
     blob = json.dumps(responses)
     for secret in ("testing", os.environ["AWS_SECRET_ACCESS_KEY"]):
         assert f'"{secret}"' not in blob
+
+
+# ---------------------------------------------------------------- the tenant's other IdPs (multi-IdP)
+
+KEY_ARN = "arn:aws:kms:us-east-1:123456789012:key/install-tenant-settings"
+SETTINGS = TABLES["tenant_settings"]
+CLIENT_SECRET = "synthetic-keycloak-client-secret"
+KC = "https://keycloak.synthetic.test/realms/ems"
+KEYCLOAK = {
+    "idp_id": "keycloak", "display_name": "EMS Keycloak", "description": "Sign in with your Keycloak account",
+    "config": {"protocol": "keycloak", "issuer": KC, "client_id": "porth-bff",
+               "jwks_uri": f"{KC}/protocol/openid-connect/certs",
+               "authorization_endpoint": f"{KC}/protocol/openid-connect/auth",
+               "token_endpoint": f"{KC}/protocol/openid-connect/token",
+               "end_session_endpoint": f"{KC}/protocol/openid-connect/logout",
+               "revocation_endpoint": f"{KC}/protocol/openid-connect/revoke",
+               "provider_org_id": "ems-test"},
+    "client_secret": CLIENT_SECRET,
+}
+
+
+class FakeKms:
+    """moto does not decrypt RSA-OAEP, so a real RSA key - Porth's own tests do the same."""
+
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        self._private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def get_public_key(self, KeyId):
+        from cryptography.hazmat.primitives import serialization
+        assert KeyId == KEY_ARN
+        return {"PublicKey": self._private.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)}
+
+    def decrypt(self, KeyId, CiphertextBlob, EncryptionAlgorithm):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        assert KeyId == KEY_ARN
+        return {"Plaintext": self._private.decrypt(CiphertextBlob, padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None))}
+
+
+@pytest.fixture
+def settings(porth, monkeypatch):
+    """The install's tenant settings: the table, its key, and the environment the adapter reads them from."""
+    from porth_common import tenant_settings
+    # The table is the porth fixture's: it is one of the slot's tables.
+    kms = FakeKms()
+    real = aws.client
+    monkeypatch.setattr(aws, "client", lambda service, **kw: kms if service == "kms" else real(service, **kw))
+    monkeypatch.setenv("PORTH_BRANCH", "dev")
+    monkeypatch.setenv("PORTH_TENANT_SETTINGS_TABLE", SETTINGS)
+    monkeypatch.setenv("PORTH_TENANT_SETTINGS_KEY_ARN", KEY_ARN)
+    tenant_settings.reset()
+    yield porth
+    tenant_settings.reset()
+
+
+def _settings_rows():
+    return boto3.resource("dynamodb").Table(SETTINGS).scan()["Items"]
+
+
+def _idp_repo():
+    from porth_common.providers.aws.repositories.tenant_idp_repo import TenantIdpRepository
+    res = boto3.resource("dynamodb")
+    return TenantIdpRepository(TABLES["tenants"], lambda: res, environment=SLOT)
+
+
+def test_the_tenants_other_idps_are_seeded_and_the_override_stays_primary(settings):
+    response = call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])})
+    assert response["outcome"] == "ok", response
+    idps = {i.idp_id: i for i in _idp_repo().list("ems-test")}
+    assert len(idps) == 2 and "keycloak" in idps, idps
+    keycloak = idps["keycloak"]
+    assert not keycloak.primary and [i for i in idps.values() if i.primary][0].config.issuer == IDP["issuer"]
+    assert keycloak.display_name == "EMS Keycloak" and keycloak.config.protocol == "keycloak"
+    assert keycloak.client_secret_ref == "porth.idp.keycloak.client_secret"
+
+
+def test_the_client_secret_is_sealed_where_porths_sign_in_reads_it(settings):
+    """The auth proxy reads it with porth-common's idp_secrets - the same call here, the same answer."""
+    from porth_common.tenants import idp_secrets
+    call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])})
+    idp_secrets.reset()
+    assert idp_secrets.client_secret("ems-test", SLOT, "keycloak") == CLIENT_SECRET
+    (row,) = _settings_rows()
+    assert row["pk"] == f"ENV#{SLOT}#TENANT#ems-test" and row["sensitive"] is True
+    assert CLIENT_SECRET not in json.dumps(row, default=str), "sealed, never stored as it is"
+    tenant_rows = boto3.resource("dynamodb").Table(TABLES["tenants"]).scan()["Items"]
+    assert CLIENT_SECRET not in json.dumps(tenant_rows, default=str)
+
+
+def test_teardown_removes_the_other_idps_and_their_sealed_secrets(settings):
+    before = rows()
+    call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])})
+    call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
+    assert rows() == before
+    assert _settings_rows() == []
+    response = call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])}, run_id="run-seed-2")
+    assert response["outcome"] == "ok", "the tenant's data key is still there, and used again"
+
+
+def test_no_response_carries_the_client_secret(settings):
+    responses = [call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])}),
+                 call("teardown", {"run_id": "run-seed-1"}, run_id="t")]
+    assert CLIENT_SECRET not in json.dumps(responses)
+
+
+@pytest.mark.parametrize("idps, message", [
+    ([{**KEYCLOAK, "primary": True}], "['primary']"),
+    ([{**KEYCLOAK, "copy_from": {"tenant_id": "x", "idp_id": "y"}}], "['copy_from']"),
+    ([{**KEYCLOAK, "idp_id": "Not An Id"}], "not an IdP id"),
+    ([KEYCLOAK, KEYCLOAK], "named twice"),
+    ([{**KEYCLOAK, "config": {**KEYCLOAK["config"], "userinfo_endpoint": "https://x/"}}], "['userinfo_endpoint']"),
+    ([{**KEYCLOAK, "config": {"issuer": KC}}], "not valid for Porth"),
+    ([{**KEYCLOAK, "client_secret": ""}], "client_secret"),
+])
+def test_an_idp_porth_would_not_take_is_refused_before_anything_is_written(settings, idps, message):
+    before = rows()
+    response = call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=idps)})
+    assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict"), response
+    assert message in response["diagnostics"]["messages"][0], response["diagnostics"]["messages"]
+    assert rows() == before and _settings_rows() == []
+
+
+def test_other_idps_need_the_primary(settings):
+    response = call("seed", {"dataset": ems_test(idps=[KEYCLOAK])})
+    assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
+    assert "idp_config_override" in response["diagnostics"]["messages"][0]
