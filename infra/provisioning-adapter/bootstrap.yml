@@ -129,6 +129,29 @@ Resources:
             Resource:
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}
               - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${SettingsTableName}/index/*
+          # Porth's tenant settings: a seeded IdP's client secret is sealed there, as Porth seals one.
+          # The table family, the tenants' data-key secrets, and unwrapping with the install's key.
+          - Sid: PorthTenantSettings
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:Query
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+            Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-*
+          - Sid: PorthTenantDataKeys
+            Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/*/tenant-data-key/*
+          - Sid: PorthTenantSettingsKey
+            Effect: Allow
+            Action:
+              - kms:Decrypt
+              - kms:GetPublicKey
+            Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
           - Sid: PorthEventBuses
             Effect: Allow
             Action: events:PutEvents
@@ -264,6 +287,14 @@ Resources:
                 Effect: Allow
                 Action: cloudformation:CreateChangeSet
                 Resource: !Sub arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              # template.yml resolves the install's tenant-settings key ARN with {{resolve:ssm:...}},
+              # which CloudFormation reads as THIS role. That parameter, read only.
+              - Sid: ResolveTheTenantSettingsKey
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/*/infra/tenant-settings-key-arn
               - Sid: GrantOnlyWithTheBoundary
                 Effect: Allow
                 Action:

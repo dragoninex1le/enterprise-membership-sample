@@ -116,7 +116,8 @@ def test_the_boundary_names_porth_tables_and_never_the_apps(boot):
     families = sorted(r.rsplit(":table/", 1)[1] for r in tables)
     assert families == ["${SettingsTableName}", "${SettingsTableName}/index/*",
                         "porth-audit-log-*", "porth-claim-mapping-configs-*", "porth-org-units-*", "porth-permissions-*",
-                        "porth-roles-*", "porth-sessions-*", "porth-tenants-*", "porth-users-*", "prawf-adapter-*"]
+                        "porth-roles-*", "porth-sessions-*", "porth-tenant-settings-*", "porth-tenants-*", "porth-users-*",
+                        "prawf-adapter-*"]
     assert not any(f in ("porth-*", "prawf-*", "*") for f in families)
 
 
@@ -157,6 +158,10 @@ SCOPE = {
                  "dynamodb:Scan", "dynamodb:ConditionCheckItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
                  "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"},
     "s3": {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
+    # Multi-IdP (2026-12-08): a seeded IdP's client secret is sealed in Porth's tenant settings - the
+    # tenant's data key (read, or created for a tenant's first) and the install key that unwraps it.
+    "secretsmanager": {"secretsmanager:GetSecretValue", "secretsmanager:CreateSecret", "secretsmanager:TagResource"},
+    "kms": {"kms:Decrypt", "kms:GetPublicKey"},
 }
 
 
@@ -181,8 +186,15 @@ def test_the_boundary_is_a_deploy_scope_with_no_runtime_detail_and_no_iam(boot):
             assert service in SCOPE and a in SCOPE[service], (st["Sid"], a)
         assert "Condition" not in st, f"{st['Sid']}: conditions are runtime policy"
     allowed = {a for st in stmts for a in actions(st)}
-    assert not any(a.startswith(("iam:", "kms:")) or a.endswith("*") for a in allowed)
+    assert not any(a.startswith("iam:") or a.endswith("*") for a in allowed)
+    assert {a for a in allowed if a.startswith("kms:")} <= {"kms:Decrypt", "kms:GetPublicKey"}, \
+        "unwrapping a tenant's data key only - never Encrypt, GenerateDataKey or a key's administration"
+
     assert not {"dynamodb:CreateTable", "dynamodb:UpdateTable", "dynamodb:DeleteTable"} & allowed
+
+def test_the_boundary_reaches_tenant_data_keys_and_no_other_secret(boot):
+    secrets = [r for st in _boundary(boot) for a in actions(st) if a.startswith("secretsmanager:") for r in resources(st)]
+    assert set(secrets) == {"arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/*/tenant-data-key/*"}
 
 
 def test_the_boundary_reads_porths_and_the_adapters_parameters_and_writes_none(boot):
@@ -218,7 +230,7 @@ _RESOLVED = {"AWS::Region": "us-east-1", "AWS::AccountId": "195950944420", "Port
              "PorthSessionsTable": "porth-sessions-dev",
              "PorthAuditLogTable": "porth-audit-log-dev",
              "PorthEventBus": "porth-events-dev", "SnapshotBucket.Arn": "arn:aws:s3:::prawf-adapter-snapshots-195950944420",
-             "SettingsTableName": "ems-settings"}
+             "SettingsTableName": "ems-settings", "PorthEnvironment": "dev"}
 
 
 def _arn(x) -> str:
@@ -233,6 +245,9 @@ def _arn(x) -> str:
     if isinstance(x, dict) and "Ref" in x:
         return "arn:aws:ssm:us-east-1:195950944420:parameter/prawf/adapter/slot-map"
     text = str(_value(x))
+    if text.startswith("{{resolve:ssm:/porth/"):
+        # The install's tenant-settings key, which CloudFormation resolves from Porth's parameter.
+        return "arn:aws:kms:us-east-1:195950944420:key/0f1e2d3c-tenant-settings"
     return re.sub(r"\$\{([^}]+)\}", lambda m: _RESOLVED[m.group(1)], text)
 
 
