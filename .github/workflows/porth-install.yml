@@ -50,6 +50,9 @@ name: Porth components — install + upgrade
 #   vars.PORTH_FIXED_ENVIRONMENT      ADR-Z8 slot to PIN this install to. UNSET on EMS, which
 #                                     is multi-environment. Presence is the mode (PORTH-557).
 #   secrets.ACM_CERTIFICATE_ARN       cert for the custom domain (us-east-1)
+#   secrets.SHOPIFY_CLIENT_SECRET_PORTH_DAU / _PORTH_SAMPLE
+#                                     each environment's Shopify app secret (Porth >= 0.4.42),
+#                                     only once deploy/porth/shopify-auth.json names that app
 #
 # Everything above describes the STACK's shape. Identity configuration is not here — it lives
 # in SSM at /porth/config/testbed under `platform.idp`, in the account it authenticates
@@ -328,6 +331,7 @@ jobs:
         id: changeset
         env:
           CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+          ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
           CFN_EXECUTION_ROLE_ARN: ${{ vars.AWS_CFN_EXECUTION_ROLE_ARN }}
           AUTHORIZER_PROVISIONED_CONCURRENCY: ${{ inputs.authorizer_provisioned_concurrency || '0' }}
           RECREATE_MISSING: ${{ inputs.recreate_missing }}
@@ -565,6 +569,18 @@ jobs:
           CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
           ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
         run: scripts/porth-settings-apply.sh
+
+      # ── Sign in with Shopify (Porth >= 0.4.42) ─────────────────────────────
+      # Each environment's Shopify app, from deploy/porth/shopify-auth.json; its
+      # client secret from the porth-install environment's
+      # SHOPIFY_CLIENT_SECRET_<SLOT>, written sealed. No file: skipped.
+      - name: Write sign in with Shopify's settings (porth-install shopify-auth apply)
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+          ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
+          SHOPIFY_CLIENT_SECRET_PORTH_DAU: ${{ secrets.SHOPIFY_CLIENT_SECRET_PORTH_DAU }}
+          SHOPIFY_CLIENT_SECRET_PORTH_SAMPLE: ${{ secrets.SHOPIFY_CLIENT_SECRET_PORTH_SAMPLE }}
+        run: scripts/porth-shopify-auth-apply.sh
 
       # ── Porth's permissions match this release's catalogue ─────────────────
       # PORTH-656. Before the migrations, because the 0.4.1 catalogue migration
