@@ -1,10 +1,11 @@
 # EMS's Shopify app: People and roles
 
-A page inside a store's Shopify admin. The store's owner ties their people to EMS's roles, by the email address on each person's Shopify login. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
+A page inside a store's Shopify admin. The store's owner creates the roles they need beside EMS's own, and ties their people to them, by the email address on each person's Shopify login. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
 
 - **What is saved:** one record in the store, held by this Shopify app. No other app can read it, so Porth signs people in with **the same app**. The format and every check on it are `estyn-shopify-auth`'s (Components), which Porth uses too.
 - **Who may change it:** the store's owner always, and anyone already tied to `tenant-admin`. Nobody else sees who is listed.
 - **What is on offer:** `viewer`, `ar-clerk`, `ap-clerk`, `controller` and `tenant-admin` (`shopify_app/ems_roles.py`). Not `supplier`, whose people come in through the supplier network.
+- **Roles a store creates:** up to 20, each only a name. What one can do is set in EMS: create a role there with exactly the same name, capitals included, and choose its permissions. Porth matches the two by that name at sign-in. Until EMS has it, the role gives nothing, and Porth logs the name it could not match.
 
 ## Where things are
 
@@ -31,7 +32,7 @@ An environment whose file has no `client_id` deploys none of this. To give it on
    The deploy stops if only the first has it.
 4. Run `porth-install.yml`. It writes the app's settings, which the function and Porth read.
 5. Deploy (`deploy-sample-app.yml`).
-6. Send the configuration to Shopify, from this folder: `shopify app deploy --config porth-dau`.
+6. Release the configuration as a version of the app in Shopify: in the developer dashboard, or from this folder with `shopify app deploy --config porth-dau`. Only a change to `shopify.app.{slot}.toml` needs a new version. The page is served by the function, so a change to it needs only step 5.
 
 No address given to Shopify names a tenant, because Shopify takes no wildcards. A new tenant or store changes nothing in the app.
 

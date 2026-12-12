@@ -22,7 +22,8 @@ const NOT_SAVED = {
 
 let saved = null; // what the function last said is saved
 let savedAs = ""; // the same, as this page would send it
-let people = []; // what is on the page: [{email, roles: Set, gone: [role, …]}]
+let own = []; // the roles this store created, as the page has them now
+let people = []; // what is on the page: [{email, roles: Set}]
 let busy = false;
 
 function make(tag, props = {}, ...inside) {
@@ -54,30 +55,40 @@ function tell(kind, words) {
   at("notice").textContent = words;
 }
 
-const offered = () => saved.offered.map((role) => role.name);
-const asSent = () => people.map((p) => ({ email: p.email, roles: offered().filter((r) => p.roles.has(r)) }));
-const unchanged = () => !people.some((p) => p.gone.length) && !saved.unreadable
-  && JSON.stringify(asSent()) === savedAs;
+const emss = () => saved.offered.filter((role) => !role.own);
+const allRoles = () => [...emss().map((role) => role.name), ...own];
+const asSent = () => ({
+  roles: own,
+  people: people.map((p) => ({ email: p.email, roles: allRoles().filter((r) => p.roles.has(r)) })),
+});
+const unchanged = () => !saved.unreadable && JSON.stringify(asSent()) === savedAs;
 
 function take(answer) {
   saved = answer;
-  const names = new Set(offered());
-  people = saved.people.map((p) => ({
-    email: p.email,
-    roles: new Set(p.roles.filter((r) => names.has(r))),
-    gone: p.roles.filter((r) => !names.has(r)),
-  }));
+  own = saved.offered.filter((role) => role.own).map((role) => role.name);
+  people = saved.people.map((p) => ({ email: p.email, roles: new Set(p.roles) }));
   savedAs = JSON.stringify(asSent());
+}
+
+function roleLine(name, says, mine) {
+  const line = make("li", {}, make("strong", { textContent: name }), make("span", { textContent: says }));
+  if (!mine) return line;
+  const remove = make("button", { type: "button", className: "remove", textContent: "Remove", disabled: busy });
+  remove.setAttribute("aria-label", `Remove the role ${name}`);
+  remove.addEventListener("click", () => {
+    own.splice(own.indexOf(name), 1);
+    people.forEach((p) => p.roles.delete(name));
+    draw();
+    at("role").focus();
+  });
+  line.append(remove);
+  return line;
 }
 
 function row(person) {
   const problem = make("p", { className: "problem" });
   if (!person.roles.size) problem.textContent = "Choose at least one role, or remove this person.";
-  const who = make("th", { scope: "row" }, person.email, problem);
-  if (person.gone.length) {
-    who.append(make("p", { className: "aside", textContent: `Also has ${person.gone.join(", ")}, which EMS no longer offers. Saving takes it away.` }));
-  }
-  const boxes = offered().map((role) => {
+  const boxes = allRoles().map((role) => {
     const box = make("input", { type: "checkbox", checked: person.roles.has(role), disabled: busy });
     box.setAttribute("aria-label", `${role} for ${person.email}`);
     box.addEventListener("change", () => {
@@ -85,7 +96,7 @@ function row(person) {
       problem.textContent = person.roles.size ? "" : "Choose at least one role, or remove this person.";
       buttons();
     });
-    return make("td", {}, make("label", {}, box, make("span", { textContent: role })));
+    return make("label", {}, box, role);
   });
   const remove = make("button", { type: "button", className: "remove", textContent: "Remove", disabled: busy });
   remove.setAttribute("aria-label", `Remove ${person.email}`);
@@ -93,9 +104,10 @@ function row(person) {
     const n = people.indexOf(person);
     people.splice(n, 1);
     draw();
-    (at("people").rows[Math.min(n, people.length - 1)]?.querySelector(".remove") || at("email")).focus();
+    (at("people").children[Math.min(n, people.length - 1)]?.querySelector(".remove") || at("email")).focus();
   });
-  return make("tr", {}, who, ...boxes, make("td", {}, remove));
+  return make("li", {}, make("div", {}, make("strong", { textContent: person.email }), problem),
+    make("div", { className: "choices" }, ...boxes), remove);
 }
 
 function buttons() {
@@ -103,18 +115,31 @@ function buttons() {
   at("save").textContent = busy ? "Saving…" : "Save";
   at("discard").disabled = busy || unchanged();
   at("add").disabled = busy;
+  at("add-role").disabled = busy;
 }
 
 function draw() {
   at("store").textContent = saved.store;
-  at("columns").replaceChildren(
-    make("th", { scope: "col", textContent: "Person" }),
-    ...saved.offered.map((role) => make("th", { scope: "col" }, role.name, make("small", { textContent: role.says }))),
-    make("th", { scope: "col" }, make("span", { className: "unseen", textContent: "Remove" })));
+  at("roles").replaceChildren(
+    ...emss().map((role) => roleLine(role.name, role.says, false)),
+    ...own.map((name) => roleLine(name, "Created for this store.", true)));
   at("people").replaceChildren(...people.map(row));
   at("nobody").hidden = people.length > 0;
   at("editor").hidden = false;
   buttons();
+}
+
+function addRole() {
+  const name = at("role").value.trim().replace(/\s+/g, " ");
+  const bad = !name ? "Give the role a name, like Store manager."
+    : allRoles().some((r) => r.toLowerCase() === name.toLowerCase()) ? "There is already a role with that name." : "";
+  at("role-problem").textContent = bad;
+  if (!bad) {
+    own.push(name);
+    at("role").value = "";
+    draw();
+  }
+  at("role").focus();
 }
 
 function add() {
@@ -123,7 +148,7 @@ function add() {
     : people.some((p) => p.email === email) ? "That person is already listed." : "";
   at("email-problem").textContent = bad;
   if (bad) return at("email").focus();
-  people.push({ email, roles: new Set(), gone: [] });
+  people.push({ email, roles: new Set() });
   at("email").value = "";
   draw();
   at("people").lastElementChild.querySelector("input").focus();
@@ -150,7 +175,7 @@ async function save(event) {
   busy = true;
   draw();
   try {
-    take(await ask("PUT", { people: asSent(), digest: saved.digest }));
+    take(await ask("PUT", { ...asSent(), digest: saved.digest }));
     tell("good", "Saved.");
   } catch (why) {
     tell("bad", NOT_SAVED[why.message]
@@ -162,12 +187,14 @@ async function save(event) {
   draw();
 }
 
-at("add").addEventListener("click", add);
-at("email").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); add(); } // adds the person; never saves
-});
+for (const [field, button, act] of [["role", "add-role", addRole], ["email", "add", add]]) {
+  at(button).addEventListener("click", act);
+  at(field).addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); if (!busy) act(); } // adds it; never saves
+  });
+}
 at("editor").addEventListener("submit", save);
-at("discard").addEventListener("click", () => { take(saved); tell("", ""); at("email-problem").textContent = ""; draw(); });
+at("discard").addEventListener("click", () => { take(saved); tell("", ""); at("email-problem").textContent = ""; at("role-problem").textContent = ""; draw(); });
 at("again").addEventListener("click", load);
 window.addEventListener("beforeunload", (event) => { if (saved && !unchanged()) event.preventDefault(); });
 load();

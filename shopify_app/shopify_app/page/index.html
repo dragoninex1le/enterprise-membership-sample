@@ -22,17 +22,26 @@
     <button id="again" type="button" hidden>Load again</button>
 
     <form id="editor" novalidate hidden>
-      <div class="table">
-        <table>
-          <caption class="unseen">Who has which role</caption>
-          <thead><tr id="columns"><th scope="col">Person</th></tr></thead>
-          <tbody id="people"></tbody>
-        </table>
+      <h2>Roles</h2>
+      <ul id="roles" class="roles"></ul>
+      <div class="add">
+        <label for="role">Create a role</label>
+        <div>
+          <input id="role" type="text" autocomplete="off" maxlength="60"
+                 aria-describedby="role-problem role-help">
+          <button id="add-role" type="button">Add role</button>
+        </div>
+        <p id="role-problem" class="problem" role="alert"></p>
+        <p id="role-help" class="aside">What a role can do is set in EMS. Create a role there with exactly
+          the same name, and choose its permissions. Until then, it gives people nothing.</p>
       </div>
+
+      <h2>People</h2>
+      <ul id="people" class="people"></ul>
       <p id="nobody" class="empty">Nobody is listed yet. Add the first person below.</p>
 
       <div class="add">
-        <label for="email">Email address</label>
+        <label for="email">Add a person, by email address</label>
         <div>
           <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
                  aria-describedby="email-problem">

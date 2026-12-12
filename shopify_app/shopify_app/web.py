@@ -6,10 +6,11 @@ arrives as ``/``. Only ``shopify.api.{slot}.{zone}`` is answered, never a tenant
 
 ``GET /``, ``/app.js``, ``/app.css`` — the page. It holds nobody's data.
 
-``GET /api/roles`` — who has which role in the store the page is open in.
-``PUT /api/roles`` — save them. Body: ``{"people": [{"email", "roles"}], "digest"}``.
+``GET /api/roles`` — the roles of the store the page is open in, and who has which.
+``PUT /api/roles`` — save them. Body: ``{"roles": [name], "people": [{"email", "roles"}],
+"digest"}``; ``roles`` is the ones the store created, in full, without EMS's.
 
-    200 {store, you, offered, people, digest, unreadable}
+    200 {store, you, offered: [{name, says, own}], people, digest, unreadable}
     401 {"error": "page_token"}           not a live token Shopify made for this app
     403 {"error": "not_verified"}         Shopify has not verified this person's email
     403 {"error": "not_allowed"}          neither the owner nor allowed to by EMS's rule
@@ -56,7 +57,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from pydantic import BaseModel, Field
 
 from shopify_app import app_settings
-from shopify_app.ems_roles import OFFERED, may_change_roles
+from shopify_app.ems_roles import MOST_OWN, OFFERED, may_change_roles, own_roles
 
 log = logging.getLogger("shopify_app")
 log.setLevel("INFO")
@@ -81,10 +82,13 @@ class NotConfigured(Exception):
 
 class Person(BaseModel):
     email: str = Field(max_length=320)
-    roles: list[str] = Field(max_length=len(OFFERED))
+    roles: list[str] = Field(max_length=len(OFFERED) + MOST_OWN)
 
 
-class People(BaseModel):
+class RolesAndPeople(BaseModel):
+    #: The roles the store created. Asked for even when there are none, because one left
+    #: out is taken away.
+    roles: list[str]
     people: list[Person] = Field(max_length=1000)
     #: Which version of the saved roles the page was showing; null when there were none.
     digest: str | None = Field(max_length=256)
@@ -130,7 +134,10 @@ def _shown(who: OnPage, saved: SavedRoles) -> dict:
     return {
         "store": who.person.store,
         "you": {"email": who.person.email, "owner": who.person.owner},
-        "offered": [{"name": name, "says": says} for name, says in OFFERED.items()],
+        "offered": [{"name": name, "says": says, "own": False} for name, says in OFFERED.items()]
+        # Whatever else is saved, the store created (or EMS offered once, and now doesn't).
+        + [{"name": name, "says": "", "own": True}
+           for name in (record.roles if record else ()) if name not in OFFERED],
         "people": [{"email": email, "roles": list(names)}
                    for email, names in (record.assignments if record else {}).items()],
         "digest": saved.digest,
@@ -211,9 +218,10 @@ def build() -> FastAPI:
         return _shown(who, saved)
 
     @api.put("/api/roles")
-    def save(body: People, who: OnPage = Depends(on_page)) -> dict:
+    def save(body: RolesAndPeople, who: OnPage = Depends(on_page)) -> dict:
         saved = save_roles(
-            who.http, person=who.person, version=who.app.admin_api_version, offered=OFFERED,
+            who.http, person=who.person, version=who.app.admin_api_version,
+            offered=[*OFFERED, *own_roles(body.roles)],
             people=[(p.email, p.roles) for p in body.people], replaces=body.digest,
             rule=may_change_roles)
         return _shown(who, saved)
