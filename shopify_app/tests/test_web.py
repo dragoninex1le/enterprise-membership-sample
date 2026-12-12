@@ -9,6 +9,8 @@ import pytest
 from conftest import CLIENT_ID, HOST, STORE, page_token, record
 
 VIEWER = [{"email": "grace@acme.example", "roles": ["viewer"]}]
+#: The person on the page, who is always shown.
+YOU = [{"email": "ada@acme.example", "roles": []}]
 
 
 # --- the page -------------------------------------------------------------------------
@@ -48,7 +50,7 @@ def test_no_other_host_is_answered(call, store, path, host):
 
 
 def test_the_owner_sees_who_has_which_role(call, store):
-    store.user |= {"account_owner": True, "email": "owner@acme.example"}
+    store.user |= {"account_owner": True, "email": "Owner@Acme.example"}
     shown = call()
     assert shown.status_code == 200 and shown.headers["cache-control"] == "no-store"
     body = shown.json()
@@ -58,7 +60,44 @@ def test_the_owner_sees_who_has_which_role(call, store):
         ("viewer", False, True), ("ar-clerk", False, True), ("ap-clerk", False, True),
         ("controller", False, True), ("tenant-admin", False, True), ("auditor", True, False)]
     assert body["people"] == [{"email": "ada@acme.example", "roles": ["viewer"]},
-                              {"email": "boss@acme.example", "roles": ["tenant-admin", "viewer"]}]
+                              {"email": "boss@acme.example", "roles": ["tenant-admin", "viewer"]},
+                              {"email": "owner@acme.example", "roles": []}]
+    assert "save" not in store.asked  # shown, and not yet saved
+
+
+def test_whoever_is_on_the_page_is_in_the_list_once(call, store):
+    """Shopify gives an address as it was typed, and the record keeps it in lower case."""
+    store.user["email"] = "Boss@Acme.example"
+    assert [p["email"] for p in call().json()["people"]] == ["ada@acme.example", "boss@acme.example"]
+
+
+def test_opening_the_app_puts_a_person_on_the_list_for_the_owner_to_give_a_role(call, store):
+    """Nobody types them in, and being listed gives nothing."""
+    store.user["email"] = "New@Acme.example"
+    assert call().json() == {"error": "not_allowed"}
+    assert call("POST", "/api/me").json() == {"store": STORE, "roles": []}
+    assert call().json() == {"error": "not_allowed"}
+    store.user |= {"email": "owner@acme.example", "account_owner": True}
+    shown = call().json()
+    assert {"email": "new@acme.example", "roles": []} in shown["people"]
+    people = [{**p, "roles": ["controller"]} if p["email"] == "new@acme.example" else p for p in shown["people"]]
+    saved = call("PUT", json={"roles": ["auditor"], "people": people, "digest": shown["digest"]})
+    assert saved.status_code == 200
+    store.user |= {"email": "new@acme.example", "account_owner": False}
+    assert call("POST", "/api/me").json()["roles"] == ["controller"]
+
+
+def test_the_first_person_to_open_it_can_be_anyone(call, store):
+    store.value = None
+    assert call("POST", "/api/me").json()["roles"] == []
+    assert json.loads(store.value) == {
+        "format": 1, "roles": ["viewer", "ar-clerk", "ap-clerk", "controller", "tenant-admin"],
+        "assignments": {"ada@acme.example": []}}
+
+
+def test_a_record_that_cannot_be_read_takes_nobody(call, store):
+    store.value = "{"
+    assert call("POST", "/api/me").status_code == 422 and store.value == "{"
 
 
 @pytest.mark.parametrize("email, status", [("boss@acme.example", 200), ("Boss@Acme.example", 200),
@@ -79,9 +118,9 @@ def test_a_store_nobody_has_set_up_yet_is_the_owners_to_start(call, store):
     assert call().json() == {"error": "not_allowed"}
     store.user["account_owner"] = True
     body = call().json()
-    assert (body["people"], body["digest"], body["unreadable"]) == ([], None, False)
+    assert (body["people"], body["digest"], body["unreadable"]) == (YOU, None, False)
     saved = call("PUT", json={"roles": [], "people": VIEWER, "digest": None}).json()
-    assert (saved["people"], saved["digest"]) == (VIEWER, store.digest)
+    assert (saved["people"], saved["digest"]) == (VIEWER + YOU, store.digest)
 
 
 def test_a_record_that_cannot_be_read_is_the_owners_to_replace(call, store, caplog):
@@ -89,7 +128,7 @@ def test_a_record_that_cannot_be_read_is_the_owners_to_replace(call, store, capl
     assert call().status_code == 403
     store.user["account_owner"] = True
     body = call().json()
-    assert (body["unreadable"], body["people"], body["digest"]) == (True, [], store.digest)
+    assert (body["unreadable"], body["people"], body["digest"]) == (True, YOU, store.digest)
     assert "can't be read" in caplog.text
     assert call("PUT", json={"roles": [], "people": VIEWER, "digest": store.digest}).json()["unreadable"] is False
 
@@ -122,7 +161,7 @@ def test_a_save_over_somebody_elses_is_refused(call, store):
     ([{"email": "grace@acme.example", "roles": ["supplier"]}], "person 1 has a role that is not offered"),
     ([{"email": "grace@acme.example", "roles": ["auditor"]}], "person 1 has a role that is not offered"),
     ([*VIEWER, {"email": "grace", "roles": ["viewer"]}], "person 2 has no valid email"),
-    ([*VIEWER, {"email": "ada@acme.example", "roles": []}], "person 2 has no role"),
+    ([*VIEWER, *VIEWER], "person 2 is listed twice"),
     ([{"email": "grace@acme.example"}], "malformed: body.people.0.roles"),
     ([{"email": "grace@acme.example", "roles": "viewer"}], "malformed: body.people.0.roles"),
     (None, "malformed: body.people"),
@@ -143,7 +182,7 @@ def test_a_role_the_store_creates_is_saved_and_given_like_emss_own(call, store):
                               "digest": store.digest}).json()
     assert [r for r in saved["offered"] if r["own"]] == [
         {"name": "Store manager", "says": "", "own": True}, {"name": "Gérant", "says": "", "own": True}]
-    assert saved["people"] == people and call().json() == saved
+    assert saved["people"] == people + YOU and call().json() == saved
     # What Porth reads at sign-in, as the shared package reads it.
     from estyn_shopify_auth import RoleRecord
 
@@ -200,10 +239,10 @@ def test_a_save_says_which_version_it_replaces(call, store):
 # --- refusals -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["GET", "PUT"])
+@pytest.mark.parametrize("method", ["GET", "PUT", "POST"])
 @pytest.mark.parametrize("token", ["", "not-a-token", page_token("shpss_other"), page_token(aud="another-app")])
 def test_a_request_without_shopifys_token_is_refused_before_anything_else(call, store, method, token):
-    answer = call(method, token=token, **({"json": {"roles": [], "people": VIEWER, "digest": None}} if method == "PUT" else {}))
+    answer = call(method, "/api/me" if method == "POST" else "/api/roles", token=token, **({"json": {"roles": [], "people": VIEWER, "digest": None}} if method == "PUT" else {}))
     assert (answer.status_code, answer.json()) == (401, {"error": "page_token"})
     assert answer.headers["x-shopify-retry-invalid-session-request"] == "1"
     assert store.asked == []
@@ -260,10 +299,12 @@ def test_nothing_personal_is_logged(call, store, caplog):
     token = page_token()
     call(token=token)
     call("PUT", token=token, json={"roles": [], "people": [{"email": "no-one"}], "digest": None})
+    store.value = record()
+    call("POST", "/api/me", token=token)
     call("PUT", token=token, json={"roles": [], "people": VIEWER, "digest": store.digest})
     store.user["account_owner"] = True
     call("PUT", token=token, json={"roles": [], "people": VIEWER, "digest": store.digest})
     ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith(("shopify_app", "estyn_shopify")))
-    assert "roles saved" in ours and "error=not_allowed" in ours
+    assert "person added" in ours and "roles saved" in ours and "error=not_allowed" in ours
     for private in ("acme.example", "Ada", "no-one", token, "shpua_x", "shpss_test"):
         assert private not in ours

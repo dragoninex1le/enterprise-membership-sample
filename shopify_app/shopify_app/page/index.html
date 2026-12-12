@@ -15,8 +15,8 @@
 <body>
   <main>
     <h1>Users and roles</h1>
-    <p class="lead">Choose who can use EMS for <strong id="store">your store</strong>, and what each person
-      can do there. They sign in to EMS with their Shopify login, so use the email address on it.</p>
+    <p class="lead">Choose what each person at <strong id="store">your store</strong> can do in EMS. They sign
+      in to EMS with their Shopify login.</p>
 
     <p id="notice" class="notice" role="status" hidden></p>
     <button id="again" type="button" hidden>Load again</button>
@@ -29,15 +29,10 @@
 
       <section id="users-panel" role="tabpanel" aria-labelledby="users-tab">
         <ul id="people" class="people"></ul>
-        <p id="nobody" class="empty">Nobody is listed yet. Add the first user below.</p>
         <div class="add">
-          <label for="email">Add a user, by email address</label>
-          <div>
-            <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
-                   aria-describedby="email-problem">
-            <button id="add" type="button">Add user</button>
-          </div>
-          <p id="email-problem" class="problem" role="alert"></p>
+          <p class="aside">Someone missing? Ask them to open this app in the Shopify admin. They then appear
+            here, with no role until you give them one.</p>
+          <button id="look" type="button">Check for new users</button>
         </div>
       </section>
 
@@ -56,7 +51,6 @@
         </div>
       </section>
 
-      <p id="stopped" class="problem" role="status"></p>
       <div class="actions">
         <button id="save" type="submit" class="main">Save</button>
         <button id="discard" type="button">Discard changes</button>

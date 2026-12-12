@@ -28,7 +28,6 @@ form { padding: 16px; border-radius: 12px; background: var(--card); box-shadow: 
 .tabs { display: flex; gap: 4px; margin: -4px 0 8px; border-bottom: 1px solid var(--line); }
 .tabs button { margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--quiet); }
 .tabs button[aria-selected=true] { border-color: var(--main); color: var(--ink); }
-#stopped:not(:empty) { margin-top: 16px; }
 
 /* A row for each role, and for each person: the name, what goes with it, and Remove. */
 .roles, .people { margin: 0; padding: 0; list-style: none; }
@@ -41,12 +40,13 @@ form { padding: 16px; border-radius: 12px; background: var(--card); box-shadow: 
 .choices { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .choices label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; overflow-wrap: anywhere; }
 input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--main); cursor: pointer; }
-.empty { padding: 20px 8px; color: var(--quiet); }
 
 .add { margin-top: 16px; max-width: 460px; }
 .add label { display: block; margin-bottom: 4px; font-weight: 500; }
 .add div { display: flex; gap: 8px; }
-input[type=email], input[type=text] { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #8a8a8a; border-radius: 8px; font: inherit; }
+.add p + button { margin-top: 10px; }
+.people .aside { margin-top: 2px; }
+input[type=text] { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #8a8a8a; border-radius: 8px; font: inherit; }
 .actions { display: flex; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 
 button {

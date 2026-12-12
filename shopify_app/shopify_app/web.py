@@ -6,11 +6,16 @@ arrives as ``/``. Only ``shopify.api.{slot}.{zone}`` is answered, never a tenant
 
 ``GET /``, ``/app.js``, ``/app.css`` — the page. It holds nobody's data.
 
-``GET /api/roles`` — the roles of the store the page is open in, and who has which.
+``POST /api/me`` — put the person on the page on the store's list, with no role, unless they
+are on it. Shopify gives an app no list of a store's staff, so this is how they get on it.
+
+``GET /api/roles`` — the roles of the store the page is open in, and who has which. Whoever
+asks is among the people, saved or not.
 ``PUT /api/roles`` — save them. Body: ``{"roles": [name], "people": [{"email", "roles"}],
 "digest"}``; ``roles`` is the ones the store created, in full, without EMS's.
 
-    200 {store, you, offered: [{name, says, own}], people, digest, unreadable}
+    200 {store, you, offered: [{name, says, own}], people, digest, unreadable}, or {store, roles}
+        of /api/me: the roles that person has
     401 {"error": "page_token"}           not a live token Shopify made for this app
     403 {"error": "not_verified"}         Shopify has not verified this person's email
     403 {"error": "not_allowed"}          neither the owner nor allowed to by EMS's rule
@@ -19,7 +24,7 @@ arrives as ``/``. Only ``shopify.api.{slot}.{zone}`` is answered, never a tenant
     503 {"error": "shopify_unavailable"}
     503 {"error": "not_configured"}       this environment's Shopify app can't be read
 
-Every ``/api/roles`` request says who is asking in its ``Authorization: Bearer`` header: the
+Every ``/api`` request says who is asking in its ``Authorization: Bearer`` header: the
 token Shopify gives the page, checked and swapped for the person each time, and kept
 nowhere. NEVER logged: that token, an email address, or the page's query string, which
 Shopify signs the person in with.
@@ -36,6 +41,7 @@ from dataclasses import dataclass
 
 import httpx
 from estyn_shopify_auth import (
+    MOST_PEOPLE,
     NotAllowedError,
     PagePerson,
     PageTokenError,
@@ -45,6 +51,8 @@ from estyn_shopify_auth import (
     ShopifySettings,
     ShopifyUnavailableError,
     SignInRefused,
+    add_person,
+    email_key,
     is_store,
     may_change,
     page_person,
@@ -89,7 +97,7 @@ class RolesAndPeople(BaseModel):
     #: The roles the store created. Asked for even when there are none, because one left
     #: out is taken away.
     roles: list[str]
-    people: list[Person] = Field(max_length=1000)
+    people: list[Person] = Field(max_length=MOST_PEOPLE)
     #: Which version of the saved roles the page was showing; null when there were none.
     digest: str | None = Field(max_length=256)
 
@@ -131,15 +139,16 @@ def _shown(who: OnPage, saved: SavedRoles) -> dict:
         log.warning("shopify_app: the saved roles can't be read store=%s why=%s",
                     who.person.store, why)
         record, unreadable = None, True
+    people, you = dict(record.assignments) if record else {}, email_key(who.person.email)
+    people.setdefault(you, ())
     return {
         "store": who.person.store,
-        "you": {"email": who.person.email, "owner": who.person.owner},
+        "you": {"email": you, "owner": who.person.owner},
         "offered": [{"name": name, "says": says, "own": False} for name, says in OFFERED.items()]
         # Whatever else is saved, the store created (or EMS offered once, and now doesn't).
         + [{"name": name, "says": "", "own": True}
            for name in (record.roles if record else ()) if name not in OFFERED],
-        "people": [{"email": email, "roles": list(names)}
-                   for email, names in (record.assignments if record else {}).items()],
+        "people": [{"email": email, "roles": list(names)} for email, names in people.items()],
         "digest": saved.digest,
         # The owner alone gets this far with a record that can't be read, to replace it.
         "unreadable": unreadable,
@@ -208,6 +217,11 @@ def build() -> FastAPI:
     @api.get("/app.css")
     def style() -> Response:
         return Response((_PAGE / "app.css").read_text(), media_type="text/css")
+
+    @api.post("/api/me")
+    def me(who: OnPage = Depends(on_page)) -> dict:
+        return {"store": who.person.store, "roles": add_person(
+            who.http, person=who.person, version=who.app.admin_api_version, offered=OFFERED)}
 
     @api.get("/api/roles")
     def show(who: OnPage = Depends(on_page)) -> dict:

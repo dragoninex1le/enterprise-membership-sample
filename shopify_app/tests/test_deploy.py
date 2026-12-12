@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import re
 import tomllib
 
 import pytest
@@ -174,4 +175,4 @@ def test_the_page_puts_nothing_in_as_markup_and_leaves_shopify_to_the_function()
     script = (PAGE / "app.js").read_text()
     for never in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "shopify:admin"):
         assert never not in script
-    assert script.count("fetch(") == 1 and 'fetch("api/roles"' in script
+    assert script.count("fetch(") == 1 and set(re.findall(r'"(api/[^"]*)"', script)) == {"api/roles", "api/me"}
