@@ -10,10 +10,13 @@ page's form. Drifting apart would mean nobody can sign in.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import pathlib
 import re
+import subprocess
+import sys
 from dataclasses import dataclass, field, replace
 
 import pytest
@@ -163,6 +166,24 @@ def test_a_refused_sign_in_is_reported_and_only_the_platforms_stops_the_run(tena
     assert blocked == stops
     assert [p[1] for p in repo.put_] == ["keycloak"], "the others still go on it"
     assert any(line.startswith("::warning::") and "google" in line for line in said)
+
+
+def test_the_scripts_porth_imports_load_in_a_process_of_their_own():
+    """Porth's event publisher and its repositories import each other, and only load
+    repositories first. The other way round stopped the first install of 0.4.43, and a
+    test that has already loaded them can't tell."""
+    tree = ast.parse((ROOT / "scripts" / "sign_ins_on_surface.py").read_text())
+    nodes = [node for node in ast.walk(tree)
+             if isinstance(node, ast.ImportFrom) and node.module.startswith("porth_common")]
+    nodes.sort(key=lambda node: node.lineno)
+    modules = [node.module.removeprefix("porth_common.providers.aws.") for node in nodes]
+    assert modules.index("repositories.tenant_idp_repo") < modules.index("events.publisher")
+
+    # And for real, where the installed porth-common has what the script asks for.
+    if not importlib.util.find_spec("porth_common.surfaces"):
+        pytest.skip("this porth-common has no surfaces")
+    ran = subprocess.run([sys.executable, "-c", "\n".join(map(ast.unparse, nodes))], capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
 
 
 # ── The pipelines ────────────────────────────────────────────────────────────

@@ -71,12 +71,15 @@ def main(argv: list[str] | None = None) -> int:
     import boto3
     from porth_common import settings
     from porth_common.providers.aws.document_table import DocumentTable
-    from porth_common.providers.aws.events.publisher import Unannounced
     from porth_common.providers.aws.repositories.tenant_idp_repo import (
         IdpRefusedError,
         TenantIdpRepository,
     )
     from porth_install.install_check import tenants_reader
+
+    # After the repositories: the two import each other, and in porth-common 0.0.42
+    # a process that loads this one first fails with an ImportError.
+    from porth_common.providers.aws.events.publisher import Unannounced  # isort: skip
 
     client = boto3.client("dynamodb")
     rows = tenants_reader(DocumentTable(client, args.tenants_table))(args.environment)
