@@ -1,0 +1,67 @@
+:root {
+  --ink: #303030; --quiet: #616161; --line: #e3e3e3; --ground: #f1f1f1; --card: #fff;
+  --main: #303030; --on-main: #fff; --focus: #005bd3;
+  --bad: #8e0b21; --bad-ground: #fee9e8; --good: #0c5132; --good-ground: #cdfee1;
+  --note: #4f3b00; --note-ground: #fff1cf;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--ground); color: var(--ink);
+  font: 14px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+main { max-width: 1000px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { margin: 0 0 4px; font-size: 20px; line-height: 1.3; }
+p { margin: 0; }
+.lead { max-width: 65ch; margin-bottom: 16px; color: var(--quiet); }
+.lead strong { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.aside { margin-top: 8px; color: var(--quiet); }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.notice { margin-bottom: 16px; padding: 12px 14px; border-radius: 8px; background: var(--card); }
+.notice.bad { background: var(--bad-ground); color: var(--bad); }
+.notice.good { background: var(--good-ground); color: var(--good); }
+.notice.note { background: var(--note-ground); color: var(--note); }
+.problem { margin-top: 4px; color: var(--bad); }
+.problem:empty { display: none; }
+
+form { padding: 16px; border-radius: 12px; background: var(--card); box-shadow: 0 1px 0 #0000001a; }
+.table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: top; }
+th { font-weight: 600; }
+thead th { vertical-align: top; }
+thead th small { display: block; margin-top: 2px; color: var(--quiet); font-size: 12px; font-weight: 400; }
+tr > :first-child { text-align: left; }
+tbody th { min-width: 230px; font-weight: 500; overflow-wrap: anywhere; }
+tbody th p { font-weight: 400; }
+td label { display: inline-flex; padding: 4px 12px; cursor: pointer; }
+td label span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--main); cursor: pointer; }
+.empty { padding: 20px 8px; color: var(--quiet); }
+
+.add { margin-top: 16px; max-width: 460px; }
+.add label { display: block; margin-bottom: 4px; font-weight: 500; }
+.add div { display: flex; gap: 8px; }
+input[type=email] { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #8a8a8a; border-radius: 8px; font: inherit; }
+.actions { display: flex; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+
+button {
+  padding: 7px 14px; border: 1px solid #babfc3; border-radius: 8px;
+  background: var(--card); color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+button.main { border-color: var(--main); background: var(--main); color: var(--on-main); }
+button.remove { padding: 4px 10px; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* One card per person: five roles don't fit across a phone. */
+@media (max-width: 720px) {
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table, tbody, tr, tbody th, td { display: block; }
+  tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  tbody th, td { min-width: 0; padding: 2px 0; border: 0; text-align: left; }
+  td label { gap: 10px; padding: 6px 0; align-items: center; }
+  td label span { position: static; width: auto; height: auto; clip-path: none; }
+  .problem { margin-bottom: 4px; }
+}

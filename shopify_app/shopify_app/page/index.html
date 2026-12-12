@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>People and roles</title>
+  <!-- The key this page is mapped under, with or without the slash the admin opens it with. -->
+  <base href="/shopify-app/">
+  <!-- Shopify's App Bridge: it must be the first script, and reads the client id above it. -->
+  <meta name="shopify-api-key" content="{{CLIENT_ID}}">
+  <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>People and roles</h1>
+    <p class="lead">Choose who can use EMS for <strong id="store">your store</strong>, and what each person
+      can do there. They sign in to EMS with their Shopify login, so use the email address on it.</p>
+
+    <p id="notice" class="notice" role="status" hidden></p>
+    <button id="again" type="button" hidden>Load again</button>
+
+    <form id="editor" novalidate hidden>
+      <div class="table">
+        <table>
+          <caption class="unseen">Who has which role</caption>
+          <thead><tr id="columns"><th scope="col">Person</th></tr></thead>
+          <tbody id="people"></tbody>
+        </table>
+      </div>
+      <p id="nobody" class="empty">Nobody is listed yet. Add the first person below.</p>
+
+      <div class="add">
+        <label for="email">Email address</label>
+        <div>
+          <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
+                 aria-describedby="email-problem">
+          <button id="add" type="button">Add person</button>
+        </div>
+        <p id="email-problem" class="problem" role="alert"></p>
+      </div>
+
+      <div class="actions">
+        <button id="save" type="submit" class="main">Save</button>
+        <button id="discard" type="button">Discard changes</button>
+      </div>
+      <p class="aside">A change applies the next time that person signs in to EMS.</p>
+    </form>
+  </main>
+</body>
+</html>

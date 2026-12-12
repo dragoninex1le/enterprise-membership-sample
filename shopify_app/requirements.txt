@@ -1,0 +1,12 @@
+# The Shopify app's function (shopify_app/): the People and roles page in the Shopify admin.
+#
+# estyn-shopify-auth is the one Porth's auth proxy signs people in with. The page saves the
+# record that sign-in reads, so the two must agree on its format.
+#
+# It and estyn-settings are in CodeArtifact's estyn-platform-py, not porth-py:
+# scripts/pip-codeartifact.sh gives pip both.
+estyn-shopify-auth==0.1.1
+estyn-settings==0.1.0
+fastapi==0.111.0
+mangum==0.17.0
+httpx>=0.27,<1
