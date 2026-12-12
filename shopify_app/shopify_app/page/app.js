@@ -9,7 +9,7 @@ const WORDS = {
   not_verified: "Shopify hasn't verified your email address. Verify it in your Shopify account, then open this page again.",
   page_token: "Shopify didn't confirm who you are. Open this page again from your Shopify admin.",
   shopify_unavailable: "Shopify isn't answering. Try again in a minute.",
-  not_configured: "EMS isn't set up to use this Shopify app yet.",
+  not_configured: "This page can't start: the app's client secret isn't installed on our side yet. Nothing needs changing in Shopify.",
   failed: "EMS isn't answering. Try again in a minute.",
 };
 
