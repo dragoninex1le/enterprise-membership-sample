@@ -36,7 +36,7 @@ An environment whose file has no `client_id` deploys none of this. To give it on
    The deploy stops if only the first has it.
 4. Run `porth-install.yml`. It writes the app's settings, which the function and Porth read.
 5. Deploy (`deploy-sample-app.yml`).
-6. Release the configuration as a version of the app in Shopify: in the developer dashboard, or from this folder with `shopify app deploy --config porth-dau`. Only a change to `shopify.app.{slot}.toml` needs a new version. The page is served by the function, so a change to it needs only step 5.
+6. Release the configuration as a version of the app in Shopify: in the developer dashboard, or from this folder with `shopify app deploy --config porth-dau`. That command needs the `package.json` here, though there is nothing to install, and it sends Shopify the configuration only. Only a change to `shopify.app.{slot}.toml` needs a new version. The page is served by the function, so a change to it needs only step 5.
 
 No address given to Shopify names a tenant, because Shopify takes no wildcards. A new tenant or store changes nothing in the app.
 
