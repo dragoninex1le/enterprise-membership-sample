@@ -3,7 +3,10 @@
 A page inside a store's Shopify admin. On one tab the store's owner ties their people to roles. On the other they create the roles they need beside EMS's own. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
 
 - **What is saved:** one record in the store, held by this Shopify app. No other app can read it, so Porth signs people in with **the same app**. The format and every check on it are `estyn-shopify-auth`'s (Components), which Porth uses too.
-- **Who is on the list:** whoever has opened the app in the Shopify admin. Opening it adds them, by the email address Shopify has verified, with no role and so no access until someone gives them one. Nobody types an address in. Shopify gives an app a store's staff only on the Advanced and Plus plans, and only once Shopify Support has approved the app for `read_users`.
+- **Who is on the list:** each time the page opens, the function tries to read the store's users from Shopify.
+  - **If Shopify gives them,** they are all listed, and the page only ties them to roles.
+  - **If it doesn't,** the page has a box for adding people by email address. People also add themselves, by opening the app in the Shopify admin. Either way they have no role, and so no access, until someone gives them one.
+- **When Shopify gives them:** the app has the `read_users` permission, the store is on the Advanced or Plus plan, and the store has accepted the permission. See [Asking for the store's users](#asking-for-the-stores-users).
 - **Who may change it:** the store's owner always, and anyone already tied to `tenant-admin`. Nobody else sees who is listed.
 - **What is on offer:** `viewer`, `ar-clerk`, `ap-clerk`, `controller` and `tenant-admin` (`shopify_app/ems_roles.py`). Not `supplier`, whose people come in through the supplier network.
 - **Roles a store creates:** up to 20, each only a name. What one can do is set in EMS: create a role there with exactly the same name, capitals included, and choose its permissions. Porth matches the two by that name at sign-in. Until EMS has it, the role gives nothing, and Porth logs the name it could not match.
@@ -38,6 +41,13 @@ An environment whose file has no `client_id` deploys none of this. To give it on
 No address given to Shopify names a tenant, because Shopify takes no wildcards. A new tenant or store changes nothing in the app.
 
 **Leave `embedded_app_direct_api_access` off.** With it on, the page itself could write the record, and anyone who can open the app could give themselves any role.
+
+## Asking for the store's users
+
+The app doesn't have `read_users` yet, so today every store adds people by email address. Shopify refuses a version that asks for it before its Support team has approved the app. Once it has:
+
+1. Add `read_users` to `scopes` in `shopify.app.{slot}.toml`, and release that as a version of the app. Each store is then asked to accept it.
+2. Nothing else. The page lists the users of each store where Shopify answers, and keeps the box everywhere else. Leave `deploy/porth/shopify-auth.json` alone: sign-in doesn't need the permission.
 
 ## Tests
 

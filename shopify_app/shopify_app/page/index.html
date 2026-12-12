@@ -28,11 +28,19 @@
       </div>
 
       <section id="users-panel" role="tabpanel" aria-labelledby="users-tab">
+        <p id="from-shopify" class="aside" hidden>These are the store's users in Shopify. Someone with no role
+          has no access to EMS.</p>
         <ul id="people" class="people"></ul>
-        <div class="add">
-          <p class="aside">Someone missing? Ask them to open this app in the Shopify admin. They then appear
-            here, with no role until you give them one.</p>
-          <button id="look" type="button">Check for new users</button>
+        <div id="by-hand" class="add" hidden>
+          <label for="email">Add a user, by email address</label>
+          <div>
+            <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
+                   aria-describedby="email-problem email-help">
+            <button id="add" type="button">Add user</button>
+          </div>
+          <p id="email-problem" class="problem" role="alert"></p>
+          <p id="email-help" class="aside">Use the address they sign in to Shopify with. People also appear here by
+            themselves once they open this app in the Shopify admin.</p>
         </div>
       </section>
 

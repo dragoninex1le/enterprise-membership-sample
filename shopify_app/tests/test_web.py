@@ -13,6 +13,10 @@ VIEWER = [{"email": "grace@acme.example", "roles": ["viewer"]}]
 YOU = [{"email": "ada@acme.example", "roles": []}]
 
 
+def who_has_what(body: dict) -> list[dict]:
+    return [{"email": p["email"], "roles": p["roles"]} for p in body["people"]]
+
+
 # --- the page -------------------------------------------------------------------------
 
 
@@ -59,10 +63,10 @@ def test_the_owner_sees_who_has_which_role(call, store):
     assert [(r["name"], r["own"], bool(r["says"])) for r in body["offered"]] == [
         ("viewer", False, True), ("ar-clerk", False, True), ("ap-clerk", False, True),
         ("controller", False, True), ("tenant-admin", False, True), ("auditor", True, False)]
-    assert body["people"] == [{"email": "ada@acme.example", "roles": ["viewer"]},
-                              {"email": "boss@acme.example", "roles": ["tenant-admin", "viewer"]},
-                              {"email": "owner@acme.example", "roles": []}]
-    assert "save" not in store.asked  # shown, and not yet saved
+    assert who_has_what(body) == [{"email": "ada@acme.example", "roles": ["viewer"]},
+                                  {"email": "boss@acme.example", "roles": ["tenant-admin", "viewer"]},
+                                  {"email": "owner@acme.example", "roles": []}]
+    assert [p["saved"] for p in body["people"]] == [True, True, False] and "save" not in store.asked
 
 
 def test_whoever_is_on_the_page_is_in_the_list_once(call, store):
@@ -79,7 +83,7 @@ def test_opening_the_app_puts_a_person_on_the_list_for_the_owner_to_give_a_role(
     assert call().json() == {"error": "not_allowed"}
     store.user |= {"email": "owner@acme.example", "account_owner": True}
     shown = call().json()
-    assert {"email": "new@acme.example", "roles": []} in shown["people"]
+    assert {"email": "new@acme.example", "roles": []} in who_has_what(shown)
     people = [{**p, "roles": ["controller"]} if p["email"] == "new@acme.example" else p for p in shown["people"]]
     saved = call("PUT", json={"roles": ["auditor"], "people": people, "digest": shown["digest"]})
     assert saved.status_code == 200
@@ -118,9 +122,9 @@ def test_a_store_nobody_has_set_up_yet_is_the_owners_to_start(call, store):
     assert call().json() == {"error": "not_allowed"}
     store.user["account_owner"] = True
     body = call().json()
-    assert (body["people"], body["digest"], body["unreadable"]) == (YOU, None, False)
+    assert (who_has_what(body), body["digest"], body["unreadable"]) == (YOU, None, False)
     saved = call("PUT", json={"roles": [], "people": VIEWER, "digest": None}).json()
-    assert (saved["people"], saved["digest"]) == (VIEWER + YOU, store.digest)
+    assert (who_has_what(saved), saved["digest"]) == (VIEWER + YOU, store.digest)
 
 
 def test_a_record_that_cannot_be_read_is_the_owners_to_replace(call, store, caplog):
@@ -128,9 +132,53 @@ def test_a_record_that_cannot_be_read_is_the_owners_to_replace(call, store, capl
     assert call().status_code == 403
     store.user["account_owner"] = True
     body = call().json()
-    assert (body["unreadable"], body["people"], body["digest"]) == (True, YOU, store.digest)
+    assert (body["unreadable"], who_has_what(body), body["digest"]) == (True, YOU, store.digest)
     assert "can't be read" in caplog.text
     assert call("PUT", json={"roles": [], "people": VIEWER, "digest": store.digest}).json()["unreadable"] is False
+
+
+# --- the store's users, where Shopify gives them ---------------------------------------
+
+
+def account(name: str, **more) -> dict:
+    return {"email": f"{name.lower()}@acme.example", "name": name, "active": True, "accountType": "REGULAR", **more}
+
+
+@pytest.fixture
+def owner(store):
+    store.user |= {"email": "owner@acme.example", "account_owner": True}
+    return store
+
+
+def test_where_shopify_gives_the_stores_users_they_are_all_listed(call, owner):
+    """Who has a role but no longer works there is still shown, to be taken off."""
+    owner.scope, owner.staff = "read_products,read_users", [account("Owner"), account("Ada"), account("Grace")]
+    body = call().json()
+    assert body["staff_list"] is True
+    assert [(p["email"], p["name"], p["roles"], p["saved"], p["staff"]) for p in body["people"]] == [
+        ("ada@acme.example", "Ada", ["viewer"], True, True),
+        ("boss@acme.example", "", ["tenant-admin", "viewer"], True, False),
+        ("owner@acme.example", "Ada Lovelace", [], False, True), ("grace@acme.example", "Grace", [], False, True)]
+    assert "save" not in owner.asked
+
+
+@pytest.mark.parametrize("scope, staff, asked", [
+    ("read_products", [account("Grace")], False),  # the app doesn't have the permission
+    ("read_products,read_users", None, True),      # it does, and the store's plan doesn't
+])
+def test_where_shopify_does_not_people_are_added_by_hand(call, owner, scope, staff, asked):
+    owner.scope, owner.staff = scope, staff
+    body = call().json()
+    assert (body["staff_list"], "staff" in owner.asked) == (False, asked)
+    assert [p["email"] for p in body["people"]] == ["ada@acme.example", "boss@acme.example", "owner@acme.example"]
+    saved = call("PUT", json={"roles": ["auditor"], "people": VIEWER, "digest": body["digest"]})
+    assert who_has_what(saved.json())[0] == VIEWER[0]
+
+
+def test_the_stores_users_are_read_only_for_someone_who_may_change_roles(call, store):
+    store.scope, store.staff = "read_users", [account("Grace")]
+    assert call().status_code == 403 and "staff" not in store.asked
+    assert call("POST", "/api/me").json() == {"store": STORE, "roles": ["viewer"]} and "staff" not in store.asked
 
 
 # --- saving ---------------------------------------------------------------------------
@@ -182,7 +230,7 @@ def test_a_role_the_store_creates_is_saved_and_given_like_emss_own(call, store):
                               "digest": store.digest}).json()
     assert [r for r in saved["offered"] if r["own"]] == [
         {"name": "Store manager", "says": "", "own": True}, {"name": "Gérant", "says": "", "own": True}]
-    assert saved["people"] == people + YOU and call().json() == saved
+    assert who_has_what(saved) == people + YOU and call().json() == saved
     # What Porth reads at sign-in, as the shared package reads it.
     from estyn_shopify_auth import RoleRecord
 

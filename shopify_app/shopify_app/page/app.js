@@ -23,7 +23,7 @@ const NOT_SAVED = {
 let saved = null; // what the function last said is saved
 let savedAs = ""; // the same, as this page would send it
 let own = []; // the roles this store created, as the page has them now
-let people = []; // what is on the page: [{email, roles: Set}]
+let people = []; // what is on the page: [{email, name, roles: Set, saved, staff}]
 let busy = false;
 
 function make(tag, props = {}, ...inside) {
@@ -58,34 +58,40 @@ function tell(kind, words) {
 const emss = () => saved.offered.filter((role) => !role.own);
 const allRoles = () => [...emss().map((role) => role.name), ...own];
 const byEmail = (a, b) => (a.email < b.email ? -1 : 1);
+// Shopify's users with no role are only there to choose from: they aren't saved.
 const asSent = () => ({
   roles: own,
-  people: people.map((p) => ({ email: p.email, roles: allRoles().filter((r) => p.roles.has(r)) })).sort(byEmail),
+  people: people.filter((p) => p.saved || p.roles.size).map((p) => ({ email: p.email, roles: allRoles().filter((r) => p.roles.has(r)) })).sort(byEmail),
 });
 const unchanged = () => !saved.unreadable && JSON.stringify(asSent()) === savedAs;
 
-const onPage = (p) => ({ email: p.email, roles: new Set(p.roles) });
+const onPage = (p) => ({ ...p, roles: new Set(p.roles) });
 
 function take(answer) {
   saved = answer;
   own = saved.offered.filter((role) => role.own).map((role) => role.name);
-  people = saved.people.map(onPage).sort((a, b) => Boolean(a.roles.size) - Boolean(b.roles.size) || byEmail(a, b));
+  // Whoever is waiting for a role comes first, unless that is most of the store.
+  const order = saved.staff_list ? -1 : 1;
+  people = saved.people.map(onPage)
+    .sort((a, b) => order * (Boolean(a.roles.size) - Boolean(b.roles.size)) || byEmail(a, b));
   savedAs = JSON.stringify(asSent());
 }
 
-// Take what is saved now and keep what is changed on the page. Answers who is new, or null
-// when more than that has happened: people arriving can't undo anyone's work, the rest could.
+// Take what is saved now and keep what is changed on the page. Answers whether it could:
+// someone new can't undo anyone's work, but a change to who has which role could.
 function catchUp(fresh) {
-  const had = new Set(saved.people.map((p) => p.email));
-  const came = fresh.people.filter((p) => !had.has(p.email) && !p.roles.length);
-  const rest = fresh.people.filter((p) => !came.includes(p));
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  if (!same(fresh.offered, saved.offered) || !same(rest.sort(byEmail), [...saved.people].sort(byEmail))) return null;
+  const tied = (answer) => answer.people.filter((p) => p.roles.length)
+    .map(({ email, roles }) => ({ email, roles })).sort(byEmail);
+  if (!same(fresh.offered, saved.offered) || !same(tied(fresh), tied(saved))) return false;
+  const known = new Set([...saved.people, ...people].map((p) => p.email));
+  const kept = new Set(fresh.people.filter((p) => p.saved).map((p) => p.email));
   const mine = { own, people };
   take(fresh);
   own = mine.own;
-  people = [...came.map(onPage), ...mine.people];
-  return came;
+  people = [...fresh.people.filter((p) => !known.has(p.email)).map(onPage),
+    ...mine.people.map((p) => ({ ...p, saved: p.saved || kept.has(p.email) }))];
+  return true;
 }
 
 function roleLine(name, says, mine) {
@@ -104,9 +110,16 @@ function roleLine(name, says, mine) {
 }
 
 function row(person) {
-  const standing = make("p", { className: "aside" });
-  const say = () => { standing.textContent = [person.email === saved.you.email && "You.", !person.roles.size && "No role, so no access."].filter(Boolean).join(" "); };
+  const standing = make("p", { className: "aside standing" });
+  const say = () => {
+    standing.textContent = [person.email === saved.you.email && "You.",
+      saved.staff_list && !person.staff && "Not one of the store's users in Shopify now.",
+      !person.roles.size && "No role, so no access."].filter(Boolean).join(" ");
+  };
   say();
+  const named = person.name && person.name.toLowerCase() !== person.email;
+  const who = make("div", {}, make("strong", { textContent: named ? person.name : person.email }),
+    ...(named ? [make("p", { className: "aside", textContent: person.email })] : []), standing);
   const boxes = allRoles().map((role) => {
     const box = make("input", { type: "checkbox", checked: person.roles.has(role), disabled: busy });
     box.setAttribute("aria-label", `${role} for ${person.email}`);
@@ -117,23 +130,26 @@ function row(person) {
     });
     return make("label", {}, box, role);
   });
+  const line = make("li", {}, who, make("div", { className: "choices" }, ...boxes));
+  if (person.staff) return line; // Shopify says they work here: only their roles can go
   const remove = make("button", { type: "button", className: "remove", textContent: "Remove", disabled: busy });
   remove.setAttribute("aria-label", `Remove ${person.email}`);
   remove.addEventListener("click", () => {
     const n = people.indexOf(person);
     people.splice(n, 1);
     draw();
-    (at("people").children[Math.min(n, people.length - 1)]?.querySelector(".remove") || at("look")).focus();
+    (at("people").children[Math.min(n, people.length - 1)]?.querySelector(".remove")
+      || at(saved.staff_list ? "users-tab" : "email")).focus();
   });
-  return make("li", {}, make("div", {}, make("strong", { textContent: person.email }), standing),
-    make("div", { className: "choices" }, ...boxes), remove);
+  line.append(remove);
+  return line;
 }
 
 function buttons() {
   at("save").disabled = busy || unchanged();
   at("save").textContent = busy ? "Saving…" : "Save";
   at("discard").disabled = busy || unchanged();
-  at("look").disabled = busy;
+  at("add").disabled = busy;
   at("add-role").disabled = busy;
 }
 
@@ -143,6 +159,8 @@ function draw() {
     ...emss().map((role) => roleLine(role.name, role.says, false)),
     ...own.map((name) => roleLine(name, "Created for this store.", true)));
   at("people").replaceChildren(...people.map(row));
+  at("from-shopify").hidden = !saved.staff_list;
+  at("by-hand").hidden = saved.staff_list;
   at("editor").hidden = false;
   buttons();
 }
@@ -160,19 +178,16 @@ function addRole() {
   at("role").focus();
 }
 
-async function look() {
-  busy = true;
+function add() {
+  const email = at("email").value.trim().toLowerCase();
+  const bad = !email || !at("email").checkValidity() ? "Enter an email address, like ada@example.com."
+    : people.some((p) => p.email === email) ? "That user is already listed." : "";
+  at("email-problem").textContent = bad;
+  if (bad) return at("email").focus();
+  people.push({ email, name: "", roles: new Set(), saved: true, staff: false });
+  at("email").value = "";
   draw();
-  try {
-    const came = catchUp(await ask("GET"));
-    at("again").hidden = came !== null;
-    if (!came) tell("bad", NOT_SAVED.changed);
-    else tell("note", !came.length ? "Nobody new." : came.length === 1 ? "1 new user." : `${came.length} new users.`);
-  } catch (why) {
-    tell("bad", WORDS[why.message] || WORDS.failed);
-  }
-  busy = false;
-  draw();
+  at("people").lastElementChild.querySelector("input").focus();
 }
 
 // For someone who may not change roles: opening the page puts them on the list.
@@ -250,13 +265,14 @@ for (const tab of TABS) {
     at(`${other}-tab`).focus();
   });
 }
-at("add-role").addEventListener("click", addRole);
-at("role").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); if (!busy) addRole(); } // adds it; never saves
-});
-at("look").addEventListener("click", look);
+for (const [field, button, act] of [["role", "add-role", addRole], ["email", "add", add]]) {
+  at(button).addEventListener("click", act);
+  at(field).addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); if (!busy) act(); } // adds it; never saves
+  });
+}
 at("editor").addEventListener("submit", save);
-at("discard").addEventListener("click", () => { take(saved); tell("", ""); at("role-problem").textContent = ""; draw(); });
+at("discard").addEventListener("click", () => { take(saved); tell("", ""); at("email-problem").textContent = ""; at("role-problem").textContent = ""; draw(); });
 at("again").addEventListener("click", load);
 window.addEventListener("beforeunload", (event) => { if (saved && !unchanged()) event.preventDefault(); });
 load();

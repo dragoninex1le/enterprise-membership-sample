@@ -45,6 +45,9 @@ class Store:
         self.value = value
         self.user = {"id": 7, "first_name": "Ada", "last_name": "Lovelace", "account_owner": False,
                      "email": "ada@acme.example", "email_verified": True}
+        self.scope = "read_products"
+        #: Who Shopify says works here, or None when the store's plan doesn't let an app see.
+        self.staff: list[dict] | None = None
         self.down = False
         self.asked: list[str] = []
 
@@ -62,8 +65,15 @@ class Store:
             self.asked.append("swap")
             assert (body["client_id"], body["client_secret"]) == (CLIENT_ID, SECRET)
             return httpx.Response(200, json={"access_token": "shpua_x", "associated_user": self.user,
-                                             "associated_user_scope": "read_products"})
+                                             "associated_user_scope": self.scope})
         assert request.headers["X-Shopify-Access-Token"] == "shpua_x"
+        if "staffMembers" in body["query"]:
+            self.asked.append("staff")
+            if self.staff is None:
+                return httpx.Response(200, json={"data": None, "errors": [
+                    {"message": "Access denied", "extensions": {"code": "ACCESS_DENIED"}}]})
+            return httpx.Response(200, json={"data": {"staffMembers": {
+                "nodes": self.staff, "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
         if "metafieldsSet" not in body["query"]:
             self.asked.append("read")
             saved = None if self.value is None else {"value": self.value, "compareDigest": self.digest}

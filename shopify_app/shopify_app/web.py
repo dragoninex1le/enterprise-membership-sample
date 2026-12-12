@@ -7,15 +7,18 @@ arrives as ``/``. Only ``shopify.api.{slot}.{zone}`` is answered, never a tenant
 ``GET /``, ``/app.js``, ``/app.css`` — the page. It holds nobody's data.
 
 ``POST /api/me`` — put the person on the page on the store's list, with no role, unless they
-are on it. Shopify gives an app no list of a store's staff, so this is how they get on it.
+are on it.
 
-``GET /api/roles`` — the roles of the store the page is open in, and who has which. Whoever
-asks is among the people, saved or not.
+``GET /api/roles`` — the roles of the store the page is open in, and who has which. Where
+Shopify lets the app see who works at the store, all of them are among the people
+(``staff_list``). Where it doesn't, the page has people added by hand, and they also add
+themselves by opening it. Whoever asks is always among them.
 ``PUT /api/roles`` — save them. Body: ``{"roles": [name], "people": [{"email", "roles"}],
 "digest"}``; ``roles`` is the ones the store created, in full, without EMS's.
 
-    200 {store, you, offered: [{name, says, own}], people, digest, unreadable}, or {store, roles}
-        of /api/me: the roles that person has
+    200 {store, you, offered: [{name, says, own}], staff_list, digest, unreadable,
+         people: [{email, name, roles, saved, staff}]}: ``saved`` is in the saved roles,
+         ``staff`` is on Shopify's list. Of /api/me, {store, roles}: what that person has
     401 {"error": "page_token"}           not a live token Shopify made for this app
     403 {"error": "not_verified"}         Shopify has not verified this person's email
     403 {"error": "not_allowed"}          neither the owner nor allowed to by EMS's rule
@@ -58,6 +61,7 @@ from estyn_shopify_auth import (
     page_person,
     read_roles,
     save_roles,
+    store_staff,
 )
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -139,8 +143,10 @@ def _shown(who: OnPage, saved: SavedRoles) -> dict:
         log.warning("shopify_app: the saved roles can't be read store=%s why=%s",
                     who.person.store, why)
         record, unreadable = None, True
-    people, you = dict(record.assignments) if record else {}, email_key(who.person.email)
-    people.setdefault(you, ())
+    staff = store_staff(who.http, person=who.person, version=who.app.admin_api_version)
+    you = email_key(who.person.email)
+    here = {**{p.email: p.name for p in staff or ()}, you: who.person.name}
+    tied = record.assignments if record else {}
     return {
         "store": who.person.store,
         "you": {"email": you, "owner": who.person.owner},
@@ -148,7 +154,10 @@ def _shown(who: OnPage, saved: SavedRoles) -> dict:
         # Whatever else is saved, the store created (or EMS offered once, and now doesn't).
         + [{"name": name, "says": "", "own": True}
            for name in (record.roles if record else ()) if name not in OFFERED],
-        "people": [{"email": email, "roles": list(names)} for email, names in people.items()],
+        "staff_list": staff is not None,
+        "people": [{"email": email, "name": here.get(email, ""), "roles": list(tied.get(email, ())),
+                    "saved": email in tied, "staff": staff is not None and email in here}
+                   for email in {**tied, **here}],
         "digest": saved.digest,
         # The owner alone gets this far with a record that can't be read, to replace it.
         "unreadable": unreadable,

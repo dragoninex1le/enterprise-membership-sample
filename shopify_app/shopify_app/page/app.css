@@ -44,9 +44,8 @@ input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 0; accent-
 .add { margin-top: 16px; max-width: 460px; }
 .add label { display: block; margin-bottom: 4px; font-weight: 500; }
 .add div { display: flex; gap: 8px; }
-.add p + button { margin-top: 10px; }
-.people .aside { margin-top: 2px; }
-input[type=text] { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #8a8a8a; border-radius: 8px; font: inherit; }
+.people .aside { margin-top: 2px; overflow-wrap: anywhere; }
+input[type=email], input[type=text] { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #8a8a8a; border-radius: 8px; font: inherit; }
 .actions { display: flex; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 
 button {
