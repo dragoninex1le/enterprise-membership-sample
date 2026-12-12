@@ -1,4 +1,4 @@
-"""EMS's Shopify app: one page in a store's Shopify admin, People and roles (PORTH-698).
+"""EMS's Shopify app: one page in a store's Shopify admin, Users and roles (PORTH-698).
 
 A store's owner ties their people to EMS's roles. Porth reads what they saved when one of
 those people signs in to EMS with Shopify.

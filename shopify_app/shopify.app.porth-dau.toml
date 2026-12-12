@@ -1,4 +1,4 @@
-# EMS's Shopify app for porth-dau (PORTH-698): the People and roles page, and sign in with
+# EMS's Shopify app for porth-dau (PORTH-698): the Users and roles page, and sign in with
 # Shopify. One app does both: Porth reads the roles the page saved, and only the app that
 # saved them can.
 #

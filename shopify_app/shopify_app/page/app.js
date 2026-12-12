@@ -1,4 +1,4 @@
-// The People and roles page. It shows what the function says is saved, and sends back what
+// The Users and roles page. It shows what the function says is saved, and sends back what
 // the person changed. Who they are and whether they may change it is the function's to
 // decide: nothing here is a check, and nothing here talks to Shopify's API.
 "use strict";
@@ -87,13 +87,13 @@ function roleLine(name, says, mine) {
 
 function row(person) {
   const problem = make("p", { className: "problem" });
-  if (!person.roles.size) problem.textContent = "Choose at least one role, or remove this person.";
+  if (!person.roles.size) problem.textContent = "Choose at least one role, or remove this user.";
   const boxes = allRoles().map((role) => {
     const box = make("input", { type: "checkbox", checked: person.roles.has(role), disabled: busy });
     box.setAttribute("aria-label", `${role} for ${person.email}`);
     box.addEventListener("change", () => {
       person.roles[box.checked ? "add" : "delete"](role);
-      problem.textContent = person.roles.size ? "" : "Choose at least one role, or remove this person.";
+      problem.textContent = person.roles.size ? "" : "Choose at least one role, or remove this user.";
       buttons();
     });
     return make("label", {}, box, role);
@@ -111,7 +111,10 @@ function row(person) {
 }
 
 function buttons() {
-  at("save").disabled = busy || unchanged() || people.some((p) => !p.roles.size);
+  const bare = people.filter((p) => !p.roles.size).length;
+  // Said beside Save as well as on the user's row, which is out of sight from the Roles tab.
+  at("stopped").textContent = !bare ? "" : `You can't save yet. ${bare === 1 ? "1 user has" : `${bare} users have`} no role. Choose one on the Users tab, or remove them.`;
+  at("save").disabled = busy || unchanged() || bare > 0;
   at("save").textContent = busy ? "Saving…" : "Save";
   at("discard").disabled = busy || unchanged();
   at("add").disabled = busy;
@@ -145,13 +148,22 @@ function addRole() {
 function add() {
   const email = at("email").value.trim().toLowerCase();
   const bad = !email || !at("email").checkValidity() ? "Enter an email address, like ada@example.com."
-    : people.some((p) => p.email === email) ? "That person is already listed." : "";
+    : people.some((p) => p.email === email) ? "That user is already listed." : "";
   at("email-problem").textContent = bad;
   if (bad) return at("email").focus();
   people.push({ email, roles: new Set() });
   at("email").value = "";
   draw();
   at("people").lastElementChild.querySelector("input").focus();
+}
+
+const TABS = ["users", "roles"];
+function open(name) {
+  for (const tab of TABS) {
+    at(`${tab}-tab`).setAttribute("aria-selected", tab === name);
+    at(`${tab}-tab`).tabIndex = tab === name ? 0 : -1;
+    at(`${tab}-panel`).hidden = tab !== name;
+  }
 }
 
 async function load() {
@@ -187,6 +199,15 @@ async function save(event) {
   draw();
 }
 
+for (const tab of TABS) {
+  at(`${tab}-tab`).addEventListener("click", () => open(tab));
+  at(`${tab}-tab`).addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const other = TABS.find((t) => t !== tab); // there are two, so either arrow is the other one
+    open(other);
+    at(`${other}-tab`).focus();
+  });
+}
 for (const [field, button, act] of [["role", "add-role", addRole], ["email", "add", add]]) {
   at(button).addEventListener("click", act);
   at(field).addEventListener("keydown", (event) => {

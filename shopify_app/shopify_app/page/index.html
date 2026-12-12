@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>People and roles</title>
+  <title>Users and roles</title>
   <!-- The key this page is mapped under, with or without the slash the admin opens it with. -->
   <base href="/shopify-app/">
   <!-- Shopify's App Bridge: it must be the first script, and reads the client id above it. -->
@@ -14,7 +14,7 @@
 </head>
 <body>
   <main>
-    <h1>People and roles</h1>
+    <h1>Users and roles</h1>
     <p class="lead">Choose who can use EMS for <strong id="store">your store</strong>, and what each person
       can do there. They sign in to EMS with their Shopify login, so use the email address on it.</p>
 
@@ -22,39 +22,46 @@
     <button id="again" type="button" hidden>Load again</button>
 
     <form id="editor" novalidate hidden>
-      <h2>Roles</h2>
-      <ul id="roles" class="roles"></ul>
-      <div class="add">
-        <label for="role">Create a role</label>
-        <div>
-          <input id="role" type="text" autocomplete="off" maxlength="60"
-                 aria-describedby="role-problem role-help">
-          <button id="add-role" type="button">Add role</button>
-        </div>
-        <p id="role-problem" class="problem" role="alert"></p>
-        <p id="role-help" class="aside">What a role can do is set in EMS. Create a role there with exactly
-          the same name, and choose its permissions. Until then, it gives people nothing.</p>
+      <div class="tabs" role="tablist" aria-label="Users and roles">
+        <button id="users-tab" type="button" role="tab" aria-controls="users-panel" aria-selected="true">Users</button>
+        <button id="roles-tab" type="button" role="tab" aria-controls="roles-panel" aria-selected="false" tabindex="-1">Roles</button>
       </div>
 
-      <h2>People</h2>
-      <ul id="people" class="people"></ul>
-      <p id="nobody" class="empty">Nobody is listed yet. Add the first person below.</p>
-
-      <div class="add">
-        <label for="email">Add a person, by email address</label>
-        <div>
-          <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
-                 aria-describedby="email-problem">
-          <button id="add" type="button">Add person</button>
+      <section id="users-panel" role="tabpanel" aria-labelledby="users-tab">
+        <ul id="people" class="people"></ul>
+        <p id="nobody" class="empty">Nobody is listed yet. Add the first user below.</p>
+        <div class="add">
+          <label for="email">Add a user, by email address</label>
+          <div>
+            <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
+                   aria-describedby="email-problem">
+            <button id="add" type="button">Add user</button>
+          </div>
+          <p id="email-problem" class="problem" role="alert"></p>
         </div>
-        <p id="email-problem" class="problem" role="alert"></p>
-      </div>
+      </section>
 
+      <section id="roles-panel" role="tabpanel" aria-labelledby="roles-tab" hidden>
+        <ul id="roles" class="roles"></ul>
+        <div class="add">
+          <label for="role">Create a role</label>
+          <div>
+            <input id="role" type="text" autocomplete="off" maxlength="60"
+                   aria-describedby="role-problem role-help">
+            <button id="add-role" type="button">Add role</button>
+          </div>
+          <p id="role-problem" class="problem" role="alert"></p>
+          <p id="role-help" class="aside">What a role can do is set in EMS. Create a role there with exactly
+            the same name, and choose its permissions. Until then, it gives users nothing.</p>
+        </div>
+      </section>
+
+      <p id="stopped" class="problem" role="status"></p>
       <div class="actions">
         <button id="save" type="submit" class="main">Save</button>
         <button id="discard" type="button">Discard changes</button>
       </div>
-      <p class="aside">A change applies the next time that person signs in to EMS.</p>
+      <p class="aside">Save covers both tabs. A change applies the next time that user signs in to EMS.</p>
     </form>
   </main>
 </body>

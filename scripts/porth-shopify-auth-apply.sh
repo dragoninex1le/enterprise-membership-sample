@@ -12,7 +12,7 @@
 # The variable is a secret of the porth-install GitHub environment, and what it holds is
 # written sealed. With no file, Shopify sign-in is not configured and this does nothing.
 #
-# shopify_app/, the People and roles page, reads the same settings.
+# shopify_app/, the Users and roles page, reads the same settings.
 #
 # Env: EFF_PORTH_VERSION, PORTH_INSTALL_VERSION, ESTYN_SETTINGS_TABLE,
 #      ESTYN_SETTINGS_SECRET, CA_OWNER, AWS_REGION, SHOPIFY_CLIENT_SECRET_<SLOT>.

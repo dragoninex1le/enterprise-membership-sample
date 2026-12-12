@@ -1,4 +1,4 @@
-"""The Shopify app's routes: the People and roles page, and what it reads and saves.
+"""The Shopify app's routes: the Users and roles page, and what it reads and saves.
 
 Mapped under ``shopify-app`` on the tenant API hosts, with no Porth authorizer: the people
 here have no Porth session. API Gateway takes the key off the path, so ``.../shopify-app/``

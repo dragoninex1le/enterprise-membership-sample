@@ -1,4 +1,4 @@
-# The Shopify app's function (shopify_app/): the People and roles page in the Shopify admin.
+# The Shopify app's function (shopify_app/): the Users and roles page in the Shopify admin.
 #
 # estyn-shopify-auth is the one Porth's auth proxy signs people in with. The page saves the
 # record that sign-in reads, so the two must agree on its format.

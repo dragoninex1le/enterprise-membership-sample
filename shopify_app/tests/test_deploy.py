@@ -85,7 +85,7 @@ def test_api_gateway_hands_it_the_path_without_the_key(installed, store):
                                         "sourceIp": "203.0.113.9", "userAgent": "t"},
                                "domainName": HOST, "stage": "$default", "requestId": "r"},
             "isBase64Encoded": False}, None)
-        assert answer["statusCode"] == 200 and "People and roles" in answer["body"]
+        assert answer["statusCode"] == 200 and "Users and roles" in answer["body"]
 
 
 def test_every_call_reaches_the_function_which_checks_it(ours):

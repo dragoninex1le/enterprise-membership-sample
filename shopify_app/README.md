@@ -1,6 +1,6 @@
-# EMS's Shopify app: People and roles
+# EMS's Shopify app: Users and roles
 
-A page inside a store's Shopify admin. The store's owner creates the roles they need beside EMS's own, and ties their people to them, by the email address on each person's Shopify login. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
+A page inside a store's Shopify admin. On one tab the store's owner ties their people to roles. On the other they create the roles they need beside EMS's own. People are named by the email address on each person's Shopify login. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
 
 - **What is saved:** one record in the store, held by this Shopify app. No other app can read it, so Porth signs people in with **the same app**. The format and every check on it are `estyn-shopify-auth`'s (Components), which Porth uses too.
 - **Who may change it:** the store's owner always, and anyone already tied to `tenant-admin`. Nobody else sees who is listed.

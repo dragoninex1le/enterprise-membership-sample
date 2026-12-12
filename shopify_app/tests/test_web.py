@@ -1,4 +1,4 @@
-"""The People and roles page, and what its requests may see and change."""
+"""The Users and roles page, and what its requests may see and change."""
 
 from __future__ import annotations
 

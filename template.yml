@@ -946,7 +946,7 @@ Resources:
       Stage: $default
       ApiMappingKey: suppliers
 
-  # ── EMS's Shopify app: the People and roles page (PORTH-698) ─────────────────
+  # ── EMS's Shopify app: the Users and roles page (PORTH-698) ─────────────────
   #
   # shopify_app/. A store's owner opens it in their Shopify admin and ties their people to
   # EMS's roles; Porth reads what they saved when one of those people signs in with
@@ -1030,7 +1030,7 @@ Resources:
     Properties:
       Name: !Sub ems-shopify-app-${EnvironmentSlot}
       ProtocolType: HTTP
-      Description: The People and roles page in the Shopify admin (open; Shopify's own token is checked by the function).
+      Description: The Users and roles page in the Shopify admin (open; Shopify's own token is checked by the function).
 
   ShopifyAppIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -2543,7 +2543,7 @@ Outputs:
     Value: !GetAtt SupplierPortalRole.Arn
   ShopifyAppUrl:
     Condition: HasShopifyApp
-    Description: The People and roles page, as application_url in shopify_app/shopify.app.{slot}.toml.
+    Description: The Users and roles page, as application_url in shopify_app/shopify.app.{slot}.toml.
     Value: !Sub https://shopify.api.${CloudFrontApexAlias}/shopify-app/
   SampleAppBearerApiId:
     Condition: HasBearerSurface
