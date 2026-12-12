@@ -78,7 +78,7 @@ def test_the_declaration_is_one_register_permissions_accepts():
     """The shape porth-install's AppPermissionFile validates (extra keys forbidden),
     checked here so a typo fails CI rather than the deploy."""
     doc = _declaration()
-    assert set(doc) == {"namespace", "permissions"}
+    assert set(doc) == {"namespace", "permissions", "surfaces"}  # surfaces: test_surfaces.py
     assert doc["namespace"] == "sample-app"
     allowed = {"key", "display_name", "category", "admin_role", "description",
                "icon_hint", "sort_order"}

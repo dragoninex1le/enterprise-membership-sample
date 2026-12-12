@@ -45,6 +45,9 @@ export interface TenantIdpConfig {
   end_session_endpoint?: string
   revocation_endpoint?: string
   provider_org_id?: string
+  /** The surface this provider signs people in to, `{namespace}:{key}` (PORTH-698).
+   * From Porth 0.4.43 a config without one is saved, and signs nobody in. */
+  surface?: string
 }
 
 export interface Tenant {

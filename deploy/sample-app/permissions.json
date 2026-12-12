@@ -11,5 +11,37 @@
     {"key": "supplier.invoices.submit", "display_name": "Submit invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "supplier.invoices.read", "display_name": "View own invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30}
+  ],
+  "surfaces": [
+    {
+      "key": "admin", "display_name": "Web admin", "admin_area": true,
+      "permissions": [
+        "dashboard.read", "ar.invoices.read", "ar.invoices.write", "ap.bills.read", "ap.bills.write",
+        "approvals.read", "approvals.write", "suppliers.manage"
+      ],
+      "hatches": [
+        {"source": "identity-provider", "protocol": "auth0"},
+        {"source": "identity-provider", "protocol": "keycloak"},
+        {"source": "identity-provider", "protocol": "oidc"},
+        {"source": "identity-provider", "protocol": "shopify"}
+      ]
+    },
+    {
+      "key": "mcp", "display_name": "Accounts tools (MCP)",
+      "permissions": [
+        "dashboard.read", "ar.invoices.read", "ar.invoices.write", "ap.bills.read", "ap.bills.write",
+        "approvals.read", "approvals.write"
+      ],
+      "hatches": [
+        {"source": "identity-provider", "protocol": "auth0"},
+        {"source": "identity-provider", "protocol": "keycloak"},
+        {"source": "identity-provider", "protocol": "oidc"}
+      ]
+    },
+    {
+      "key": "supplier", "display_name": "Supplier portal",
+      "permissions": ["supplier.invoices.submit", "supplier.invoices.read"],
+      "hatches": [{"source": "connector", "connector": "supplierlink"}]
+    }
   ]
 }

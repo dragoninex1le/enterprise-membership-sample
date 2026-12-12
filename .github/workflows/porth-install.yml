@@ -75,6 +75,8 @@ on:
         # fixes; 0.4.17 path_basis "as_sent" and the browser gateway cache; 0.4.19
         # the authorizers restore the API mapping key; 0.4.23 IdP-protocol sign-in
         # (PORTH-669); 0.4.24 boto3 clients only (PORTH-658), porth-install 0.4.14.
+        # 0.4.42 sign in with Shopify; 0.4.43 surfaces (PORTH-698): nobody signs in
+        # through an identity provider on none (scripts/porth-surfaces.sh).
         description: 'Porth release version to install/upgrade to, e.g. 0.4.24 (must be published: s3://porth-releases-084847995635/porth/<version>/manifest.json)'
         required: true
         type: string
@@ -322,6 +324,17 @@ jobs:
           CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
           ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
         run: scripts/porth-settings-apply.sh
+
+      # Porth 0.4.43 (PORTH-698): nobody signs in to an environment with no surfaces,
+      # or through an identity provider on none. Ready before the new Porth runs; again
+      # after the bootstrap (porth-reconcile.yml) for an environment new to this run.
+      - name: Register EMS's surfaces before the stack update
+        if: steps.preflight.outputs.action != 'install'
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+          ENV_NAME: ${{ env.EFF_ENV_NAME }}
+          ENV_SCOPES: ${{ env.PORTH_AUTH_ENVIRONMENTS_RAW }}
+        run: scripts/porth-surfaces.sh
 
       # PORTH-657: porth-install deploys the release — it checks the stack first
       # (a stuck rollback, a Lambda deleted outside CloudFormation), refuses to

@@ -175,6 +175,10 @@ jobs:
               "client_id": blob.get("interactive_client_id", ""),
               "audience": blob.get("audience", ""),
               "protocol": blob.get("protocol", "oidc"),
+              # PORTH-698 (Porth >= 0.4.43): operators sign in to the web admin, the
+              # admin area in deploy/sample-app/permissions.json. This write replaces
+              # the whole configuration, so leaving it out would take it off.
+              "surface": "sample-app:admin",
           }
           json.dump(
               {

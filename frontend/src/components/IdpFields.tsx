@@ -15,6 +15,10 @@ export interface IdpForm {
 
 export const EMPTY_IDP: IdpForm = { idp_provider: 'auth0', idp_domain: '', idp_realm: '', idp_client_id: '', idp_audience: '', idp_org_id: '' }
 
+/** The surface a tenant's provider signs people in to unless it already names one: the
+ * web admin. The admin area in deploy/sample-app/permissions.json. */
+export const WEB_ADMIN_SURFACE = 'sample-app:admin'
+
 /** Where this provider's tokens normally carry roles: what a new tenant's claim mapping starts from.
  *
  * Auth0 namespaces custom claims, and EMS's convention is <audience>/roles (PORTH-591).
@@ -62,11 +66,15 @@ function serverOf(address: string): string {
  * `base` is the tenant's existing config when editing. PATCH replaces the whole
  * object, so fields this form never shows are carried over rather than wiped by
  * an edit to the audience. Not across a change of provider: the old provider's
- * endpoints would be wrong for the new one.
+ * endpoints would be wrong for the new one. Its surface is kept whichever
+ * provider it is: that is where the tenant's people come in.
  */
 export function idpFromForm(f: IdpForm, base?: TenantIdpConfig): TenantIdpConfig {
   const kept = base && providerOf(base) === f.idp_provider ? base : undefined
-  const shared = { client_id: f.idp_client_id, audience: f.idp_audience || undefined }
+  const shared = {
+    client_id: f.idp_client_id, audience: f.idp_audience || undefined,
+    surface: base?.surface ?? WEB_ADMIN_SURFACE,
+  }
   switch (f.idp_provider) {
     case 'auth0': {
       const host = hostOf(f.idp_domain)
