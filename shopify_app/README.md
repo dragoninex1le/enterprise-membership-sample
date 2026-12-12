@@ -32,7 +32,8 @@ An environment whose file has no `client_id` deploys none of this. To give it on
 4. Run `porth-install.yml`. It writes the app's settings, which the function and Porth read.
 5. Deploy (`deploy-sample-app.yml`).
 6. Send the configuration to Shopify, from this folder: `shopify app deploy --config porth-dau`.
-7. For each tenant that uses it, add its callback address to `redirect_urls`, and send the configuration again. Shopify accepts only exact addresses.
+
+No address given to Shopify names a tenant, because Shopify takes no wildcards. A new tenant or store changes nothing in the app.
 
 **Leave `embedded_app_direct_api_access` off.** With it on, the page itself could write the record, and anyone who can open the app could give themselves any role.
 

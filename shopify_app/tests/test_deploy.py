@@ -135,9 +135,8 @@ def test_shopifys_file_is_this_page_and_this_sign_in(path):
     assert app["application_url"] == f"https://shopify.api.{slot}.ems.estynsoftware.cloud/{KEY}/"
     assert app["embedded"] is True
     assert app["access"]["admin"] == {"embedded_app_direct_api_access": False}
-    for url in app["auth"]["redirect_urls"]:
-        tenant, _, rest = url.removeprefix("https://").partition(".")
-        assert tenant and rest == f"api.{slot}.ems.estynsoftware.cloud/porth/auth/callback"
+    assert app["auth"]["redirect_urls"] == [
+        f"https://shopify.api.{slot}.ems.estynsoftware.cloud/porth/auth/callback"]
 
 
 def _client_id(root: pathlib.Path, slot: str) -> str:

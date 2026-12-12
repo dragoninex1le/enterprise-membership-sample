@@ -13,10 +13,9 @@ application_url = "https://shopify.api.porth-dau.ems.estynsoftware.cloud/shopify
 embedded = true
 
 [auth]
-# Sign in with Shopify comes back to the tenant's own host, and Shopify accepts only exact
-# addresses: one line for each tenant that uses it, as
-#   "https://{tenant}.api.porth-dau.ems.estynsoftware.cloud/porth/auth/callback"
-redirect_urls = []
+# Where sign in with Shopify comes back, for every tenant. Shopify takes no wildcards, so no
+# address here names one: Porth sends the person on to their own tenant.
+redirect_urls = ["https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/auth/callback"]
 
 [access_scopes]
 # What a store grants the app when it installs it. Sign-in asks for no more than this
