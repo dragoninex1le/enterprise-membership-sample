@@ -5,9 +5,9 @@
 # Each environment has its own file and its own app. `shopify app deploy` (Shopify's CLI)
 # sends this one to Shopify; nothing in EMS's pipelines does.
 
-# Filled in when the app has been created in Shopify's developer dashboard. The same id
-# goes in deploy/porth/shopify-auth.json. Empty = deploy-sample-app.yml deploys no page.
-client_id = ""
+# The app's id in Shopify's developer dashboard; not a secret. The same id is in
+# deploy/porth/shopify-auth.json. Empty = deploy-sample-app.yml deploys no page.
+client_id = "4078754e237a694d732eab6b24c4d14c"
 name = "EMS porth-dau"
 application_url = "https://shopify.api.porth-dau.ems.estynsoftware.cloud/shopify-app/"
 embedded = true

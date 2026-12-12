@@ -1,0 +1,8 @@
+{
+  "porth-dau": {
+    "4078754e237a694d732eab6b24c4d14c": {
+      "scopes": "read_products",
+      "secret_env": "SHOPIFY_CLIENT_SECRET_PORTH_DAU"
+    }
+  }
+}
