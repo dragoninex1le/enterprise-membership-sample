@@ -41,8 +41,10 @@ if (import.meta.env.VITE_E2E_AUTH === 'true') {
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (url.startsWith(`${AUTH_BASE}/auth/me`) || url.startsWith('/auth/me')) {
+      // A test may sign in as someone else: page.addInitScript sets __E2E_SESSION__.
+      const { __E2E_SESSION__: theirs } = globalThis as { __E2E_SESSION__?: Partial<typeof FAKE_SESSION> }
       return Promise.resolve(
-        new Response(JSON.stringify(FAKE_SESSION), {
+        new Response(JSON.stringify({ ...FAKE_SESSION, ...theirs }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
