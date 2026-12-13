@@ -283,7 +283,7 @@ export async function mockOrg(page: Page, org: Organization = DEFAULT_ORG) {
 }
 
 export async function mockTenants(page: Page, tenants: Tenant[] = [DEFAULT_TENANT, DEFAULT_SUSPENDED_TENANT]) {
-  // No identity provider that has to be connected; connections.spec.ts has its own answers.
+  // No identity provider of its own; identity-providers.spec.ts has its own answers.
   await page.route(/\/tenants\/([^/]+\/idps$|idps\/hatches$)/, (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ idps: [], hatches: [] }) })

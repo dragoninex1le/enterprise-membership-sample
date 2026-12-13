@@ -33,8 +33,9 @@ export type TenantTier = 'production' | 'staging' | 'development' | 'sandbox'
  * body in the old shape is not rejected for them — it simply arrives with no
  * issuer and no JWKS URI, and the create fails on those instead. */
 export interface TenantIdpConfig {
-  issuer: string
-  jwks_uri: string
+  /** Both are Porth's to fill in for Shopify: the store fixes them. */
+  issuer?: string
+  jwks_uri?: string
   client_id: string
   audience?: string
   /** The provider type (PORTH-669). Defaults to "oidc" server-side. An Auth0
@@ -74,19 +75,26 @@ export interface ConnectionCode extends IdpConnection {
   code: string | null
   organization: string
 }
+/** One of a tenant's identity providers. Every kind is one of these: Auth0, Keycloak, Shopify. */
 export interface TenantIdp {
   idp_id: string
   display_name: string
+  description: string
   primary: boolean
   enabled: boolean
+  shareable: boolean
   config: TenantIdpConfig
   /** null for a provider that never has to be connected. */
   connection: IdpConnection | null
 }
+/** PUT replaces the whole provider: what is left out goes back to its default. */
 export interface TenantIdpWrite {
   display_name: string
-  /** For a provider whose organization fixes its endpoints, only these are sent. */
-  config: Pick<TenantIdpConfig, 'protocol' | 'client_id' | 'provider_org_id' | 'surface'>
+  description?: string
+  enabled?: boolean
+  shareable?: boolean
+  config: TenantIdpConfig
+  /** For one that has to be connected: the code that connects it. */
   connection_code?: string
 }
 

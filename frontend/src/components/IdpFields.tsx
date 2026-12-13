@@ -1,19 +1,38 @@
+// One of a tenant's identity providers, whichever it is: pick it, and fill in what it asks for.
+import { useCallback, useEffect, useState } from 'react'
 import { ROLES_NAMESPACE } from '../constants'
-import type { TenantIdpConfig } from '../api/types'
+import { idpsApi } from '../api/idps'
+import type { TenantIdp, TenantIdpConfig } from '../api/types'
+import { ConnectionState, GiveCode } from './IdpConnection'
 
-/** The identity providers whose details an admin types in. A new one is a row here and a
- * case in `idpFromForm`. Those connected from their own side are in Connections.tsx. */
-export type IdpProvider = 'auth0' | 'keycloak'
-export const IDP_PROVIDERS: readonly { id: IdpProvider; label: string }[] = [
-  { id: 'auth0', label: 'Auth0' },
-  { id: 'keycloak', label: 'Keycloak' },
+/** The identity providers a tenant can have. A new one is a row here, its fields below and a
+ * case in `idpFromForm`.
+ *
+ * `rolesInToken`: its token says what roles a person has, so it has a claim to map. Shopify's
+ * doesn't: they are kept in EMS's Shopify app. */
+export type IdpProvider = 'auth0' | 'keycloak' | 'shopify'
+export const IDP_PROVIDERS: readonly { id: IdpProvider; label: string; rolesInToken: boolean }[] = [
+  { id: 'auth0', label: 'Auth0', rolesInToken: true },
+  { id: 'keycloak', label: 'Keycloak', rolesInToken: true },
+  { id: 'shopify', label: 'Shopify', rolesInToken: false },
 ]
+export const detailsOf = (provider: IdpProvider) => IDP_PROVIDERS.find(p => p.id === provider)!
+
 export interface IdpForm {
   idp_provider: IdpProvider; idp_domain: string; idp_realm: string
-  idp_client_id: string; idp_audience: string; idp_org_id: string
+  idp_client_id: string; idp_audience: string
+  /** The tenant's organization at the provider: an Auth0 organization, a Keycloak alias, a Shopify store. */
+  idp_org_id: string
+  /** null until an admin edits it, so it follows the provider and audience. */
+  roles_claim: string | null
+  /** The code that connects a Shopify store; empty until Porth has made one. */
+  code: string
 }
 
-export const EMPTY_IDP: IdpForm = { idp_provider: 'auth0', idp_domain: '', idp_realm: '', idp_client_id: '', idp_audience: '', idp_org_id: '' }
+export const EMPTY_IDP: IdpForm = {
+  idp_provider: 'auth0', idp_domain: '', idp_realm: '', idp_client_id: '', idp_audience: '', idp_org_id: '',
+  roles_claim: null, code: '',
+}
 
 /** The surface a tenant's provider signs people in to unless it already names one: the
  * web admin. The admin area in deploy/sample-app/permissions.json. */
@@ -33,6 +52,13 @@ export function rolesClaimFor(f: IdpForm): string {
 /** The Auth0 domain an operator typed, reduced to the host it names. */
 function hostOf(domain: string): string {
   return domain.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+}
+
+/** The store an operator typed, as Porth names it: `acme`, `acme.myshopify.com` or its admin address. */
+function storeOf(typed: string): string {
+  const t = typed.trim().toLowerCase().replace(/^https?:\/\//, '')
+  const name = t.match(/^admin\.shopify\.com\/store\/([^/?#]+)/)?.[1] ?? t.replace(/[/?#].*$/, '')
+  return name && !name.includes('.') ? `${name}.myshopify.com` : name
 }
 
 /** The Keycloak server address an operator typed, with its scheme and no trailing slash. */
@@ -63,8 +89,10 @@ function serverOf(address: string): string {
  * Keycloak is generic OIDC to Porth, which composes nothing for "oidc", so all
  * four addresses are spelled out from the server and realm.
  *
- * `base` is the tenant's existing config when editing. PATCH replaces the whole
- * object, so fields this form never shows are carried over rather than wiped by
+ * A Shopify store fixes its own addresses, so Porth fills those in from the store.
+ *
+ * `base` is the tenant's existing config when editing. A save replaces the whole
+ * config, so fields this form never shows are carried over rather than wiped by
  * an edit to the audience. Not across a change of provider: the old provider's
  * endpoints would be wrong for the new one. Its surface is kept whichever
  * provider it is: that is where the tenant's people come in.
@@ -103,20 +131,25 @@ export function idpFromForm(f: IdpForm, base?: TenantIdpConfig): TenantIdpConfig
         provider_org_id: f.idp_org_id.trim() || undefined,
       }
     }
+    case 'shopify':
+      return {
+        protocol: 'shopify', client_id: f.idp_client_id, surface: shared.surface,
+        provider_org_id: storeOf(f.idp_org_id),
+      }
   }
+}
+
+/** Whether saving *f* over *saved* leaves a store that somebody has to connect. */
+export function needsCode(f: IdpForm, saved?: TenantIdp): boolean {
+  if (f.idp_provider !== 'shopify') return false
+  return saved?.config.protocol !== 'shopify' || storeOf(f.idp_org_id) !== saved.config.provider_org_id
 }
 
 /** Which provider a stored config belongs to: its provider type, or — for a
  * Keycloak tenant saved as generic "oidc" before PORTH-669 — an issuer ending in a realm. */
-function providerOf(cfg?: TenantIdpConfig): IdpProvider {
-  if (cfg?.protocol === 'keycloak') return 'keycloak'
+export function providerOf(cfg?: TenantIdpConfig): IdpProvider {
+  if (cfg?.protocol === 'keycloak' || cfg?.protocol === 'shopify') return cfg.protocol
   return cfg?.protocol !== 'auth0' && /\/realms\/[^/]+\/?$/.test(cfg?.issuer ?? '') ? 'keycloak' : 'auth0'
-}
-
-/** Whether *cfg* is one this form edits. A tenant with no provider yet is given one here;
- * one whose main sign-in is connected from its own side (Shopify) is not: see Connections. */
-export function isTyped(cfg?: TenantIdpConfig): boolean {
-  return cfg?.protocol !== 'shopify'
 }
 
 /** The form's fields for a stored config, when editing. */
@@ -124,6 +157,7 @@ export function idpFormOf(cfg?: TenantIdpConfig): IdpForm {
   const provider = providerOf(cfg)
   const [server, realm] = provider === 'keycloak' ? (cfg?.issuer ?? '').replace(/\/$/, '').split('/realms/') : ['', '']
   return {
+    ...EMPTY_IDP,
     idp_provider: provider,
     idp_domain: provider === 'keycloak' ? server : domainOf(cfg),
     idp_realm: realm,
@@ -144,70 +178,163 @@ function domainOf(cfg?: TenantIdpConfig): string {
   return (cfg as unknown as { domain?: string }).domain ?? ''
 }
 
-export function IdpFields<T extends IdpForm>(
-  { prefix, form, setForm }: { prefix: string; form: T; setForm: (fn: (f: T) => T) => void }
-) {
-  const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500'
-  const keycloak = form.idp_provider === 'keycloak'
+const INPUT = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-500'
+const LABEL = 'block text-sm font-medium text-gray-700 mb-1'
+const HINT = 'mt-1 text-xs text-gray-400'
+
+type Change = (fn: (f: IdpForm) => IdpForm) => void
+
+/** One identity provider. `taken` are the providers the tenant's other ones are already. */
+export function IdpFields({ prefix, form, setForm, saved, tenantId, taken = [], onConnectionChange }: {
+  prefix: string
+  form: IdpForm
+  setForm: Change
+  /** The provider as it is saved, when editing one. */
+  saved?: TenantIdp
+  tenantId?: string
+  taken?: readonly IdpProvider[]
+  onConnectionChange?: () => void
+}) {
+  /** Another provider starts empty: the last one's details would be wrong for it. */
+  function choose(provider: IdpProvider) {
+    setForm(() => saved && providerOf(saved.config) === provider
+      ? idpFormOf(saved.config) : { ...EMPTY_IDP, idp_provider: provider })
+  }
   return (
     <div className="border-t border-gray-100 pt-4 space-y-3">
       <div>
-        <label htmlFor={`${prefix}-provider`} className="block text-sm font-medium text-gray-700 mb-1">Identity Provider</label>
+        <label htmlFor={`${prefix}-provider`} className={LABEL}>Identity Provider</label>
         <select id={`${prefix}-provider`} value={form.idp_provider}
-          onChange={e => setForm(f => ({ ...f, idp_provider: e.target.value as IdpProvider }))}
+          onChange={e => choose(e.target.value as IdpProvider)}
           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          {IDP_PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+          {IDP_PROVIDERS.filter(p => p.id === form.idp_provider || !taken.includes(p.id))
+            .map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
       </div>
+      {form.idp_provider === 'shopify'
+        ? <ShopifyFields prefix={prefix} form={form} setForm={setForm} tenantId={tenantId} onConnectionChange={onConnectionChange}
+            saved={saved?.config.protocol === 'shopify' ? saved : undefined} />
+        : <ClientFields prefix={prefix} form={form} setForm={setForm} />}
+    </div>
+  )
+}
+
+/** Auth0 and Keycloak: where it is, and the client registered there. */
+function ClientFields({ prefix, form, setForm }: { prefix: string; form: IdpForm; setForm: Change }) {
+  const keycloak = form.idp_provider === 'keycloak'
+  return (
+    <>
       <div>
-        <label htmlFor={`${prefix}-domain`} className="block text-sm font-medium text-gray-700 mb-1">{keycloak ? 'Server URL' : 'Domain'}</label>
+        <label htmlFor={`${prefix}-domain`} className={LABEL}>{keycloak ? 'Server URL' : 'Domain'}</label>
         <input id={`${prefix}-domain`} type="text" required value={form.idp_domain}
           onChange={e => setForm(f => ({ ...f, idp_domain: e.target.value }))}
           placeholder={keycloak ? 'https://keycloak.example.com' : 'your-tenant.auth0.com'}
-          className={input} />
+          className={INPUT} />
       </div>
       {keycloak && (
         <div>
-          <label htmlFor={`${prefix}-realm`} className="block text-sm font-medium text-gray-700 mb-1">Realm</label>
+          <label htmlFor={`${prefix}-realm`} className={LABEL}>Realm</label>
           <input id={`${prefix}-realm`} type="text" required value={form.idp_realm}
             onChange={e => setForm(f => ({ ...f, idp_realm: e.target.value }))}
-            className={input} />
+            className={INPUT} />
         </div>
       )}
       <div>
-        <label htmlFor={`${prefix}-cid`} className="block text-sm font-medium text-gray-700 mb-1">Client ID</label>
+        <label htmlFor={`${prefix}-cid`} className={LABEL}>Client ID</label>
         <input id={`${prefix}-cid`} type="text" required value={form.idp_client_id}
           onChange={e => setForm(f => ({ ...f, idp_client_id: e.target.value }))}
-          className={input} />
+          className={INPUT} />
       </div>
       <div>
-        <label htmlFor={`${prefix}-aud`} className="block text-sm font-medium text-gray-700 mb-1">Audience <span className="text-gray-400 font-normal">(optional)</span></label>
+        <label htmlFor={`${prefix}-aud`} className={LABEL}>Audience <span className="text-gray-400 font-normal">(optional)</span></label>
         <input id={`${prefix}-aud`} type="text" value={form.idp_audience}
           onChange={e => setForm(f => ({ ...f, idp_audience: e.target.value }))}
           placeholder="https://your-api.example.com"
-          className={input} />
+          className={INPUT} />
       </div>
       {keycloak && (
         <div>
-          <label htmlFor={`${prefix}-idp-org`} className="block text-sm font-medium text-gray-700 mb-1">Organization alias</label>
+          <label htmlFor={`${prefix}-idp-org`} className={LABEL}>Organization alias</label>
           <input id={`${prefix}-idp-org`} type="text" value={form.idp_org_id}
             onChange={e => setForm(f => ({ ...f, idp_org_id: e.target.value }))}
-            className={input} />
-          <p className="mt-1 text-xs text-gray-400">The Keycloak organization this tenant's users belong to. Logins are scoped to it, and a token for any other organization is refused.</p>
+            className={INPUT} />
+          <p className={HINT}>The Keycloak organization this tenant's users belong to. Logins are scoped to it, and a token for any other organization is refused.</p>
         </div>
       )}
       {!keycloak && (
         <div>
-          <label htmlFor={`${prefix}-idp-org`} className="block text-sm font-medium text-gray-700 mb-1">Auth0 Organization ID</label>
+          <label htmlFor={`${prefix}-idp-org`} className={LABEL}>Auth0 Organization ID</label>
           <input id={`${prefix}-idp-org`} type="text" value={form.idp_org_id}
             onChange={e => setForm(f => ({ ...f, idp_org_id: e.target.value }))}
             placeholder="org_…"
             pattern="org_[A-Za-z0-9]+"
             title="An Auth0 Organization ID, e.g. org_AbC123"
-            className={input} />
-          <p className="mt-1 text-xs text-gray-400">Needed when this Auth0 app is shared with other tenants. Without it, logging in at this tenant's address lands in the platform tenant.</p>
+            className={INPUT} />
+          <p className={HINT}>Needed when this Auth0 app is shared with other tenants. Without it, logging in at this tenant's address lands in the platform tenant.</p>
         </div>
       )}
-    </div>
+    </>
+  )
+}
+
+/** Shopify: the store, and the code that connects it. The app is the environment's own, so
+ * Porth says which it is rather than an admin typing its client id. */
+function ShopifyFields({ prefix, form, setForm, saved, tenantId, onConnectionChange }: {
+  prefix: string; form: IdpForm; setForm: Change; saved?: TenantIdp; tenantId?: string; onConnectionChange?: () => void
+}) {
+  const [apps, setApps] = useState<string[]>([])
+  const [problem, setProblem] = useState<string | null>(null)
+  const [connected, setConnected] = useState(saved?.connection?.stage === 'connected')
+  const fresh = !saved
+
+  const prepare = useCallback(async () => {
+    setProblem(null)
+    try {
+      const hatch = (await idpsApi.hatches()).find(h => h.protocol === 'shopify' && h.surface === WEB_ADMIN_SURFACE)
+      const found = hatch?.client_ids ?? []
+      setApps(found)
+      if (found.length === 0) { setProblem('This environment has no Shopify app yet.'); return }
+      const { code } = await idpsApi.newCode()
+      setForm(f => f.idp_provider === 'shopify'
+        ? { ...f, idp_client_id: f.idp_client_id || found[0], code: f.code || code } : f)
+    } catch (e: unknown) {
+      setProblem(`No code could be made: ${e instanceof Error ? e.message : 'failed'}`)
+    }
+    // setForm is a new function at every render of the form, and only ever does the same thing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => { if (fresh && !form.code) prepare() }, [fresh, form.code, prepare])
+
+  return (
+    <>
+      <div>
+        <label htmlFor={`${prefix}-idp-org`} className={LABEL}>Store name</label>
+        <input id={`${prefix}-idp-org`} type="text" required value={form.idp_org_id} disabled={connected}
+          onChange={e => setForm(f => ({ ...f, idp_org_id: e.target.value }))}
+          placeholder="acme or acme.myshopify.com" className={INPUT} />
+        {saved && <p className={HINT}>{connected ? 'Disconnect it to name another store.' : 'Naming another store makes a new code.'}</p>}
+      </div>
+      {apps.length > 1 && (
+        <div>
+          <label htmlFor={`${prefix}-cid`} className={LABEL}>Shopify app</label>
+          <select id={`${prefix}-cid`} value={form.idp_client_id}
+            onChange={e => setForm(f => ({ ...f, idp_client_id: e.target.value }))} className={INPUT}>
+            {apps.map(app => <option key={app} value={app}>{app}</option>)}
+          </select>
+        </div>
+      )}
+      {problem && <p role="alert" className="text-sm text-red-700">{problem}</p>}
+      {fresh && form.code && (
+        <>
+          <GiveCode code={form.code} />
+          <p className={HINT}>It works once you have saved this.</p>
+        </>
+      )}
+      {fresh && !form.code && !problem && <p role="status" className="text-xs text-gray-500">Making a code…</p>}
+      {saved && tenantId && (
+        <ConnectionState tenantId={tenantId} idpId={saved.idp_id}
+          onStage={stage => setConnected(stage === 'connected')} onChange={onConnectionChange} />
+      )}
+    </>
   )
 }
