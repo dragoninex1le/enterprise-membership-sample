@@ -23,6 +23,9 @@ export interface SignInRefusal {
   description: string
 }
 
+/** login_error when the way they signed in has not been connected (Porth 0.4.44). */
+export const NOT_CONNECTED = 'not_connected'
+
 const ERROR = 'login_error'
 const DESCRIPTION = 'login_error_description'
 

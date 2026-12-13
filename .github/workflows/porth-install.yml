@@ -76,7 +76,9 @@ on:
         # the authorizers restore the API mapping key; 0.4.23 IdP-protocol sign-in
         # (PORTH-669); 0.4.24 boto3 clients only (PORTH-658), porth-install 0.4.14.
         # 0.4.42 sign in with Shopify; 0.4.43 surfaces (PORTH-698): nobody signs in
-        # through an identity provider on none (scripts/porth-surfaces.sh).
+        # through an identity provider on none (scripts/porth-surfaces.sh). 0.4.44
+        # connecting a Shopify store with a code: one that was set up without is asked
+        # for one, and signs nobody in until then.
         description: 'Porth release version to install/upgrade to, e.g. 0.4.24 (must be published: s3://porth-releases-084847995635/porth/<version>/manifest.json)'
         required: true
         type: string

@@ -21,7 +21,34 @@
     <p id="notice" class="notice" role="status" hidden></p>
     <button id="again" type="button" hidden>Load again</button>
 
-    <form id="editor" novalidate hidden>
+    <section id="connection" class="card" aria-label="Connection to EMS" hidden>
+      <p id="connected-to"></p>
+      <a id="open-ems" class="button" target="_blank" rel="noopener" hidden>Open EMS</a>
+      <button id="connect" type="button" class="main" hidden>Connect</button>
+
+      <form id="code-form" class="add" novalidate hidden>
+        <label for="code">The code you were given</label>
+        <div>
+          <input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"
+                 placeholder="XXXX-XXXX" aria-describedby="code-problem code-help">
+          <button id="check-code" type="submit" class="main">Continue</button>
+          <button id="cancel-code" type="button">Cancel</button>
+        </div>
+        <p id="code-problem" class="problem" role="alert"></p>
+        <p id="code-help" class="aside">Whoever set up your organization in EMS has it.</p>
+      </form>
+
+      <div id="confirm" hidden>
+        <p><strong id="confirm-what" tabindex="-1"></strong></p>
+        <p class="aside">To finish, sign in to EMS with your Shopify account now. It opens in a new tab.</p>
+        <div class="buttons">
+          <a id="sign-in" class="button main" target="_blank" rel="noopener">Sign in and connect</a>
+          <button id="cancel-confirm" type="button">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <form id="editor" class="card" novalidate hidden>
       <div class="tabs" role="tablist" aria-label="Users and roles">
         <button id="users-tab" type="button" role="tab" aria-controls="users-panel" aria-selected="true">Users</button>
         <button id="roles-tab" type="button" role="tab" aria-controls="roles-panel" aria-selected="false" tabindex="-1">Roles</button>

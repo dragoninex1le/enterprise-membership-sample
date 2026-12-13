@@ -39,7 +39,7 @@ export interface TenantIdpConfig {
   audience?: string
   /** The provider type (PORTH-669). Defaults to "oidc" server-side. An Auth0
    * tenant must say "auth0"; a Keycloak tenant "keycloak". */
-  protocol?: 'auth0' | 'keycloak' | 'oidc'
+  protocol?: 'auth0' | 'keycloak' | 'oidc' | 'shopify'
   authorization_endpoint?: string
   token_endpoint?: string
   end_session_endpoint?: string
@@ -48,6 +48,46 @@ export interface TenantIdpConfig {
   /** The surface this provider signs people in to, `{namespace}:{key}` (PORTH-698).
    * From Porth 0.4.43 a config without one is saved, and signs nobody in. */
   surface?: string
+}
+
+/** A kind of identity provider a surface accepts, and what it needs before it works
+ * (Porth >= 0.4.44). A form asks for what is in `needs`, so it treats no provider specially. */
+export interface Hatch {
+  surface: string
+  surface_name: string
+  protocol: string
+  /** client_details: typed in by an admin. organization: provider_org_id, which fixes the rest.
+   * connection: to be connected by somebody who controls that organization, with a code. */
+  needs: ('client_details' | 'organization' | 'connection')[]
+  /** The client ids it can name, where they are the environment's and not typed in. */
+  client_ids?: string[]
+}
+
+/** How far an identity provider that has to be connected has got. Times are epoch seconds. */
+export interface IdpConnection {
+  stage: 'no_code' | 'waiting' | 'expired' | 'connected'
+  code_expires_at: number | null
+  connected_at: number | null
+}
+export interface ConnectionCode extends IdpConnection {
+  /** The code to give out; null unless one works now. */
+  code: string | null
+  organization: string
+}
+export interface TenantIdp {
+  idp_id: string
+  display_name: string
+  primary: boolean
+  enabled: boolean
+  config: TenantIdpConfig
+  /** null for a provider that never has to be connected. */
+  connection: IdpConnection | null
+}
+export interface TenantIdpWrite {
+  display_name: string
+  /** For a provider whose organization fixes its endpoints, only these are sent. */
+  config: Pick<TenantIdpConfig, 'protocol' | 'client_id' | 'provider_org_id' | 'surface'>
+  connection_code?: string
 }
 
 export interface Tenant {

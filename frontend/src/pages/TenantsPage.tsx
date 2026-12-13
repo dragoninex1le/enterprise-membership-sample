@@ -1,12 +1,15 @@
 // PORTH-128 — Flat tenant list with org filter, New Tenant (incl. IdP), Edit Tenant (incl. IdP)
 //
+// PORTH-698 — Edit also shows a sign-in that has to be connected (Shopify), with its code
+//
 // PORTH-595 — Announce: re-emit a tenant's lifecycle event so a service deployed after it can catch up
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { tenantPagePath } from '../hooks/useManagedTenant'
 import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
-import { EMPTY_IDP, IdpFields, idpFormOf, idpFromForm, type IdpForm } from '../components/IdpFields'
+import { ConnectionBadges, TenantConnections } from '../components/Connections'
+import { EMPTY_IDP, IdpFields, idpFormOf, idpFromForm, isTyped, type IdpForm } from '../components/IdpFields'
 import NewTenantWizard from '../components/NewTenantWizard'
 import type { Organization, Tenant, UpdateTenantRequest } from '../api/types'
 
@@ -33,6 +36,9 @@ export default function TenantsPage() {
   const [announcing, setAnnouncing] = useState<string | null>(null)
   const [announced, setAnnounced] = useState<Record<string, string>>({})
 
+  // A tenant's sign-ins that have to be connected (Shopify), opened from the list
+  const [connecting, setConnecting] = useState<TenantRow | null>(null)
+
   // Edit Tenant
   const [editing, setEditing] = useState<TenantRow | null>(null)
   const [editForm, setEditForm] = useState<EditTenantForm>({ ...EMPTY_IDP, display_name: '' })
@@ -53,6 +59,8 @@ export default function TenantsPage() {
         )
       )).flat()
       setTenants(rows)
+      // Whoever is being edited may be what changed: their sign-ins are saved on their own.
+      setEditing(now => now && (rows.find(t => t.tenant_id === now.tenant_id) ?? now))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -68,7 +76,10 @@ export default function TenantsPage() {
     e.preventDefault()
     if (!editing) return
     setEditSaving(true); setEditError(null)
-    const body: UpdateTenantRequest = { display_name: editForm.display_name, idp_config_override: idpFromForm(editForm, editing.idp_config_override) }
+    const body: UpdateTenantRequest = {
+      display_name: editForm.display_name,
+      ...(isTyped(editing.idp_config_override) && { idp_config_override: idpFromForm(editForm, editing.idp_config_override) }),
+    }
     try {
       await tenantsApi.update(editing.tenant_id, body)
       setEditing(null); loadAll()
@@ -179,9 +190,12 @@ export default function TenantsPage() {
                 <td className="px-4 py-3 text-gray-500">{t.org_name}</td>
                 <td className="px-4 py-3 text-gray-500">{t.tenant_tier}</td>
                 <td className="px-4 py-3">
-                  {t.idp_config_override
-                    ? <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">configured</span>
-                    : <span className="text-gray-300 text-xs">—</span>}
+                  <div className="flex flex-col items-start gap-1">
+                    {!t.idp_config_override
+                      ? <span className="text-gray-300 text-xs">—</span>
+                      : isTyped(t.idp_config_override) && <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">configured</span>}
+                    {t.idp_config_override && <ConnectionBadges tenantId={t.tenant_id} onOpen={() => setConnecting(t)} />}
+                  </div>
                 </td>
                 <td className="px-4 py-3">
                   <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
@@ -227,6 +241,19 @@ export default function TenantsPage() {
         }} />
       )}
 
+      {connecting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div role="dialog" aria-labelledby="connecting-title" className="bg-white rounded-xl shadow-xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto">
+            <h2 id="connecting-title" className="text-lg font-semibold text-gray-900 mb-1">{connecting.display_name}</h2>
+            <p className="text-xs font-mono text-gray-400 mb-4">{connecting.tenant_id}</p>
+            <TenantConnections tenantId={connecting.tenant_id} onChange={loadAll} />
+            <div className="flex justify-end pt-4">
+              <button type="button" onClick={() => setConnecting(null)} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Tenant Modal */}
       {editing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -241,7 +268,7 @@ export default function TenantsPage() {
                   onChange={e => setEditForm(f => ({ ...f, display_name: e.target.value }))}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
               </div>
-              <IdpFields prefix="edit" form={editForm} setForm={setEditForm} />
+              {isTyped(editing.idp_config_override) && <IdpFields prefix="edit" form={editForm} setForm={setEditForm} />}
               <div className="flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => setEditing(null)} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
                 <button type="submit" disabled={editSaving} className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
@@ -249,6 +276,9 @@ export default function TenantsPage() {
                 </button>
               </div>
             </form>
+            <div className="mt-5 border-t border-gray-100 pt-4">
+              <TenantConnections tenantId={editing.tenant_id} onChange={loadAll} />
+            </div>
           </div>
         </div>
       )}

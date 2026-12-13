@@ -24,7 +24,7 @@ p { margin: 0; }
 .problem { margin-top: 4px; color: var(--bad); }
 .problem:empty { display: none; }
 
-form { padding: 16px; border-radius: 12px; background: var(--card); box-shadow: 0 1px 0 #0000001a; }
+.card { padding: 16px; border-radius: 12px; background: var(--card); box-shadow: 0 1px 0 #0000001a; }
 .tabs { display: flex; gap: 4px; margin: -4px 0 8px; border-bottom: 1px solid var(--line); }
 .tabs button { margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--quiet); }
 .tabs button[aria-selected=true] { border-color: var(--main); color: var(--ink); }
@@ -48,11 +48,16 @@ input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 0; accent-
 input[type=email], input[type=text] { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #8a8a8a; border-radius: 8px; font: inherit; }
 .actions { display: flex; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 
-button {
-  padding: 7px 14px; border: 1px solid #babfc3; border-radius: 8px;
-  background: var(--card); color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap;
+#connection { margin-bottom: 16px; }
+#connection > .button, #connection > button, .buttons { margin-top: 12px; }
+#connection p { overflow-wrap: anywhere; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
+button, .button {
+  display: inline-block; padding: 7px 14px; border: 1px solid #babfc3; border-radius: 8px;
+  background: var(--card); color: var(--ink); font: inherit; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap;
 }
-button.main { border-color: var(--main); background: var(--main); color: var(--on-main); }
+.main { border-color: var(--main); background: var(--main); color: var(--on-main); }
 button.remove { padding: 4px 10px; }
 button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

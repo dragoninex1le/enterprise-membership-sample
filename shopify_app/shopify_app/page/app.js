@@ -1,6 +1,9 @@
 // The Users and roles page. It shows what the function says is saved, and sends back what
 // the person changed. Who they are and whether they may change it is the function's to
 // decide: nothing here is a check, and nothing here talks to Shopify's API.
+//
+// Connecting the store to a tenant is Porth's, which is on this page's own address under
+// /porth and checks the same token. Porth keeps the connection; the store doesn't.
 "use strict";
 
 const at = (id) => document.getElementById(id);
@@ -20,6 +23,22 @@ const NOT_SAVED = {
   failed: "EMS didn't confirm the save. Load the roles again to see what is saved.",
 };
 
+// Of a code, by what Porth answers.
+const NOT_CONNECTED = {
+  wrong_code: "That isn't a code for this store. Check it, and the store's name, with whoever gave it to you.",
+  code_expired: "That code has run out. Ask whoever gave it to you for a new one.",
+  too_many_codes: "Too many wrong codes. Wait a while, then try again.",
+  not_in_charge: "Only the store owner can connect the store.",
+  person: WORDS.not_verified,
+  credential: WORDS.page_token,
+  page_token: WORDS.page_token,
+  unavailable: WORDS.shopify_unavailable,
+};
+const CONNECTIONS = "/porth/auth/connections";
+
+let connection = null; // what Porth last said: {connected, tenant_id, tenant_name, url}
+let approval = null; // the tenant a right code was for, until the sign-in that finishes it
+let typing = false; // whether the box for the code is open
 let saved = null; // what the function last said is saved
 let savedAs = ""; // the same, as this page would send it
 let own = []; // the roles this store created, as the page has them now
@@ -45,7 +64,7 @@ async function ask(method, body, path = "api/roles") {
     if (answer.status !== 401) break; // a token lives a minute: one more try, with a new one
   }
   const said = await answer.json().catch(() => ({}));
-  if (!answer.ok) throw Object.assign(new Error(said.error || "failed"), { detail: said.detail });
+  if (!answer.ok) throw Object.assign(new Error(said.error || "failed"), { detail: said.detail, status: answer.status });
   return said;
 }
 
@@ -163,6 +182,76 @@ function draw() {
   at("by-hand").hidden = saved.staff_list;
   at("editor").hidden = false;
   buttons();
+  drawConnection();
+}
+
+const called = ({ tenant_id: id, tenant_name: name }) => (name && name !== id ? `${name} (${id})` : id);
+
+function drawConnection() {
+  at("connection").hidden = !connection;
+  if (!connection) return;
+  const { connected, failed } = connection;
+  // What is saved, not what is ticked: sign-in reads the saved roles.
+  const hasRole = saved.people.some((p) => p.email === saved.you.email && p.roles.length);
+  const open = !connected && !failed;
+  at("connected-to").textContent = failed ? "EMS isn't answering, so this page can't show whether the store is connected."
+    : connected ? `This store is connected to ${called(connection)} in EMS.`
+      : ["This store isn't connected to EMS yet, so nobody can sign in with Shopify.",
+        !saved.you.owner ? "Only the store owner can connect it."
+          : !hasRole && "Give yourself a role below and save it, then connect."].filter(Boolean).join(" ");
+  at("connected-to").hidden = open && Boolean(approval); // the question says it all
+  at("open-ems").hidden = !connected;
+  if (connected) at("open-ems").href = connection.url;
+  at("connect").hidden = !open || !saved.you.owner || typing || Boolean(approval);
+  at("connect").disabled = !hasRole;
+  at("code-form").hidden = !open || !typing;
+  at("confirm").hidden = !open || !approval;
+  if (approval) {
+    at("confirm-what").textContent = `Connect ${saved.store} to ${called(approval)}?`;
+    at("sign-in").href = approval.sign_in_url;
+  }
+}
+
+async function loadConnection() {
+  try {
+    connection = await ask("GET", undefined, `${CONNECTIONS}?protocol=shopify`);
+  } catch (why) {
+    // A Porth that can't connect stores yet has nothing to show.
+    connection = why.status === 404 ? null : { failed: true };
+  }
+  if (connection?.connected) {
+    if (approval) tell("good", `Connected to ${called(connection)}.`);
+    typing = false;
+    approval = null;
+  }
+  if (saved) drawConnection();
+}
+
+async function giveCode(event) {
+  event.preventDefault();
+  const code = at("code").value.trim();
+  at("code-problem").textContent = code ? "" : "Enter the code.";
+  if (!code) return at("code").focus();
+  at("check-code").disabled = true;
+  try {
+    approval = await ask("POST", { protocol: "shopify", code }, CONNECTIONS);
+    typing = false;
+    at("code").value = "";
+    drawConnection();
+    at("confirm-what").focus();
+  } catch (why) {
+    at("code-problem").textContent = NOT_CONNECTED[why.message] || WORDS.failed;
+    at("code").focus();
+  }
+  at("check-code").disabled = false;
+}
+
+function stopConnecting() {
+  typing = false;
+  approval = null;
+  at("code-problem").textContent = "";
+  drawConnection();
+  at("connect").focus();
 }
 
 function addRole() {
@@ -214,10 +303,12 @@ function open(name) {
 async function load() {
   at("again").hidden = true;
   at("editor").hidden = true;
+  at("connection").hidden = true;
   tell("", "Loading…");
   try {
     take(await ask("GET"));
     draw();
+    loadConnection();
     tell("note", saved.unreadable
       ? "The roles saved for this store can't be read, so nobody can sign in with Shopify. Saving here replaces them." : "");
   } catch (why) {
@@ -271,6 +362,13 @@ for (const [field, button, act] of [["role", "add-role", addRole], ["email", "ad
     if (event.key === "Enter") { event.preventDefault(); if (!busy) act(); } // adds it; never saves
   });
 }
+at("connect").addEventListener("click", () => { typing = true; drawConnection(); at("code").focus(); });
+at("code-form").addEventListener("submit", giveCode);
+at("code").addEventListener("input", () => { at("code-problem").textContent = ""; });
+at("cancel-code").addEventListener("click", stopConnecting);
+at("cancel-confirm").addEventListener("click", stopConnecting);
+// Back from the tab they signed in on.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && approval) loadConnection(); });
 at("editor").addEventListener("submit", save);
 at("discard").addEventListener("click", () => { take(saved); tell("", ""); at("email-problem").textContent = ""; at("role-problem").textContent = ""; draw(); });
 at("again").addEventListener("click", load);

@@ -1,8 +1,8 @@
 import { ROLES_NAMESPACE } from '../constants'
 import type { TenantIdpConfig } from '../api/types'
 
-/** Every tenant has an identity provider: Porth has no other way to log in.
- * A new provider is a row here and a case in `idpFromForm`. */
+/** The identity providers whose details an admin types in. A new one is a row here and a
+ * case in `idpFromForm`. Those connected from their own side are in Connections.tsx. */
 export type IdpProvider = 'auth0' | 'keycloak'
 export const IDP_PROVIDERS: readonly { id: IdpProvider; label: string }[] = [
   { id: 'auth0', label: 'Auth0' },
@@ -111,6 +111,12 @@ export function idpFromForm(f: IdpForm, base?: TenantIdpConfig): TenantIdpConfig
 function providerOf(cfg?: TenantIdpConfig): IdpProvider {
   if (cfg?.protocol === 'keycloak') return 'keycloak'
   return cfg?.protocol !== 'auth0' && /\/realms\/[^/]+\/?$/.test(cfg?.issuer ?? '') ? 'keycloak' : 'auth0'
+}
+
+/** Whether *cfg* is one this form edits. A tenant with no provider yet is given one here;
+ * one whose main sign-in is connected from its own side (Shopify) is not: see Connections. */
+export function isTyped(cfg?: TenantIdpConfig): boolean {
+  return cfg?.protocol !== 'shopify'
 }
 
 /** The form's fields for a stored config, when editing. */

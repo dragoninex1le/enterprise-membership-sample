@@ -11,6 +11,17 @@ A page inside a store's Shopify admin. On one tab the store's owner ties their p
 - **What is on offer:** `viewer`, `ar-clerk`, `ap-clerk`, `controller` and `tenant-admin` (`shopify_app/ems_roles.py`). Not `supplier`, whose people come in through the supplier network.
 - **Roles a store creates:** up to 20, each only a name. What one can do is set in EMS: create a role there with exactly the same name, capitals included, and choose its permissions. Porth matches the two by that name at sign-in. Until EMS has it, the role gives nothing, and Porth logs the name it could not match.
 
+## Connecting a store to a tenant
+
+Until a store is connected to a tenant, nobody can sign in to EMS from it. Both sides have to agree to it:
+
+1. **In EMS,** a platform admin creates the tenant, ticks Shopify, types the store's name and gets a code. For a tenant that exists, it is under Edit. The code lasts seven days unless the environment's settings say otherwise. Pressing the tenant's Shopify state in the list shows the code again, and can make a new one.
+2. **On this page,** the store's owner presses Connect and types the code. The page names the store and the tenant, and the owner signs in to EMS with Shopify to confirm. Only that sign-in connects the two.
+
+The owner needs a role first, like anyone else who signs in: they tick one for themselves here and save. For a new tenant that should be `tenant-admin`, or the tenant has no admin.
+
+Porth keeps the connection and checks the code (`/porth/auth/connections`, on this page's own address; Components' `docs/INSTALL.md`). The function here has no part in it. Disconnecting is done in EMS.
+
 ## Where things are
 
 | | |
