@@ -41,7 +41,7 @@ let approval = null; // the tenant a right code was for, until the sign-in that 
 let typing = false; // whether the box for the code is open
 let saved = null; // what the function last said is saved
 let savedAs = ""; // the same, as this page would send it
-let own = []; // the roles this store created, as the page has them now
+let own = []; // the roles this store added, as the page has them now
 let people = []; // what is on the page: [{email, name, roles: Set, saved, staff}]
 let busy = false;
 
@@ -74,8 +74,8 @@ function tell(kind, words) {
   at("notice").textContent = words;
 }
 
-const emss = () => saved.offered.filter((role) => !role.own);
-const allRoles = () => [...emss().map((role) => role.name), ...own];
+const everyStores = () => saved.offered.filter((role) => !role.own);
+const allRoles = () => [...everyStores().map((role) => role.name), ...own];
 const byEmail = (a, b) => (a.email < b.email ? -1 : 1);
 // Shopify's users with no role are only there to choose from: they aren't saved.
 const asSent = () => ({
@@ -175,8 +175,8 @@ function buttons() {
 function draw() {
   at("store").textContent = saved.store;
   at("roles").replaceChildren(
-    ...emss().map((role) => roleLine(role.name, role.says, false)),
-    ...own.map((name) => roleLine(name, "Created for this store.", true)));
+    ...everyStores().map((role) => roleLine(role.name, role.says, false)),
+    ...own.map((name) => roleLine(name, "Does what the role with this name in EMS can do.", true)));
   at("people").replaceChildren(...people.map(row));
   at("from-shopify").hidden = !saved.staff_list;
   at("by-hand").hidden = saved.staff_list;

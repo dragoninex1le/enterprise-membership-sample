@@ -14,7 +14,7 @@ Shopify lets the app see who works at the store, all of them are among the peopl
 (``staff_list``). Where it doesn't, the page has people added by hand, and they also add
 themselves by opening it. Whoever asks is always among them.
 ``PUT /api/roles`` — save them. Body: ``{"roles": [name], "people": [{"email", "roles"}],
-"digest"}``; ``roles`` is the ones the store created, in full, without EMS's.
+"digest"}``; ``roles`` is the ones the store added, in full, without those every store has.
 
     200 {store, you, offered: [{name, says, own}], staff_list, digest, unreadable,
          people: [{email, name, roles, saved, staff}]}: ``saved`` is in the saved roles,
@@ -98,7 +98,7 @@ class Person(BaseModel):
 
 
 class RolesAndPeople(BaseModel):
-    #: The roles the store created. Asked for even when there are none, because one left
+    #: The roles the store added. Asked for even when there are none, because one left
     #: out is taken away.
     roles: list[str]
     people: list[Person] = Field(max_length=MOST_PEOPLE)
@@ -151,7 +151,7 @@ def _shown(who: OnPage, saved: SavedRoles) -> dict:
         "store": who.person.store,
         "you": {"email": you, "owner": who.person.owner},
         "offered": [{"name": name, "says": says, "own": False} for name, says in OFFERED.items()]
-        # Whatever else is saved, the store created (or EMS offered once, and now doesn't).
+        # Whatever else is saved, the store added (or this page offered once, and now doesn't).
         + [{"name": name, "says": "", "own": True}
            for name in (record.roles if record else ()) if name not in OFFERED],
         "staff_list": staff is not None,

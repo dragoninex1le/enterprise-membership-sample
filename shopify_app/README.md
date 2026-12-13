@@ -1,6 +1,6 @@
 # EMS's Shopify app: Users and roles
 
-A page inside a store's Shopify admin. On one tab the store's owner ties their people to roles. On the other they create the roles they need beside EMS's own. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
+A page inside a store's Shopify admin. On one tab the store's owner ties their people to roles. On the other they add the roles they have made in EMS. When one of them signs in to EMS with Shopify, Porth reads what was saved and gives them those roles.
 
 - **What is saved:** one record in the store, held by this Shopify app. No other app can read it, so Porth signs people in with **the same app**. The format and every check on it are `estyn-shopify-auth`'s (Components), which Porth uses too.
 - **Who is on the list:** each time the page opens, the function tries to read the store's users from Shopify.
@@ -8,8 +8,8 @@ A page inside a store's Shopify admin. On one tab the store's owner ties their p
   - **If it doesn't,** the page has a box for adding people by email address. People also add themselves, by opening the app in the Shopify admin. Either way they have no role, and so no access, until someone gives them one.
 - **When Shopify gives them:** the app has the `read_users` permission, the store is on the Advanced or Plus plan, and the store has accepted the permission. See [Asking for the store's users](#asking-for-the-stores-users).
 - **Who may change it:** the store's owner always, and anyone already tied to `tenant-admin`. Nobody else sees who is listed.
-- **What is on offer:** `viewer`, `ar-clerk`, `ap-clerk`, `controller` and `tenant-admin` (`shopify_app/ems_roles.py`). Not `supplier`, whose people come in through the supplier network.
-- **Roles a store creates:** up to 20, each only a name. What one can do is set in EMS: create a role there with exactly the same name, capitals included, and choose its permissions. Porth matches the two by that name at sign-in. Until EMS has it, the role gives nothing, and Porth logs the name it could not match.
+- **What every store has:** `tenant-admin` (`shopify_app/ems_roles.py`), because it is the only role every tenant has. EMS's other roles are not here: nothing deploys them to a tenant, so a person given one could sign in and open nothing.
+- **Roles a store adds:** up to 20, each only a name. What one can do is set in EMS: create the role there first and choose its permissions, then add it here with exactly the same name, capitals included. `supplier` is refused, because a supplier's people come in through the supplier network. Porth matches the two by that name at sign-in. Until EMS has it, the role gives nothing, and Porth logs the name it could not match.
 
 ## Connecting a store to a tenant
 

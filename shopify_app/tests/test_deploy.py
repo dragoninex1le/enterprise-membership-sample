@@ -2,7 +2,7 @@
 
 Each check is a way it could deploy and quietly not work, or let someone in it should not:
 
-* a role offered that EMS doesn't have -> a person is tied to it and gets nothing;
+* a role offered that a tenant doesn't have -> a person is tied to it and gets nothing;
 * the page served from a path the mapping doesn't have -> its script and calls are 404s;
 * the page and Porth's sign-in on two different apps -> nobody can read what was saved;
 * the page allowed to call Shopify itself -> anyone who can open it gives themselves a role;
@@ -51,11 +51,12 @@ def ours(template) -> dict:
 # --- the roles ------------------------------------------------------------------------
 
 
-def test_the_roles_on_offer_are_emss_own_and_tenant_admin_but_not_the_suppliers():
+def test_no_role_is_offered_that_only_a_tenants_admin_makes():
+    """EMS lists its other roles in roles.json, and nothing deploys them. On 2026-12-13 the
+    page offered ``controller``, the tenant had none, and its holder could open nothing."""
     from shopify_app.ems_roles import OFFERED
 
-    emss = json.loads((ROOT / "deploy" / "sample-app" / "roles.json").read_text())["roles"]
-    assert set(OFFERED) == set(emss) - {"supplier"} | {"tenant-admin"}
+    assert set(OFFERED) == {"tenant-admin"}
 
 
 # --- its address ----------------------------------------------------------------------

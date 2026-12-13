@@ -9,17 +9,11 @@ from estyn_shopify_auth import PagePerson, RoleRecord, RoleRecordError
 
 TENANT_ADMIN = "tenant-admin"
 
-#: The roles on offer, by the name Porth knows each by (its source_key), with what the page
-#: says about it. ``tenant-admin`` is Porth's; the rest are EMS's own, from
-#: deploy/sample-app/roles.json. Not ``supplier``: a supplier's people come in through the
-#: supplier network. tests/test_ems_roles.py keeps the two files in step.
-OFFERED: dict[str, str] = {
-    "viewer": "Sees invoices, bills and approvals. Changes nothing.",
-    "ar-clerk": "Sees and edits invoices.",
-    "ap-clerk": "Sees and edits bills.",
-    "controller": "Sees invoices and bills, and approves them.",
-    TENANT_ADMIN: "Runs EMS for this store, and can change this page.",
-}
+#: The roles every store has, by the name Porth knows each by (its source_key), with what
+#: the page says about it. Only ``tenant-admin``, because it is the only role every tenant
+#: has: Porth makes it with the tenant. Any other is made in the tenant by its admin, so a
+#: store adds it here by name. One listed here that a tenant lacks signs people in to nothing.
+OFFERED: dict[str, str] = {TENANT_ADMIN: "Runs EMS for this store, and can change this page."}
 
 
 #: How many roles of its own a store may have, and how long a name may be.
@@ -27,7 +21,7 @@ MOST_OWN, LONGEST_NAME = 20, 60
 
 
 def own_roles(names: Iterable[str]) -> list[str]:
-    """The roles a store has created for itself, to save beside EMS's.
+    """The roles a store has added, to save beside the ones every store has.
 
     Only a name is kept. Porth gives the person the tenant's role with exactly that name,
     so EMS decides what it can do, and a name EMS has no role for gives nothing. EMS takes
