@@ -12,12 +12,15 @@
 // primary IdP never depends on the list.
 import { useEffect, useState } from 'react'
 import { useAuth, useSignInOptions } from '@estyn/porth-admin/auth'
+import { usePorthContext } from '../context/PorthContext'
+import { siteName } from '../hooks/useTenantConfig'
 
 const OPTIONS_WAIT_MS = 3000
 
 export default function SignInScreen() {
   const { signinRedirect } = useAuth()
   const { others, isLoading } = useSignInOptions()
+  const { tenantConfig: { tenantId } } = usePorthContext()
   const [showOthers, setShowOthers] = useState(false)
   const [waitedLongEnough, setWaitedLongEnough] = useState(false)
 
@@ -29,8 +32,8 @@ export default function SignInScreen() {
   return (
     <div className="flex h-screen items-center justify-center bg-gray-50">
       <div className="w-full max-w-sm text-center">
-        <h1 className="text-2xl font-bold text-gray-900 mb-2">Porth Admin</h1>
-        <p className="text-gray-500 mb-6">Enterprise membership management</p>
+        <h1 className="text-2xl font-bold text-gray-900 mb-2">{siteName(tenantId)}</h1>
+        <p className="text-gray-500 mb-6">{tenantId === 'platform' ? 'Platform administration' : `Sign in to ${tenantId}`}</p>
 
         {isLoading && !waitedLongEnough ? (
           <p role="status" className="text-sm text-gray-400">

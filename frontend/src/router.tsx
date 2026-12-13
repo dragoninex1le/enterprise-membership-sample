@@ -6,12 +6,10 @@ import { PLATFORM_ADMIN, SAMPLE_ROLES } from './constants'
 
 const { TENANT_ADMIN, VIEWER, AR_CLERK, AP_CLERK, CONTROLLER } = SAMPLE_ROLES
 
+/** Everyone in a tenant lands in EMS itself, its admin too: their tools are in the menu. */
 function RootRedirect() {
   const isPlatformAdmin = useHasRole(PLATFORM_ADMIN)
-  const isTenantAdmin = useHasRole(SAMPLE_ROLES.TENANT_ADMIN)
-  if (isPlatformAdmin) return <Navigate to="/admin/platform/tenants" replace />
-  if (isTenantAdmin) return <Navigate to="/admin/tenant/roles" replace />
-  return <Navigate to="/dashboard" replace />
+  return <Navigate to={isPlatformAdmin ? '/admin/platform/tenants' : '/dashboard'} replace />
 }
 
 import DashboardPage from './pages/DashboardPage'
