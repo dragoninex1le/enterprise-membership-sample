@@ -188,11 +188,12 @@ function draw() {
 const called = ({ tenant_id: id, tenant_name: name }) => (name && name !== id ? `${name} (${id})` : id);
 
 function drawConnection() {
-  at("connection").hidden = !connection;
-  if (!connection) return;
+  // Without `saved` they may not change this page, so all they need from here is the way in.
+  at("connection").hidden = !connection || (!saved && !connection.connected);
+  if (at("connection").hidden) return;
   const { connected, failed } = connection;
   // What is saved, not what is ticked: sign-in reads the saved roles.
-  const hasRole = saved.people.some((p) => p.email === saved.you.email && p.roles.length);
+  const hasRole = saved?.people.some((p) => p.email === saved.you.email && p.roles.length);
   const open = !connected && !failed;
   at("connected-to").textContent = failed ? "EMS isn't answering, so this page can't show whether the store is connected."
     : connected ? `This store is connected to ${called(connection)} in EMS.`
@@ -224,7 +225,7 @@ async function loadConnection() {
     typing = false;
     approval = null;
   }
-  if (saved) drawConnection();
+  drawConnection();
 }
 
 async function giveCode(event) {
@@ -279,10 +280,13 @@ function add() {
   at("people").lastElementChild.querySelector("input").focus();
 }
 
-// For someone who may not change roles: opening the page puts them on the list.
+// For someone who may not change roles: opening the page puts them on the list, and with a
+// role they can open EMS from it.
 async function introduce() {
+  saved = null;
   try {
     const { roles } = await ask("POST", undefined, "api/me");
+    if (roles.length) loadConnection();
     tell("note", roles.length
       ? `Your roles in EMS: ${roles.join(", ")}. Only the store owner, or someone with the tenant-admin role, can change them.`
       : "You're on the list of users, with no role yet. Ask the store owner, or someone with the tenant-admin role, to give you one on this page.");
