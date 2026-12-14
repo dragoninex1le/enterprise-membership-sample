@@ -1,5 +1,5 @@
 // One of a tenant's identity providers, whichever it is: pick it, and fill in what it asks for.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ROLES_NAMESPACE } from '../constants'
 import { idpsApi } from '../api/idps'
 import type { TenantIdp, TenantIdpConfig } from '../api/types'
@@ -17,6 +17,24 @@ export const IDP_PROVIDERS: readonly { id: IdpProvider; label: string; rolesInTo
   { id: 'shopify', label: 'Shopify', rolesInToken: false },
 ]
 export const detailsOf = (provider: IdpProvider) => IDP_PROVIDERS.find(p => p.id === provider)!
+
+/** What a type of provider is called, whether or not this form can set one up. */
+export const protocolLabel = (protocol = 'oidc') =>
+  IDP_PROVIDERS.find(p => p.id === protocol)?.label ?? (protocol === 'oidc' ? 'OpenID Connect' : protocol)
+
+/** The providers a tenant can be given now: not one a platform admin has turned off. Every one
+ * until Porth has said, or if it can't: it refuses the save itself. */
+export function useOffered(): typeof IDP_PROVIDERS {
+  const [protocols, setProtocols] = useState<string[]>([])
+  useEffect(() => {
+    let live = true
+    idpsApi.hatches().then(all => {
+      if (live) setProtocols(all.filter(h => h.surface === WEB_ADMIN_SURFACE).map(h => h.protocol))
+    }, () => undefined)
+    return () => { live = false }
+  }, [])
+  return useMemo(() => protocols.length === 0 ? IDP_PROVIDERS : IDP_PROVIDERS.filter(p => protocols.includes(p.id)), [protocols])
+}
 
 export interface IdpForm {
   idp_provider: IdpProvider; idp_domain: string; idp_realm: string
@@ -185,13 +203,14 @@ const HINT = 'mt-1 text-xs text-gray-400'
 type Change = (fn: (f: IdpForm) => IdpForm) => void
 
 /** One identity provider. `taken` are the providers the tenant's other ones are already. */
-export function IdpFields({ prefix, form, setForm, saved, tenantId, taken = [], onConnectionChange }: {
+export function IdpFields({ prefix, form, setForm, saved, tenantId, offered, taken = [], onConnectionChange }: {
   prefix: string
   form: IdpForm
   setForm: Change
   /** The provider as it is saved, when editing one. */
   saved?: TenantIdp
   tenantId?: string
+  offered: typeof IDP_PROVIDERS
   taken?: readonly IdpProvider[]
   onConnectionChange?: () => void
 }) {
@@ -200,6 +219,13 @@ export function IdpFields({ prefix, form, setForm, saved, tenantId, taken = [], 
     setForm(() => saved && providerOf(saved.config) === provider
       ? idpFormOf(saved.config) : { ...EMPTY_IDP, idp_provider: provider })
   }
+  // A new one starts as Auth0 before Porth has said that Auth0 is turned off.
+  const instead = saved || offered.some(p => p.id === form.idp_provider)
+    ? undefined : offered.find(p => !taken.includes(p.id))?.id
+  useEffect(() => {
+    if (instead) choose(instead)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instead])
   return (
     <div className="border-t border-gray-100 pt-4 space-y-3">
       <div>
@@ -207,7 +233,7 @@ export function IdpFields({ prefix, form, setForm, saved, tenantId, taken = [], 
         <select id={`${prefix}-provider`} value={form.idp_provider}
           onChange={e => choose(e.target.value as IdpProvider)}
           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          {IDP_PROVIDERS.filter(p => p.id === form.idp_provider || !taken.includes(p.id))
+          {IDP_PROVIDERS.filter(p => p.id === form.idp_provider || (offered.includes(p) && !taken.includes(p.id)))
             .map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
       </div>

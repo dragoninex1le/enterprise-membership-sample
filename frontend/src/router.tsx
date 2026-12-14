@@ -21,6 +21,8 @@ import OrganizationsPage from './pages/OrganizationsPage'
 import TenantsPage from './pages/TenantsPage'
 import ClaimMappingConfigPage from './pages/ClaimMappingConfigPage'
 import TenantPage from './pages/TenantPage'
+import TenantHatchesPage from './pages/TenantHatchesPage'
+import SurfacesPage from './pages/SurfacesPage'
 import { tenantPagePath } from './hooks/useManagedTenant'
 import PermissionsPage from './pages/PermissionsPage'
 import UsersPage from './pages/UsersPage'
@@ -94,8 +96,10 @@ export const router = createBrowserRouter([
               { index: true, element: <Navigate to="roles" replace /> },
               { path: 'roles', element: <RolesPage /> },
               { path: 'claim-mapping', element: <ClaimMappingConfigPage /> },
+              { path: 'hatches', element: <TenantHatchesPage /> },
             ],
           },
+          { path: 'surfaces', element: <SurfacesPage /> },
           // legacy redirect
           { path: 'organizations', element: <OrganizationsPage /> },
           { path: 'organizations/:orgId/tenants', element: <Navigate to="/admin/platform/tenants" replace /> },

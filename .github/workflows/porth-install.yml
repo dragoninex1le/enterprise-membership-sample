@@ -78,7 +78,8 @@ on:
         # 0.4.42 sign in with Shopify; 0.4.43 surfaces (PORTH-698): nobody signs in
         # through an identity provider on none (scripts/porth-surfaces.sh). 0.4.44
         # connecting a Shopify store with a code: one that was set up without is asked
-        # for one, and signs nobody in until then.
+        # for one, and signs nobody in until then. 0.4.45 a platform admin can turn a
+        # kind of identity provider off on a surface (the Surfaces page needs it).
         description: 'Porth release version to install/upgrade to, e.g. 0.4.24 (must be published: s3://porth-releases-084847995635/porth/<version>/manifest.json)'
         required: true
         type: string

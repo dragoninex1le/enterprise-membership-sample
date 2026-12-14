@@ -7,7 +7,7 @@ import type { Tenant, TenantIdp } from '../api/types'
 import { DEFAULT_CLAIM_MAPPING } from '../constants'
 import { GiveCode } from './IdpConnection'
 import {
-  EMPTY_IDP, IDP_PROVIDERS, IdpFields, detailsOf, idpFormOf, idpFromForm, needsCode, providerOf, rolesClaimFor,
+  EMPTY_IDP, IdpFields, detailsOf, idpFormOf, idpFromForm, needsCode, providerOf, rolesClaimFor, useOffered,
   type IdpForm,
 } from './IdpFields'
 
@@ -98,7 +98,8 @@ export function IdpList({ prefix, entries, setEntries, tenantId, withRolesClaim 
   onConnectionChange?: () => void
 }) {
   const used = entries.map(e => e.form.idp_provider)
-  const free = IDP_PROVIDERS.find(p => !used.includes(p.id))
+  const offered = useOffered()
+  const free = offered.find(p => !used.includes(p.id))
   const set = (key: number, fn: (f: IdpForm) => IdpForm) =>
     setEntries(all => all.map(e => e.key === key ? { ...e, form: fn(e.form) } : e))
   return (
@@ -108,7 +109,7 @@ export function IdpList({ prefix, entries, setEntries, tenantId, withRolesClaim 
         const { label } = detailsOf(entry.form.idp_provider)
         return (
           <section key={entry.key} aria-label={`${label} identity provider`} className="space-y-3">
-            <IdpFields prefix={id} form={entry.form} saved={entry.saved} tenantId={tenantId} taken={used}
+            <IdpFields prefix={id} form={entry.form} saved={entry.saved} tenantId={tenantId} offered={offered} taken={used}
               setForm={fn => set(entry.key, fn)} onConnectionChange={onConnectionChange} />
             {withRolesClaim && needsRolesClaim(entry) && (
               <RolesClaim id={`${id}-claim`} form={entry.form} setForm={fn => set(entry.key, fn)} />
@@ -160,7 +161,8 @@ export function CodesToGive({ title, codes, onClose }: { title: string; codes: r
 }
 
 const READY = 'bg-blue-100 text-blue-700'
-const STAGES = {
+/** How far one that has to be connected has got, and the colours that say so. */
+export const STAGES = {
   connected: ['Connected', READY],
   waiting: ['Waiting', 'bg-amber-100 text-amber-800'],
   expired: ['Code ran out', 'bg-red-100 text-red-700'],
@@ -178,10 +180,10 @@ export function IdpBadges({ tenant, onOpen }: { tenant: Tenant; onOpen: () => vo
   }, [tenant])
   // Until they are read, the main one, which the tenant itself carries.
   const main = tenant.idp_config_override
-  const shown = idps ?? (main ? [{ idp_id: 'main', config: main, connection: null }] : [])
+  const shown = idps ?? (main ? [{ idp_id: 'main', config: main, connection: null, enabled: true }] : [])
   if (shown.length === 0) return <span className="text-gray-300 text-xs">—</span>
-  return <>{shown.map(({ idp_id, config, connection }) => {
-    const [says, colours] = connection ? STAGES[connection.stage] : [null, READY]
+  return <>{shown.map(({ idp_id, config, connection, enabled }) => {
+    const [says, colours] = !enabled ? ['Off', STAGES.no_code[1]] : connection ? STAGES[connection.stage] : [null, READY]
     return (
       <button key={idp_id} type="button" onClick={onOpen}
         className={`px-2 py-0.5 rounded-full whitespace-nowrap text-xs font-medium hover:underline ${colours}`}>

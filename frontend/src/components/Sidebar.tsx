@@ -44,6 +44,9 @@ export default function Sidebar() {
             <NavLink to="/admin/platform/tenants" className={linkClass}>
               <span>🏢</span>Tenants
             </NavLink>
+            <NavLink to="/admin/platform/surfaces" className={linkClass}>
+              <span>🚪</span>Surfaces
+            </NavLink>
 
             {managing && (
               <>
@@ -56,6 +59,9 @@ export default function Sidebar() {
                 </NavLink>
                 <NavLink to={tenantPagePath(managing, 'claim-mapping')} className={linkClass}>
                   <span>🗒️</span>Claim Mapping
+                </NavLink>
+                <NavLink to={tenantPagePath(managing, 'hatches')} className={linkClass}>
+                  <span>🔑</span>Hatches
                 </NavLink>
               </>
             )}

@@ -64,6 +64,33 @@ export interface Hatch {
   client_ids?: string[]
 }
 
+/** One way in to EMS: the permissions somebody who comes in by it can hold, and the hatches it
+ * accepts (Porth >= 0.4.45). Both come from deploy/sample-app/permissions.json. */
+export interface Surface {
+  id: string
+  display_name: string
+  /** The one Porth's own permissions belong to. */
+  admin_area: boolean
+  max_identity_providers: number | null
+  permissions: NamedPermission[]
+  porth_permissions: NamedPermission[]
+  hatches: SurfaceHatch[]
+}
+interface NamedPermission { key: string; display_name: string }
+/** A kind of identity source a surface accepts, and whether this environment has it on. */
+export interface SurfaceHatch {
+  /** `identity-provider:auth0`: its source and what it names. */
+  hatch: string
+  source: 'identity-provider' | 'connector' | 'script-credential'
+  name: string | null
+  requires: string[]
+  on: boolean
+  /** Why it can't be turned off; null when it can, or is off already. */
+  stays_on: string | null
+  /** The tenants that use it; null where Porth doesn't know. */
+  tenants: string[] | null
+}
+
 /** How far an identity provider that has to be connected has got. Times are epoch seconds. */
 export interface IdpConnection {
   stage: 'no_code' | 'waiting' | 'expired' | 'connected'

@@ -12,6 +12,10 @@ export const idpsApi = {
   list: (tenantId: string) => apiClient.get<{ idps: TenantIdp[] }>(of(tenantId)).then(r => r.data.idps),
   put: (tenantId: string, idpId: string, body: TenantIdpWrite) =>
     apiClient.put<TenantIdp>(of(tenantId, idpId), body).then(r => r.data),
+  /** Make it the tenant's main one. Porth refuses one that is off or still to be connected. */
+  setPrimary: (tenantId: string, idpId: string) => apiClient.put(`${of(tenantId, idpId)}/primary`),
+  /** Remove it, and its client secret or code. Porth refuses the main one. */
+  remove: (tenantId: string, idpId: string) => apiClient.delete(of(tenantId, idpId)),
   /** Where connecting it has got to, with the code while one works. */
   connection: (tenantId: string, idpId: string) =>
     apiClient.get<ConnectionCode>(`${of(tenantId, idpId)}/connection`).then(r => r.data),

@@ -21,7 +21,7 @@ const AUTH0 = {
 }
 
 /** Porth's routes for a tenant's identity providers. Answers what was sent to it, in order. */
-async function mockIdps(page: Page, { auth0 = false, shopify = null as Stage, apps = ['app-1'] } = {}) {
+async function mockIdps(page: Page, { auth0 = false, shopify = null as Stage, apps = ['app-1'], off = '' } = {}) {
   const sent: Sent[] = []
   let now: Stage | 'no_code' = shopify
   const connection = () => ({ stage: now, code_expires_at: 1797727108, connected_at: now === 'connected' ? 1797122360 : null })
@@ -47,9 +47,10 @@ async function mockIdps(page: Page, { auth0 = false, shopify = null as Stage, ap
     const method = route.request().method()
     const path = new URL(route.request().url()).pathname.replace(/^.*\/tenants\//, '')
     if (path === 'idps/hatches') return json(route, { hatches: [
+      { surface: 'sample-app:admin', surface_name: 'Web admin', protocol: 'auth0', needs: ['client_details'] },
       { surface: 'sample-app:admin', surface_name: 'Web admin', protocol: 'keycloak', needs: ['client_details'] },
       { surface: 'sample-app:admin', surface_name: 'Web admin', protocol: 'shopify', needs: ['organization', 'connection'], client_ids: apps },
-    ] })
+    ].filter(h => h.protocol !== off) })
     if (path === 'idps/connection-code') return json(route, { code: CODE, works_for_seconds: 604800 })
     note(route, path)
     if (path.endsWith('/connection/code')) { now = 'waiting'; return json(route, { ...connection(), code: 'NEWC-ODE2', organization: 'acme.myshopify.com' }) }
@@ -95,6 +96,15 @@ test.describe("A tenant's identity providers", () => {
     await expect(page.getByText('Step 3 of 4: Identity provider')).toBeVisible()
     await expect(page.getByLabel('Identity Provider', { exact: true }).locator('option')).toHaveText(['Auth0', 'Keycloak', 'Shopify'])
     await expect(page.getByRole('checkbox')).toHaveCount(0)
+  })
+
+  test('one that is turned off for the environment is not offered', async ({ page }) => {
+    await mockIdps(page, { off: 'auth0' })
+    await newTenant(page)
+    const provider = page.getByLabel('Identity Provider', { exact: true })
+    await expect(provider.locator('option')).toHaveText(['Keycloak', 'Shopify'])
+    await expect(provider).toHaveValue('keycloak')
+    await expect(page.getByLabel('Realm', { exact: true })).toBeVisible()
   })
 
   test('Auth0 is saved as one of the tenant\'s providers, with its roles claim', async ({ page }) => {
