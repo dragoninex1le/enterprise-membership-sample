@@ -531,8 +531,17 @@ jobs:
       - name: Register the app's own Porth permissions
         env:
           # porth-install is a tool, pinned like every other. Bump deliberately.
-          PORTH_INSTALL_VERSION: '0.4.5'
+          # 0.4.30 (Porth 0.4.41): porth-common reads the platform tenant from the
+          # settings table, so this step needs the table and the `settings` extra
+          # like the other porth-install steps. 0.4.5 resolved a porth-common that
+          # does, without either, and died with SettingsUnavailable.
+          # 0.4.33 (Porth 0.4.43): registers the file's surfaces (PORTH-698). 0.4.30
+          # refuses a file that has them.
+          PORTH_INSTALL_VERSION: '0.4.33'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
+          CA_OWNER: '084847995635'
         run: |
           set -euo pipefail
 
@@ -555,11 +564,9 @@ jobs:
             fi
           done
 
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
-          pip install --quiet "porth-install==${PORTH_INSTALL_VERSION}"
-          echo "porth-install $(pip show porth-install | awk '/^Version:/ {print $2}')"
+          # With its `settings` extra (estyn-settings): porth-common reads the
+          # platform tenant from ESTYN_SETTINGS_TABLE.
+          scripts/porth-install-pip.sh "$PORTH_INSTALL_VERSION"
 
           # The slot these rows are keyed under is THIS deployment's environment
           # (PORTH-627). --event-bus: the repositories publish Permission.* and
@@ -733,12 +740,10 @@ jobs:
       # resolves through the same repository. That is safe because porth-py
       # proxies PyPI — fastapi, mangum and boto3 come through it too, as they
       # already do for every porth-install run.
-      - name: Configure pip for CodeArtifact (porth-common)
-        run: |
-          set -euo pipefail
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
+      #
+      # PORTH-698: and estyn-platform-py, as a second index, for shopify_app/.
+      - name: Configure pip for CodeArtifact (porth-common, estyn-shopify-auth)
+        run: scripts/pip-codeartifact.sh
 
       # PORTH-612 — sample_app/tests too, not just ffug. Those tests assert the
       # things this deploy is otherwise free to break silently: that the app's API
@@ -774,6 +779,16 @@ jobs:
           set -euo pipefail
           python -m venv .venv-test
           .venv-test/bin/pip install --quiet -r requirements.txt pytest httpx "moto[dynamodb]"
+          .venv-test/bin/python -m pytest tests -q
+          rm -rf .venv-test
+
+      # The Shopify app's page (shopify_app/), in its own venv, against what it ships with.
+      - name: Run Shopify app unit tests
+        working-directory: shopify_app
+        run: |
+          set -euo pipefail
+          python -m venv .venv-test
+          .venv-test/bin/pip install --quiet -r requirements.txt pytest pyyaml
           .venv-test/bin/python -m pytest tests -q
           rm -rf .venv-test
 
@@ -864,6 +879,9 @@ jobs:
           done
 
       - name: SAM deploy (infrastructure)
+        env:
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
+          ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
         run: |
           set -euo pipefail
 
@@ -907,6 +925,13 @@ jobs:
             OPTIONAL+=("PorthBearerHttpApiId=${PORTH_BEARER_HTTP_API_ID}")
             OPTIONAL+=("PorthBearerAuthorizerFunctionArn=${PORTH_BEARER_AUTHORIZER_ARN}")
             OPTIONAL+=("PorthBearerAuthorizerFunctionRoleArn=${PORTH_BEARER_AUTHORIZER_ROLE_ARN}")
+          fi
+          # PORTH-698: this environment's Shopify app. Nothing until it has one.
+          SHOPIFY_APP_CLIENT_ID=$(python3 scripts/shopify_app_client_id.py "$ENVIRONMENT_SLOT")
+          if [ -n "$SHOPIFY_APP_CLIENT_ID" ]; then
+            OPTIONAL+=("ShopifyAppClientId=${SHOPIFY_APP_CLIENT_ID}")
+            OPTIONAL+=("EstynSettingsTable=${ESTYN_SETTINGS_TABLE}")
+            OPTIONAL+=("EstynSettingsSecret=${ESTYN_SETTINGS_SECRET}")
           fi
 
           # EnvironmentSlot and all three domain names come from one place —

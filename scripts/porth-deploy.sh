@@ -56,6 +56,12 @@ if "$here/porth-version-at-least.sh" 0.4.36 "$EFF_PORTH_VERSION" \
 else
   echo "tenant settings: not configured (no ${tenant_settings_param}, or Porth < 0.4.36)"
 fi
+# Porth 0.4.42: sign in with Shopify. The auth proxy alone reads the settings
+# key secret, to open the sealed Shopify client secret. The secret is EMS's
+# (ems-install-once) under the AWS-managed key, so no SettingsKeyKmsKeyArn.
+if "$here/porth-version-at-least.sh" 0.4.42 "$EFF_PORTH_VERSION"; then
+  params+=( --parameter "SettingsKeySecretName=${ESTYN_SETTINGS_SECRET:?}" )
+fi
 # GitHubRepoOwner is never passed: CreateDeployRole stays false (PORTH-471).
 
 role=()

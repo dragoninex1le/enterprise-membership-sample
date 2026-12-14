@@ -77,3 +77,10 @@ jobs:
           ENV_SCOPES: ${{ inputs.env_scopes }}
           PRUNE: ${{ inputs.prune_retired && 'true' || 'false' }}
         run: scripts/porth-reconcile-permissions.sh
+      # PORTH-698. After the bootstrap, which creates a new environment's platform
+      # tenant, and after the migrations, which give a tenant its sign-in rows.
+      - name: Register EMS's surfaces, and put sign-ins with none on the admin one
+        env:
+          ENV_NAME: ${{ inputs.environment_name }}
+          ENV_SCOPES: ${{ inputs.env_scopes }}
+        run: scripts/porth-surfaces.sh

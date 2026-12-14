@@ -33,18 +33,96 @@ export type TenantTier = 'production' | 'staging' | 'development' | 'sandbox'
  * body in the old shape is not rejected for them — it simply arrives with no
  * issuer and no JWKS URI, and the create fails on those instead. */
 export interface TenantIdpConfig {
-  issuer: string
-  jwks_uri: string
+  /** Both are Porth's to fill in for Shopify: the store fixes them. */
+  issuer?: string
+  jwks_uri?: string
   client_id: string
   audience?: string
   /** The provider type (PORTH-669). Defaults to "oidc" server-side. An Auth0
    * tenant must say "auth0"; a Keycloak tenant "keycloak". */
-  protocol?: 'auth0' | 'keycloak' | 'oidc'
+  protocol?: 'auth0' | 'keycloak' | 'oidc' | 'shopify'
   authorization_endpoint?: string
   token_endpoint?: string
   end_session_endpoint?: string
   revocation_endpoint?: string
   provider_org_id?: string
+  /** The surface this provider signs people in to, `{namespace}:{key}` (PORTH-698).
+   * From Porth 0.4.43 a config without one is saved, and signs nobody in. */
+  surface?: string
+}
+
+/** A kind of identity provider a surface accepts, and what it needs before it works
+ * (Porth >= 0.4.44). A form asks for what is in `needs`, so it treats no provider specially. */
+export interface Hatch {
+  surface: string
+  surface_name: string
+  protocol: string
+  /** client_details: typed in by an admin. organization: provider_org_id, which fixes the rest.
+   * connection: to be connected by somebody who controls that organization, with a code. */
+  needs: ('client_details' | 'organization' | 'connection')[]
+  /** The client ids it can name, where they are the environment's and not typed in. */
+  client_ids?: string[]
+}
+
+/** One way in to EMS: the permissions somebody who comes in by it can hold, and the hatches it
+ * accepts (Porth >= 0.4.45). Both come from deploy/sample-app/permissions.json. */
+export interface Surface {
+  id: string
+  display_name: string
+  /** The one Porth's own permissions belong to. */
+  admin_area: boolean
+  max_identity_providers: number | null
+  permissions: NamedPermission[]
+  porth_permissions: NamedPermission[]
+  hatches: SurfaceHatch[]
+}
+interface NamedPermission { key: string; display_name: string }
+/** A kind of identity source a surface accepts, and whether this environment has it on. */
+export interface SurfaceHatch {
+  /** `identity-provider:auth0`: its source and what it names. */
+  hatch: string
+  source: 'identity-provider' | 'connector' | 'script-credential'
+  name: string | null
+  requires: string[]
+  on: boolean
+  /** Why it can't be turned off; null when it can, or is off already. */
+  stays_on: string | null
+  /** The tenants that use it; null where Porth doesn't know. */
+  tenants: string[] | null
+}
+
+/** How far an identity provider that has to be connected has got. Times are epoch seconds. */
+export interface IdpConnection {
+  stage: 'no_code' | 'waiting' | 'expired' | 'connected'
+  code_expires_at: number | null
+  connected_at: number | null
+}
+export interface ConnectionCode extends IdpConnection {
+  /** The code to give out; null unless one works now. */
+  code: string | null
+  organization: string
+}
+/** One of a tenant's identity providers. Every kind is one of these: Auth0, Keycloak, Shopify. */
+export interface TenantIdp {
+  idp_id: string
+  display_name: string
+  description: string
+  primary: boolean
+  enabled: boolean
+  shareable: boolean
+  config: TenantIdpConfig
+  /** null for a provider that never has to be connected. */
+  connection: IdpConnection | null
+}
+/** PUT replaces the whole provider: what is left out goes back to its default. */
+export interface TenantIdpWrite {
+  display_name: string
+  description?: string
+  enabled?: boolean
+  shareable?: boolean
+  config: TenantIdpConfig
+  /** For one that has to be connected: the code that connects it. */
+  connection_code?: string
 }
 
 export interface Tenant {

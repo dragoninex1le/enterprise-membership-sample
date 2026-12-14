@@ -1,6 +1,7 @@
 import { NavLink, useMatch, useSearchParams } from 'react-router-dom'
 import { useHasRole } from '../hooks/useRoles'
 import { usePorthContext } from '../context/PorthContext'
+import { siteName } from '../hooks/useTenantConfig'
 import { PLATFORM_ADMIN, SAMPLE_ROLES } from '../constants'
 import { TENANT_PAGE, tenantPagePath } from '../hooks/useManagedTenant'
 
@@ -20,7 +21,7 @@ const sectionLabel = (label: string) => (
 export default function Sidebar() {
   const isPlatformAdmin = useHasRole(PLATFORM_ADMIN)
   const isTenantAdmin = useHasRole(TENANT_ADMIN)
-  const { currentUser } = usePorthContext()
+  const { currentUser, tenantConfig } = usePorthContext()
   const [searchParams] = useSearchParams()
   // A tenant admin's tenant is their own. A platform admin's is the one whose page they are on -
   // never their own as a fallback, which made the platform tenant look like the one being managed.
@@ -34,8 +35,7 @@ export default function Sidebar() {
   return (
     <nav className="w-56 bg-white border-r border-gray-200 flex flex-col py-4 shrink-0">
       <div className="px-4 mb-6">
-        <span className="text-lg font-bold text-indigo-600">Porth</span>
-        <span className="ml-1 text-xs text-gray-400">Admin</span>
+        <span className="text-lg font-bold text-indigo-600">{siteName(tenantConfig.tenantId)}</span>
       </div>
       <div className="flex-1 px-2 space-y-1">
         {isPlatformAdmin ? (
@@ -43,6 +43,9 @@ export default function Sidebar() {
             {sectionLabel('Platform Admin')}
             <NavLink to="/admin/platform/tenants" className={linkClass}>
               <span>🏢</span>Tenants
+            </NavLink>
+            <NavLink to="/admin/platform/surfaces" className={linkClass}>
+              <span>🚪</span>Surfaces
             </NavLink>
 
             {managing && (
@@ -56,6 +59,9 @@ export default function Sidebar() {
                 </NavLink>
                 <NavLink to={tenantPagePath(managing, 'claim-mapping')} className={linkClass}>
                   <span>🗒️</span>Claim Mapping
+                </NavLink>
+                <NavLink to={tenantPagePath(managing, 'hatches')} className={linkClass}>
+                  <span>🔑</span>Hatches
                 </NavLink>
               </>
             )}

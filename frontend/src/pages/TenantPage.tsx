@@ -1,5 +1,5 @@
-// One tenant, as a platform admin manages it: its roles and its claim mapping, named by the tenant.
-// Reached from Tenants ("Manage →"). Roles and claim mapping are per tenant, so they live here and
+// One tenant, as a platform admin manages it: its roles, its claim mapping and its hatches, named by
+// the tenant. Reached from Tenants ("Manage →"). They are all per tenant, so they live here and
 // nowhere a platform admin could open them without having chosen a tenant.
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useParams } from 'react-router-dom'
@@ -55,6 +55,7 @@ export default function TenantPage() {
       <nav className="flex gap-2 border-b border-gray-200 mb-6">
         <NavLink to={tenantPagePath(tenantId, 'roles')} className={tabClass}>Roles</NavLink>
         <NavLink to={tenantPagePath(tenantId, 'claim-mapping')} className={tabClass}>Claim mapping</NavLink>
+        <NavLink to={tenantPagePath(tenantId, 'hatches')} className={tabClass}>Hatches</NavLink>
       </nav>
 
       <Outlet />

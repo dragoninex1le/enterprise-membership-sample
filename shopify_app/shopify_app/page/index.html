@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Users and roles</title>
+  <!-- The key this page is mapped under, with or without the slash the admin opens it with. -->
+  <base href="/shopify-app/">
+  <!-- Shopify's App Bridge: it must be the first script, and reads the client id above it. -->
+  <meta name="shopify-api-key" content="{{CLIENT_ID}}">
+  <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Users and roles</h1>
+    <p class="lead">Choose what each person at <strong id="store">your store</strong> can do in EMS. They sign
+      in to EMS with their Shopify login.</p>
+
+    <p id="notice" class="notice" role="status" hidden></p>
+    <button id="again" type="button" hidden>Load again</button>
+
+    <section id="connection" class="card" aria-label="Connection to EMS" hidden>
+      <p id="connected-to"></p>
+      <a id="open-ems" class="button" target="_blank" rel="noopener" hidden>Open EMS</a>
+      <button id="connect" type="button" class="main" hidden>Connect</button>
+
+      <form id="code-form" class="add" novalidate hidden>
+        <label for="code">The code you were given</label>
+        <div>
+          <input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"
+                 placeholder="XXXX-XXXX" aria-describedby="code-problem code-help">
+          <button id="check-code" type="submit" class="main">Continue</button>
+          <button id="cancel-code" type="button">Cancel</button>
+        </div>
+        <p id="code-problem" class="problem" role="alert"></p>
+        <p id="code-help" class="aside">Whoever set up your organization in EMS has it.</p>
+      </form>
+
+      <div id="confirm" hidden>
+        <p><strong id="confirm-what" tabindex="-1"></strong></p>
+        <p class="aside">To finish, sign in to EMS with your Shopify account now. It opens in a new tab.</p>
+        <div class="buttons">
+          <a id="sign-in" class="button main" target="_blank" rel="noopener">Sign in and connect</a>
+          <button id="cancel-confirm" type="button">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <form id="editor" class="card" novalidate hidden>
+      <div class="tabs" role="tablist" aria-label="Users and roles">
+        <button id="users-tab" type="button" role="tab" aria-controls="users-panel" aria-selected="true">Users</button>
+        <button id="roles-tab" type="button" role="tab" aria-controls="roles-panel" aria-selected="false" tabindex="-1">Roles</button>
+      </div>
+
+      <section id="users-panel" role="tabpanel" aria-labelledby="users-tab">
+        <p id="from-shopify" class="aside" hidden>These are the store's users in Shopify. Someone with no role
+          has no access to EMS.</p>
+        <ul id="people" class="people"></ul>
+        <div id="by-hand" class="add" hidden>
+          <label for="email">Add a user, by email address</label>
+          <div>
+            <input id="email" type="email" autocomplete="off" spellcheck="false" maxlength="254"
+                   aria-describedby="email-problem email-help">
+            <button id="add" type="button">Add user</button>
+          </div>
+          <p id="email-problem" class="problem" role="alert"></p>
+          <p id="email-help" class="aside">Use the address they sign in to Shopify with. People also appear here by
+            themselves once they open this app in the Shopify admin.</p>
+        </div>
+      </section>
+
+      <section id="roles-panel" role="tabpanel" aria-labelledby="roles-tab" hidden>
+        <ul id="roles" class="roles"></ul>
+        <div class="add">
+          <label for="role">Add a role</label>
+          <div>
+            <input id="role" type="text" autocomplete="off" maxlength="60"
+                   aria-describedby="role-problem role-help">
+            <button id="add-role" type="button">Add role</button>
+          </div>
+          <p id="role-problem" class="problem" role="alert"></p>
+          <p id="role-help" class="aside">What a role can do is set in EMS. Create the role there first, then add
+            it here with exactly the same name. A role EMS doesn't have gives users nothing.</p>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button id="save" type="submit" class="main">Save</button>
+        <button id="discard" type="button">Discard changes</button>
+      </div>
+      <p class="aside">Save covers both tabs. A change applies the next time that user signs in to EMS.</p>
+    </form>
+  </main>
+</body>
+</html>

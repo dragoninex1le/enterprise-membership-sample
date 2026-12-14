@@ -1,0 +1,31 @@
+# EMS's Shopify app for porth-dau (PORTH-698): the Users and roles page, and sign in with
+# Shopify. One app does both: Porth reads the roles the page saved, and only the app that
+# saved them can.
+#
+# Each environment has its own file and its own app. `shopify app deploy` (Shopify's CLI)
+# sends this one to Shopify; nothing in EMS's pipelines does.
+
+# The app's id in Shopify's developer dashboard; not a secret. The same id is in
+# deploy/porth/shopify-auth.json. Empty = deploy-sample-app.yml deploys no page.
+client_id = "4078754e237a694d732eab6b24c4d14c"
+name = "EMS porth-dau"
+application_url = "https://shopify.api.porth-dau.ems.estynsoftware.cloud/shopify-app/"
+embedded = true
+
+[auth]
+# Where sign in with Shopify comes back, for every tenant. Shopify takes no wildcards, so no
+# address here names one: Porth sends the person on to their own tenant.
+redirect_urls = ["https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/auth/callback"]
+
+[access_scopes]
+# What a store grants the app when it installs it. Sign-in asks for no more than this
+# (deploy/porth/shopify-auth.json). The role record needs no scope of its own.
+scopes = "read_products"
+
+[access.admin]
+# Keep this off. On, the page itself could write the role record from the browser, and
+# anyone who can open the app could give themselves any role.
+embedded_app_direct_api_access = false
+
+[webhooks]
+api_version = "2026-10"

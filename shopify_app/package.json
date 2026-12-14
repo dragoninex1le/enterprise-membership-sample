@@ -1,0 +1,5 @@
+{
+  "name": "ems-shopify-app",
+  "description": "Nothing to install. Shopify's CLI loads no app from a folder without a package.json.",
+  "private": true
+}

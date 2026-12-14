@@ -1,9 +1,10 @@
+import { useEffect } from 'react'
 import { useAuth } from '@estyn/porth-admin/auth'
 import { RouterProvider } from 'react-router-dom'
 import { router } from './router'
 import { useCurrentUser } from './hooks/useCurrentUser'
 import { PorthProvider } from './context/PorthContext'
-import type { TenantConfig } from './hooks/useTenantConfig'
+import { siteName, type TenantConfig } from './hooks/useTenantConfig'
 
 interface Props {
   tenantConfig: TenantConfig
@@ -16,6 +17,11 @@ export default function App({ tenantConfig }: Props) {
   // setTokenProvider / setSampleTokenProvider plumbing is gone.
   const { isLoading, error, isAuthenticated } = useAuth()
   const { currentUser, loading: userLoading, error: userError } = useCurrentUser(tenantConfig)
+  const { tenantId } = tenantConfig
+
+  useEffect(() => {
+    document.title = tenantId === 'platform' ? siteName(tenantId) : `${siteName(tenantId)} - ${tenantId}`
+  }, [tenantId])
 
   if (isLoading || (isAuthenticated && userLoading)) {
     return (

@@ -19,6 +19,14 @@ export interface TenantConfig {
   rolesNamespace: string
 }
 
+/**
+ * What this site calls itself. The platform's own site is Porth's console; every tenant's is
+ * EMS. They share this code, so a tenant's site says so, or it passes for the console.
+ */
+export function siteName(tenantId: string): string {
+  return tenantId === 'platform' ? 'Porth Admin' : 'EMS'
+}
+
 function getTenantIdFromSubdomain(): string | null {
   const hostname = window.location.hostname
   // localhost / 127.0.0.1 — fall back to env var for dev

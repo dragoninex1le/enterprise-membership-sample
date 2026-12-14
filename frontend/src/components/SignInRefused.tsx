@@ -2,10 +2,34 @@
 // Same frame as pages/UnauthorizedPage.tsx. Rendered instead of the app, so nothing
 // starts another sign-in on its own: the provider would refuse again.
 import { useState } from 'react'
-import { signOutThroughPorth, type SignInRefusal } from '../lib/signInRefusal'
+import { NOT_CONNECTED, signOutThroughPorth, type SignInRefusal } from '../lib/signInRefusal'
+
+/** Nobody has connected this way of signing in yet (PORTH-698), or the person who signed in
+ * is not the one who gave the code. Signing out would change neither. */
+function NotConnected() {
+  return (
+    <div className="flex h-screen items-center justify-center bg-gray-50 p-6">
+      <div className="w-full max-w-lg text-center" role="alert" aria-labelledby="not-connected-title">
+        <h1 id="not-connected-title" className="text-lg font-semibold text-gray-900 mb-1">This sign-in isn't connected yet</h1>
+        <p className="text-sm text-gray-500 mb-4">
+          For Shopify, the store's owner connects it: open the EMS app in the Shopify admin, choose Connect, type the
+          code you were given, and sign in as yourself straight away.
+        </p>
+        <button
+          onClick={() => window.location.reload()}
+          className="px-4 py-2 border border-gray-300 text-gray-700 text-sm rounded-lg hover:bg-gray-100 transition-colors"
+        >
+          Back to sign in
+        </button>
+      </div>
+    </div>
+  )
+}
 
 export default function SignInRefused({ refusal }: { refusal: SignInRefusal }) {
   const [stayed, setStayed] = useState(false)
+
+  if (refusal.error === NOT_CONNECTED) return <NotConnected />
 
   return (
     <div className="flex h-screen items-center justify-center bg-gray-50 p-6">

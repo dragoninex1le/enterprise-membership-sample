@@ -134,7 +134,8 @@ const DEFAULT_MAPPING_SOURCE = JSON.stringify(
 
 /** Signs in via the Auth0 Universal Login page. */
 async function signIn(page: Page, email: string, password: string) {
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  // exact: a tenant with a second IdP also shows "Sign in another way".
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.waitForURL(/auth0\.com|eu\.auth0\.com/)
   await page.getByLabel('Email address').fill(email)
   // Use #password to avoid strict-mode conflict with the "Show password" toggle button

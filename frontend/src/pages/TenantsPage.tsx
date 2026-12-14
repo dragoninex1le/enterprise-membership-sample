@@ -6,15 +6,12 @@ import { useNavigate } from 'react-router-dom'
 import { tenantPagePath } from '../hooks/useManagedTenant'
 import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
-import { EMPTY_IDP, IdpFields, idpFormOf, idpFromForm, type IdpForm } from '../components/IdpFields'
+import EditTenant from '../components/EditTenant'
 import NewTenantWizard from '../components/NewTenantWizard'
-import type { Organization, Tenant, UpdateTenantRequest } from '../api/types'
+import { IdpBadges } from '../components/TenantIdps'
+import type { Organization, Tenant } from '../api/types'
 
 interface TenantRow extends Tenant { org_name: string }
-
-interface EditTenantForm extends IdpForm {
-  display_name: string
-}
 
 export default function TenantsPage() {
   const navigate = useNavigate()
@@ -35,9 +32,6 @@ export default function TenantsPage() {
 
   // Edit Tenant
   const [editing, setEditing] = useState<TenantRow | null>(null)
-  const [editForm, setEditForm] = useState<EditTenantForm>({ ...EMPTY_IDP, display_name: '' })
-  const [editSaving, setEditSaving] = useState(false)
-  const [editError, setEditError] = useState<string | null>(null)
 
   const loadAll = async () => {
     setLoading(true)
@@ -63,18 +57,6 @@ export default function TenantsPage() {
   useEffect(() => { loadAll() }, [])
 
   const visible = filterOrgId ? tenants.filter(t => t.org_id === filterOrgId) : tenants
-
-  async function submitEdit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!editing) return
-    setEditSaving(true); setEditError(null)
-    const body: UpdateTenantRequest = { display_name: editForm.display_name, idp_config_override: idpFromForm(editForm, editing.idp_config_override) }
-    try {
-      await tenantsApi.update(editing.tenant_id, body)
-      setEditing(null); loadAll()
-    } catch (e: unknown) { setEditError(e instanceof Error ? e.message : 'Failed') }
-    finally { setEditSaving(false) }
-  }
 
   /** Re-announce a tenant on the event plane, changing nothing about it.
    *
@@ -105,15 +87,6 @@ export default function TenantsPage() {
     } finally {
       setAnnouncing(null)
     }
-  }
-
-  function openEdit(t: TenantRow) {
-    setEditing(t)
-    setEditForm({
-      display_name: t.display_name,
-      ...idpFormOf(t.idp_config_override),
-    })
-    setEditError(null)
   }
 
   async function doSuspend(t: TenantRow) {
@@ -179,9 +152,9 @@ export default function TenantsPage() {
                 <td className="px-4 py-3 text-gray-500">{t.org_name}</td>
                 <td className="px-4 py-3 text-gray-500">{t.tenant_tier}</td>
                 <td className="px-4 py-3">
-                  {t.idp_config_override
-                    ? <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">configured</span>
-                    : <span className="text-gray-300 text-xs">—</span>}
+                  <div className="flex flex-col items-start gap-1">
+                    <IdpBadges tenant={t} onOpen={() => setEditing(t)} />
+                  </div>
                 </td>
                 <td className="px-4 py-3">
                   <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
@@ -194,7 +167,7 @@ export default function TenantsPage() {
                       className="text-xs px-2 py-1 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 text-indigo-700 font-medium">
                       Manage →
                     </button>
-                    <button onClick={() => openEdit(t)}
+                    <button onClick={() => setEditing(t)}
                       className="text-xs px-2 py-1 border border-gray-300 rounded hover:bg-gray-100 text-gray-600">Edit</button>
                     <button onClick={() => doAnnounce(t)} disabled={announcing === t.tenant_id}
                       title="Re-emit this tenant's lifecycle event so consuming services can catch up. Changes nothing about the tenant."
@@ -227,31 +200,7 @@ export default function TenantsPage() {
         }} />
       )}
 
-      {/* Edit Tenant Modal */}
-      {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto">
-            <h2 className="text-lg font-semibold text-gray-900 mb-1">Edit Tenant</h2>
-            <p className="text-xs font-mono text-gray-400 mb-4">{editing.tenant_id}</p>
-            {editError && <div className="mb-3 rounded-md bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">{editError}</div>}
-            <form onSubmit={submitEdit} className="space-y-4">
-              <div>
-                <label htmlFor="edit-dn" className="block text-sm font-medium text-gray-700 mb-1">Display Name</label>
-                <input id="edit-dn" type="text" required value={editForm.display_name}
-                  onChange={e => setEditForm(f => ({ ...f, display_name: e.target.value }))}
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-              </div>
-              <IdpFields prefix="edit" form={editForm} setForm={setEditForm} />
-              <div className="flex justify-end gap-3 pt-2">
-                <button type="button" onClick={() => setEditing(null)} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
-                <button type="submit" disabled={editSaving} className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
-                  {editSaving ? 'Saving…' : 'Save'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {editing && <EditTenant tenant={editing} onChange={loadAll} onClose={() => setEditing(null)} />}
     </div>
   )
 }

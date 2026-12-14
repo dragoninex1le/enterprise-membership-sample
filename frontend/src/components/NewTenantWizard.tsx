@@ -1,7 +1,11 @@
-// A new tenant, start to finish. A tenant is only usable once it has an identity
-// provider, an admin role and a claim mapping: without the mapping the token's
-// roles resolve to nothing and nobody can log in, not even its admin. So all of
-// it is collected here, and nothing is created until the last step.
+// A new tenant, start to finish. A tenant is only usable once it has a way to sign
+// in, an admin role and, for an identity provider that sends roles, a claim mapping:
+// without the mapping the token's roles resolve to nothing and nobody can log in, not
+// even its admin. So all of it is collected here, and nothing is created until the last
+// step.
+//
+// Auth0, Keycloak and Shopify are the same kind of thing here: pick one, fill in what it
+// asks for (TenantIdps.tsx). A tenant can have more than one.
 //
 // Porth has no organization without a tenant. POST /organizations/ creates an
 // org and its first tenant together, and PUT /tenants/ adds a tenant to an org
@@ -9,9 +13,9 @@
 import { useState } from 'react'
 import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
-import { claimConfigsApi } from '../api/claimConfigs'
-import { DEFAULT_CLAIM_MAPPING } from '../constants'
-import { EMPTY_IDP, IdpFields, idpFromForm, rolesClaimFor, type IdpForm } from './IdpFields'
+import { SAMPLE_ROLES } from '../constants'
+import { detailsOf } from './IdpFields'
+import { CodesToGive, IdpList, RolesClaim, newEntry, ready, saveIdps, type IdpEntry } from './TenantIdps'
 import type { Organization, TenantTier } from '../api/types'
 
 const TIERS: readonly TenantTier[] = ['production', 'staging', 'development', 'sandbox']
@@ -24,24 +28,14 @@ const INPUT = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:
 const LABEL = 'block text-sm font-medium text-gray-700 mb-1'
 const HINT = 'mt-1 text-xs text-gray-400'
 
-interface WizardForm extends IdpForm {
+interface WizardForm {
   org_id: string; org_name: string; org_slug: string
   tenant_id: string; display_name: string; tenant_tier: TenantTier
-  /** null until the operator edits it, so it follows the provider and audience. */
-  roles_claim: string | null
   admin_role_source_key: string
 }
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : 'Failed'
-}
-
-/** A new tenant's claim mapping: Porth's template, reading roles from this tenant's claim. */
-function mappingSource(rolesClaim: string): Record<string, unknown> {
-  return {
-    ...DEFAULT_CLAIM_MAPPING,
-    fields: DEFAULT_CLAIM_MAPPING.fields.map(f => ({ ...f, source: rolesClaim })),
-  }
 }
 
 export default function NewTenantWizard({ orgs, initialOrgId, onClose }: {
@@ -52,16 +46,17 @@ export default function NewTenantWizard({ orgs, initialOrgId, onClose }: {
 }) {
   const [step, setStep] = useState(0)
   const [form, setForm] = useState<WizardForm>({
-    ...EMPTY_IDP, org_id: initialOrgId, org_name: '', org_slug: '', tenant_id: '', display_name: '',
-    tenant_tier: 'production', roles_claim: null, admin_role_source_key: 'tenant-admin',
+    org_id: initialOrgId, org_name: '', org_slug: '', tenant_id: '', display_name: '',
+    tenant_tier: 'production', admin_role_source_key: 'tenant-admin',
   })
+  const [idps, setIdps] = useState<IdpEntry[]>(() => [newEntry()])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // What has been created so far. A retry resumes after these, so it never
-  // creates the tenant twice, and once there is a tenant its details are fixed.
-  const [done, setDone] = useState({ tenant: false, idp: false, claims: false })
-
-  const rolesClaim = form.roles_claim ?? rolesClaimFor(form)
+  // A retry saves the providers again, which does no harm, but never creates the tenant
+  // twice; and once there is a tenant its details are fixed.
+  const [tenantMade, setTenantMade] = useState(false)
+  const [codes, setCodes] = useState<string[]>([])
+  const withClaim = idps.filter(e => detailsOf(e.form.idp_provider).rolesInToken)
 
   function next(e: React.FormEvent) {
     e.preventDefault()
@@ -71,64 +66,58 @@ export default function NewTenantWizard({ orgs, initialOrgId, onClose }: {
   async function create(e: React.FormEvent) {
     e.preventDefault()
     setSaving(true); setError(null)
-    const progress = { ...done }
+    let made = tenantMade
     const tenant = {
       tenant_id: form.tenant_id.trim(), display_name: form.display_name, tenant_tier: form.tenant_tier,
       admin_role_source_key: form.admin_role_source_key.trim(),
     }
     try {
-      if (!progress.tenant) {
+      if (!made) {
         if (form.org_id === NEW_ORG) {
           await organizationsApi.create({ name: form.org_name, slug: form.org_slug, tenant })
         } else {
           await tenantsApi.create({ ...tenant, org_id: form.org_id })
         }
-        progress.tenant = true
+        made = true
+        setTenantMade(true)
       }
-      if (!progress.idp) {
-        // Porth's create accepts idp_config_override and does not store it, so
-        // the config always goes by PATCH, which does.
-        await tenantsApi.update(tenant.tenant_id, { idp_config_override: idpFromForm(form) })
-        progress.idp = true
-      }
-      if (!progress.claims) {
-        await claimConfigsApi.create({ tenant_id: tenant.tenant_id, mapping_source: mappingSource(rolesClaim.trim()) })
-        progress.claims = true
-      }
-      onClose(null)
+      const toGive = await saveIdps(tenant.tenant_id, idps)
+      if (toGive.length > 0) setCodes(toGive)
+      else onClose(null)
     } catch (e: unknown) {
-      setDone(progress)
-      setError(!progress.tenant
-        ? `The tenant was not created: ${message(e)}`
-        : `${tenant.tenant_id} was created, but its ${progress.idp ? 'claim mapping' : 'identity provider'} was not saved: ${message(e)}. Retry to finish it.`)
+      setError(made
+        ? `${tenant.tenant_id} was created, but ${message(e)}. Retry to finish it.`
+        : `The tenant was not created: ${message(e)}`)
     } finally {
       setSaving(false)
     }
   }
 
   function cancel() {
-    if (done.tenant) {
-      onClose(`${form.tenant_id.trim()} was created, but has no ${done.idp ? 'claim mapping' : 'identity provider or claim mapping'}, so nobody can log in to it. ${done.idp ? 'Use Manage' : 'Use Edit and Manage'} to finish it.`)
-    } else {
-      onClose(null)
-    }
+    onClose(tenantMade
+      ? `${form.tenant_id.trim()} was created, but its identity provider is not set up, so nobody can log in to it. Use Edit and Manage to finish it.`
+      : null)
   }
 
   const navigation = (
     <div className="flex justify-between gap-3 pt-2">
       <button type="button" onClick={cancel} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
       <div className="flex gap-3">
-        {step > 0 && !done.tenant && (
+        {step > 0 && !tenantMade && (
           <button type="button" onClick={() => setStep(s => s - 1)} disabled={saving} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50">Back</button>
         )}
         {step < STEPS.length - 1
-          ? <button type="submit" className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">Next</button>
+          ? <button type="submit" disabled={step === 2 && !idps.every(ready)} className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">Next</button>
           : <button type="submit" disabled={saving} className="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
-              {saving ? 'Creating…' : done.tenant ? 'Retry' : 'Create'}
+              {saving ? 'Creating…' : tenantMade ? 'Retry' : 'Create'}
             </button>}
       </div>
     </div>
   )
+
+  if (codes.length > 0) {
+    return <CodesToGive title={`${form.display_name} was created`} codes={codes} onClose={() => onClose(null)} />
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -195,26 +184,26 @@ export default function NewTenantWizard({ orgs, initialOrgId, onClose }: {
 
         {step === 2 && (
           <form onSubmit={next} className="space-y-4">
-            <IdpFields prefix="nt" form={form} setForm={setForm} />
+            <IdpList prefix="nt" entries={idps} setEntries={setIdps} />
             {navigation}
           </form>
         )}
 
         {step === 3 && (
           <form onSubmit={create} className="space-y-4">
-            <p className="text-sm text-gray-600">Without these, nobody can log in to this tenant, not even its admin.</p>
-            <div>
-              <label htmlFor="nt-claim" className={LABEL}>Roles Claim</label>
-              <input id="nt-claim" type="text" required value={rolesClaim} disabled={done.claims}
-                onChange={e => setForm(f => ({ ...f, roles_claim: e.target.value }))} className={`${INPUT} font-mono`} />
-              <p className={HINT}>The claim in your identity provider's token that lists the user's roles.</p>
-            </div>
+            <p className="text-sm text-gray-600">Without {withClaim.length > 0 ? 'these' : 'this'}, nobody can log in to this tenant, not even its admin.</p>
+            {withClaim.map((entry, n) => (
+              <RolesClaim key={entry.key} id={n === 0 ? 'nt-claim' : `nt-claim${n + 1}`} form={entry.form}
+                label={withClaim.length > 1 ? `Roles Claim (${detailsOf(entry.form.idp_provider).label})` : undefined}
+                setForm={fn => setIdps(all => all.map(e => e.key === entry.key ? { ...e, form: fn(e.form) } : e))} />
+            ))}
             <div>
               <label htmlFor="nt-arsk" className={LABEL}>Admin Role Value</label>
-              <input id="nt-arsk" type="text" required value={form.admin_role_source_key} disabled={done.tenant}
+              <input id="nt-arsk" type="text" required value={form.admin_role_source_key} disabled={tenantMade}
                 onChange={e => setForm(f => ({ ...f, admin_role_source_key: e.target.value }))}
                 placeholder="e.g. tenant-admin" className={`${INPUT} font-mono`} />
-              <p className={HINT}>The value in that claim that makes someone this tenant's admin. Your identity provider must send it for them.</p>
+              {withClaim.length > 0 && <p className={HINT}>The value in that claim that makes someone this tenant's admin. Your identity provider must send it for them.</p>}
+              {withClaim.length < idps.length && <p className={HINT}>EMS's Shopify app gives its admins <span className="font-mono">{SAMPLE_ROLES.TENANT_ADMIN}</span>. With any other value here, nobody who signs in through it is an admin.</p>}
             </div>
             {navigation}
           </form>

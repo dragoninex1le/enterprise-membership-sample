@@ -41,7 +41,7 @@ test.describe('Organizations page', () => {
 
     await expect(page.getByRole('checkbox', { name: 'Identity Provider' })).toHaveCount(0)
     const provider = page.getByLabel('Identity Provider', { exact: true })
-    await expect(provider.locator('option')).toHaveText(['Auth0', 'Keycloak'])
+    await expect(provider.locator('option')).toHaveText(['Auth0', 'Keycloak', 'Shopify'])
     await provider.selectOption({ label: 'Keycloak' })
     await expect(page.getByLabel('Realm', { exact: true })).toBeVisible()
     await expect(page.getByLabel('Auth0 Organization ID', { exact: true })).toHaveCount(0)

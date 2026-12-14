@@ -328,6 +328,22 @@ Parameters:
       as well as the browser authorizer's role: whichever authorizer served the
       request assumes the app's role.
 
+  # ── EMS's Shopify app (PORTH-698) ────────────────────────────────────────
+  ShopifyAppClientId:
+    Type: String
+    Default: ''
+    Description: >-
+      This environment's Shopify app, from shopify_app/shopify.app.{slot}.toml. The same
+      app Porth signs people in with. Empty = no Shopify app: nothing of it is deployed.
+  EstynSettingsTable:
+    Type: String
+    Default: ems-settings
+    Description: EMS's settings table, where Porth's install writes the Shopify app's settings.
+  EstynSettingsSecret:
+    Type: String
+    Default: ems-settings/key
+    Description: The name of that table's key secret, which opens the app's client secret.
+
 Conditions:
 
   # PORTH-587. Both KMS grants name a key ARN in their Resource, and IAM rejects
@@ -351,6 +367,10 @@ Conditions:
   HasBearerSurface: !And
     - !Condition IsTenantApiHosts
     - !Not [!Equals [!Ref PorthBearerAuthorizerFunctionArn, '']]
+  # PORTH-698. Its page is at shopify.api.{slot}, so it needs the tenant API hosts.
+  HasShopifyApp: !And
+    - !Condition IsTenantApiHosts
+    - !Not [!Equals [!Ref ShopifyAppClientId, '']]
 
 Resources:
 
@@ -925,6 +945,137 @@ Resources:
       DomainName: !Ref PlatformApiDomain
       Stage: $default
       ApiMappingKey: suppliers
+
+  # ── EMS's Shopify app: the Users and roles page (PORTH-698) ─────────────────
+  #
+  # shopify_app/. A store's owner opens it in their Shopify admin and ties their people to
+  # EMS's roles; Porth reads what they saved when one of those people signs in with
+  # Shopify. It is at https://shopify.api.{slot}.{zone}/shopify-app/. The wildcard domain,
+  # certificate and DNS record already cover that host, and Porth reserves the tenant id
+  # `shopify`. The mapping is on every tenant's host too, so the function itself refuses
+  # every host but its own.
+  #
+  # No Porth authorizer: these people have no Porth session. The function checks the token
+  # Shopify gives the page, on every request.
+  ShopifyAppRole:
+    Type: AWS::IAM::Role
+    Condition: HasShopifyApp
+    Properties:
+      RoleName: !Sub ems-shopify-app-${EnvironmentSlot}
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ems-shopify-app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The key secret opens every sealed value in the table, tenants' client
+              # secrets among them, so what this role may READ is the Shopify component
+              # only: its rows through the index, and the two kinds of row that say
+              # whether they changed.
+              - Sid: ShopifySettings
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/by-component
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [estyn-shopify-auth]
+                  "Null":
+                    dynamodb:LeadingKeys: "false"
+              - Sid: ShopifySettingsVersions
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem]
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["@table", "@meta#*"]
+                  "Null":
+                    dynamodb:LeadingKeys: "false"
+              - Sid: SettingsKey
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                # Six characters Secrets Manager adds to the name.
+                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EstynSettingsSecret}-??????
+
+  ShopifyAppFunction:
+    Type: AWS::Serverless::Function
+    Condition: HasShopifyApp
+    Properties:
+      FunctionName: !Sub ems-shopify-app-${EnvironmentSlot}
+      CodeUri: shopify_app/
+      Handler: shopify_app.lambda_entry.handler
+      Runtime: python3.12
+      # A save asks Shopify three things in turn, each up to the app's own timeout; API
+      # Gateway gives up at 30 seconds.
+      Timeout: 29
+      MemorySize: 512
+      Role: !GetAtt ShopifyAppRole.Arn
+      Environment:
+        Variables:
+          ENVIRONMENT_SLOT: !Ref EnvironmentSlot
+          SHOPIFY_CLIENT_ID: !Ref ShopifyAppClientId
+          SHOPIFY_APP_HOST: !Sub shopify.api.${CloudFrontApexAlias}
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
+
+  ShopifyAppApi:
+    Type: AWS::ApiGatewayV2::Api
+    Condition: HasShopifyApp
+    Properties:
+      Name: !Sub ems-shopify-app-${EnvironmentSlot}
+      ProtocolType: HTTP
+      Description: The Users and roles page in the Shopify admin (open; Shopify's own token is checked by the function).
+
+  ShopifyAppIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: HasShopifyApp
+    Properties:
+      ApiId: !Ref ShopifyAppApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ShopifyAppFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  ShopifyAppRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasShopifyApp
+    Properties:
+      ApiId: !Ref ShopifyAppApi
+      RouteKey: $default
+      AuthorizationType: NONE
+      Target: !Sub integrations/${ShopifyAppIntegration}
+
+  ShopifyAppStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Condition: HasShopifyApp
+    Properties:
+      ApiId: !Ref ShopifyAppApi
+      StageName: $default
+      AutoDeploy: true
+
+  ShopifyAppPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasShopifyApp
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ShopifyAppFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ShopifyAppApi}/*
+
+  TenantApiShopifyAppMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasShopifyApp
+    DependsOn: ShopifyAppStage
+    Properties:
+      ApiId: !Ref ShopifyAppApi
+      DomainName: !Ref TenantApiDomain
+      Stage: $default
+      ApiMappingKey: shopify-app
 
   # The A record is NOT here. HostedZoneName makes CloudFormation resolve the
   # zone with route53:ListHostedZones, and sample-app-deploy-role holds
@@ -2390,6 +2541,10 @@ Outputs:
       delegated_mint_caller_role_arns, or every supplier session is refused at
       Porth's key policy.
     Value: !GetAtt SupplierPortalRole.Arn
+  ShopifyAppUrl:
+    Condition: HasShopifyApp
+    Description: The Users and roles page, as application_url in shopify_app/shopify.app.{slot}.toml.
+    Value: !Sub https://shopify.api.${CloudFrontApexAlias}/shopify-app/
   SampleAppBearerApiId:
     Condition: HasBearerSurface
     Description: The sample app's bearer API (MCP, connector tokens), on Porth's bearer authorizer.
