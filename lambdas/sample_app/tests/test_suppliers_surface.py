@@ -68,11 +68,23 @@ def test_suppliers_is_mapped_on_both_api_domains(res):
 def test_the_portal_role_is_named_and_holds_its_half_of_the_mint_grant(res):
     role = res["SupplierPortalRole"]["Properties"]
     assert role["RoleName"] == {"Sub": "ems-supplier-portal-${EnvironmentSlot}"}
-    by_sid = {s["Sid"]: s for s in role["Policies"][0]["PolicyDocument"]["Statement"]}
-    assert by_sid["SignMintRequests"]["Condition"]["ForAnyValue:StringEquals"]["kms:ResourceAliases"] == {
-        "Sub": "alias/porth-delegated-mint-request-${PorthBranch}"}
+    statements = role["Policies"][0]["PolicyDocument"]["Statement"]
+    by_sid = {s["Sid"]: s for s in statements if "Sid" in s}
+    # One exact key, never a pattern over this account's: the key may be held in another
+    # account, which no local alias or key/* matches.
+    [(condition, sign, otherwise)] = [s["If"] for s in statements if "If" in s]
+    assert condition == "HasDelegatedMintRequestKey" and otherwise == {"Ref": "AWS::NoValue"}
+    assert sign["Sid"] == "SignMintRequests"
+    assert sign["Resource"] == {"Ref": "DelegatedMintRequestKeyArn"}
     assert by_sid["CallPorthMint"]["Resource"]["Sub"].endswith("function:porth-${PorthBranch}-delegated-mint")
     assert by_sid["PorthServiceDocuments"]["Resource"]["Sub"].endswith("/services/*")
+
+
+def test_the_deploy_passes_the_mint_key_porth_publishes():
+    """The role names the key by ARN, so a deploy that does not pass it signs nobody in."""
+    deploy = (ROOT / ".github/workflows/deploy-sample-app.yml").read_text()
+    assert "/infra/delegated-mint-request-key-arn" in deploy
+    assert 'DelegatedMintRequestKeyArn=${MINT_REQUEST_KEY_ARN}' in deploy
 
 
 def _statements(res):

@@ -60,7 +60,7 @@ locals {
 # here that quietly lacked the second statement would look identical in the
 # console.
 resource "aws_kms_key" "service_signing" {
-  for_each = local.signing_keys
+  for_each = local.own_signing_keys
 
   description              = "EMS ${each.value.direction} signing key for ${each.value.service_id} (${var.porth_branch})"
   key_usage                = "SIGN_VERIFY"
@@ -103,7 +103,7 @@ resource "aws_kms_key" "service_signing" {
 # is the concrete key ARN, because an alias is a moving pointer and a trust list
 # pointing at one would trust whatever it was moved to.
 resource "aws_kms_alias" "service_signing" {
-  for_each = local.signing_keys
+  for_each = local.own_signing_keys
 
   name          = "alias/porth-context-${each.value.service_id}-${each.value.direction}-${var.porth_branch}"
   target_key_id = aws_kms_key.service_signing[each.key].key_id
@@ -153,7 +153,7 @@ resource "aws_kms_alias" "service_signing" {
 data "aws_kms_public_key" "service_signing" {
   for_each = local.signing_keys
 
-  key_id = aws_kms_key.service_signing[each.key].arn
+  key_id = local.signing_key_arns[each.key]
 }
 
 locals {
@@ -214,7 +214,7 @@ locals {
       endpoints = {
         default = { mode = "invoke", target = local.endpoints[service].request }
       }
-      keys = [
+      keys = concat([
         for key, pair in local.signing_keys : {
           # The ALIAS, not the key ARN (PORTH-623, Richard 2026-08-25). This
           # field answers "what does this service sign with", and an alias is
@@ -224,12 +224,21 @@ locals {
           # NOT the kid. The kid identifies which key produced a signature and
           # already travels in the envelope header — storing a copy here would
           # duplicate what the token carries.
-          alias       = aws_kms_alias.service_signing[key].name
+          #
+          # The pool's keys are named by full ARN: a bare alias resolves in the
+          # signer's own account, where the pool's does not exist.
+          alias       = local.shared ? local.signing_key_arns[key] : aws_kms_alias.service_signing[key].name
           direction   = pair.direction
           public_key  = data.aws_kms_public_key.service_signing[key].public_key
           description = "EMS ${pair.service_id} ${pair.direction}"
         } if pair.service_id == service
-      ]
+        ], [
+        for key, pair in local.retired_signing_keys : {
+          direction   = pair.direction
+          public_key  = data.aws_kms_public_key.retired_service_signing[key].public_key
+          description = "EMS ${pair.service_id} ${pair.direction} (before the development key pool)"
+        } if pair.service_id == service
+      ])
     }
   }
 }
@@ -263,7 +272,7 @@ resource "aws_ssm_parameter" "service_signing_key_arn" {
   name        = "/porth/${var.porth_branch}/infra/signing-key-arn/${each.value.service_id}/${each.value.direction}"
   description = "EMS ${each.value.direction} signing key ARN for ${each.value.service_id}. Read by the EMS deploy."
   type        = "String"
-  value       = aws_kms_key.service_signing[each.key].arn
+  value       = local.signing_key_arns[each.key]
   overwrite   = true
   tags = merge(local.common_tags, {
     Service   = each.value.service_id

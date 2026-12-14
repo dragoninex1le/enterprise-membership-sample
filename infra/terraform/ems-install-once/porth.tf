@@ -37,10 +37,10 @@ provider "aws" {
 module "porth_install_once" {
   providers = { aws = aws.porth_install_once }
 
-  # porth-v0.4.36: adds the tenant-settings table, its RSA key and
-  # /porth/{branch}/infra/tenant-settings-key-arn (tenant settings). The tag exists
-  # once Porth 0.4.36 is released; apply after the release.
-  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.4.36"
+  # porth-v0.4.47: can use the development key pool instead of keys of its own
+  # (shared_key_arns). The tag exists once Porth 0.4.47 is released; apply after the
+  # release.
+  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.4.47"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A
   # mismatch deploys cleanly and then cannot find its tables.
@@ -66,30 +66,16 @@ module "porth_install_once" {
   # Each role must exist before an apply: a key policy refuses an unknown
   # principal. If a stack ever REPLACES the role, the key policy is left holding
   # its old unique id, signing fails the same way, and the fix is to apply this
-  # again. deploy-sample-app.yml checks for exactly that after every deploy.
+  # again.
+  #
+  # On the development key pool the pool's own list is the control (its
+  # delegated-mint-request entry), and this grants only the invoke: a slot goes in
+  # both.
   delegated_mint_caller_role_arns = local.delegated_mint_callers
-}
 
-# The deploy reads the mint key's policy to check the slot's portal is a named
-# caller (deploy-sample-app.yml, "Check the supplier portal may mint"). Read only:
-# the key policy gives the account root kms:GetKeyPolicy, so IAM can pass it on.
-resource "aws_iam_role_policy" "deploy_role_mint_caller_check" {
-  count = var.deploy_role_name == "" ? 0 : 1
-
-  name = "ems-mint-caller-check"
-  role = var.deploy_role_name
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "ReadMintKeyPolicy"
-        Effect   = "Allow"
-        Action   = ["kms:GetKeyPolicy"]
-        Resource = module.porth_install_once.delegated_mint_request_key_arn
-      },
-    ]
-  })
+  # shared_keys.tf: the development key pool.
+  shared_key_arns = local.shared ? var.shared_key_arns.porth : null
+  keep_own_keys   = var.keep_own_keys
 }
 
 output "porth_delegated_mint_callers" {
