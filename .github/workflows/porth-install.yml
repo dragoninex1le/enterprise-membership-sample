@@ -80,6 +80,8 @@ on:
         # connecting a Shopify store with a code: one that was set up without is asked
         # for one, and signs nobody in until then. 0.4.45 a platform admin can turn a
         # kind of identity provider off on a surface (the Surfaces page needs it).
+        # 0.4.46 a tenant can have its own identity provider for AI assistants, and a
+        # surface a minimum (PORTH-717): the deploy's MCP surface needs it.
         description: 'Porth release version to install/upgrade to, e.g. 0.4.24 (must be published: s3://porth-releases-084847995635/porth/<version>/manifest.json)'
         required: true
         type: string

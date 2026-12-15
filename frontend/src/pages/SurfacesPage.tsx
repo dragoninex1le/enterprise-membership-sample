@@ -53,8 +53,14 @@ export default function SurfacesPage() {
               <h2 className="text-lg font-semibold text-gray-900">{surface.display_name}</h2>
               <p className="text-xs font-mono text-gray-400">{surface.id}</p>
               <Permissions surface={surface} />
+              {surface.mcp_sign_in && (
+                <p className="mt-1 text-sm text-gray-500">AI assistants (MCP) sign in here, through the tenant's identity provider on it, or its main one if it has none.</p>
+              )}
               {surface.max_identity_providers !== null && (
                 <p className="mt-1 text-sm text-gray-500">Most identity providers a tenant can have here: {surface.max_identity_providers}.</p>
+              )}
+              {surface.min_identity_providers !== null && (
+                <p className="mt-1 text-sm text-gray-500">Fewest a tenant must keep turned on here: {surface.min_identity_providers}.</p>
               )}
             </div>
             <table className="w-full text-sm">

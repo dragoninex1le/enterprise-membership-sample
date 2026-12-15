@@ -35,7 +35,10 @@
       "hatches": [
         {"source": "identity-provider", "protocol": "auth0"},
         {"source": "identity-provider", "protocol": "keycloak"}
-      ]
+      ],
+      "mcp_sign_in": true,
+      "min_identity_providers": 0,
+      "max_identity_providers": 1
     },
     {
       "key": "supplier", "display_name": "Supplier portal",
