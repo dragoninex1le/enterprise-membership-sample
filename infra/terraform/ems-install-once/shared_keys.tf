@@ -3,8 +3,10 @@
 # are in dragoninex1le/Components, infra/terraform/dev-key-pool.
 #
 # shared_key_arns is set to the pool's keys, created in components on 2026-12-15: applying
-# this moves EMS onto them. use_shared_keys = false goes back. Null keeps this account's
-# own keys. Steps: README.md, "Moving onto the development key pool".
+# this moves EMS onto them. Null keeps this account's own keys. keep_own_keys is false:
+# EMS moved and was proven on the pool on 2026-12-15, so applying this schedules EMS's own
+# keys for deletion and there is no going back. Steps: README.md, "Moving onto the
+# development key pool".
 
 variable "shared_key_arns" {
   description = <<-EOT
@@ -68,7 +70,9 @@ variable "keep_own_keys" {
     the tenants' data keys are re-wrapped.
   EOT
   type        = bool
-  default     = true
+  # False since 2026-12-15: both slots signed in, minted and called ffug on the pool, and
+  # CloudTrail showed no use of EMS's own keys after the switch.
+  default = false
 }
 
 locals {
