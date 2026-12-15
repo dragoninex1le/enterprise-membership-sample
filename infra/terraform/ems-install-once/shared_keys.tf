@@ -2,8 +2,9 @@
 # development environment instead of a set in each account. The keys and who may use them
 # are in dragoninex1le/Components, infra/terraform/dev-key-pool.
 #
-# Off until shared_key_arns is set; unset, this account keeps creating its own keys. To
-# move: README.md, "Moving onto the development key pool".
+# shared_key_arns is set to the pool's keys, created in components on 2026-12-15: applying
+# this moves EMS onto them. use_shared_keys = false goes back. Null keeps this account's
+# own keys. Steps: README.md, "Moving onto the development key pool".
 
 variable "shared_key_arns" {
   description = <<-EOT
@@ -19,7 +20,20 @@ variable "shared_key_arns" {
     })
     services = map(string)
   })
-  default = null
+
+  # dev-key-pool's key_arns output, 2026-12-15. ffug is EMS's first service.
+  default = {
+    porth = {
+      session                = "arn:aws:kms:us-east-1:084847995635:key/9a225eec-ee67-402a-bcdb-250209655fbb"
+      context_signing        = "arn:aws:kms:us-east-1:084847995635:key/70544b25-ebf7-4dd6-a1a4-19d63227235e"
+      delegated_mint_request = "arn:aws:kms:us-east-1:084847995635:key/4a75c67b-eeb8-4883-b51d-8246bb14a7dc"
+      tenant_settings        = "arn:aws:kms:us-east-1:084847995635:key/cb613136-9497-4dbc-a90d-9a1aaec576c8"
+    }
+    services = {
+      "ffug/request"  = "arn:aws:kms:us-east-1:084847995635:key/ecd63b20-161c-42ff-bb0e-2fcc5c1d9d7e" # service-1-request
+      "ffug/response" = "arn:aws:kms:us-east-1:084847995635:key/373e4d9d-b242-4fad-aef7-7f5b7b2c59dc" # service-1-response
+    }
+  }
 
   validation {
     condition = var.shared_key_arns == null ? true : (
