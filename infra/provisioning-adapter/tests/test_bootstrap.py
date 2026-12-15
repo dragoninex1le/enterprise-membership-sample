@@ -246,8 +246,9 @@ def _arn(x) -> str:
         return "arn:aws:ssm:us-east-1:195950944420:parameter/prawf/adapter/slot-map"
     text = str(_value(x))
     if text.startswith("{{resolve:ssm:/porth/"):
-        # The install's tenant-settings key, which CloudFormation resolves from Porth's parameter.
-        return "arn:aws:kms:us-east-1:195950944420:key/0f1e2d3c-tenant-settings"
+        # The install's tenant-settings key, which CloudFormation resolves from Porth's parameter: since
+        # 2026-12-15 the development key pool's, in components.
+        return "arn:aws:kms:us-east-1:084847995635:key/0f1e2d3c-tenant-settings"
     return re.sub(r"\$\{([^}]+)\}", lambda m: _RESOLVED[m.group(1)], text)
 
 
@@ -314,3 +315,16 @@ def test_the_boundary_updates_in_place(boot):
     assert props["ManagedPolicyName"] == "prawf-adapter-boundary"
     assert props["Description"] == "The most any provisioning-adapter role can ever do."
     assert "Path" not in props
+
+
+def test_the_boundary_unwraps_with_this_accounts_keys_or_the_development_pools_only(boot):
+    """Porth's tenant-settings key is the development key pool's, in components (2026-12-13). The boundary
+    is the ceiling; the role's own grant stays the one key Porth's parameter names (template.yml)."""
+    keys = {r for st in _boundary(boot) if any(a.startswith("kms:") for a in actions(st)) for r in resources(st)}
+    assert keys == {"arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*", "arn:aws:kms:${AWS::Region}:084847995635:key/*"}
+
+
+def test_the_deploy_role_reads_the_tenant_settings_key_parameter_and_no_other(boot):
+    ssm = [st for st in statements(boot["DeployRole"]) if any(a.startswith("ssm:") for a in actions(st))]
+    assert [actions(st) for st in ssm] == [["ssm:GetParameter"]]
+    assert resources(ssm[0]) == ["arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/*/infra/tenant-settings-key-arn"]

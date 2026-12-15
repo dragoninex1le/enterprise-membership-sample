@@ -67,6 +67,13 @@ Parameters:
     Description: >
       Porth's Environment (its tables' suffix; the deploy derives it). Names the tenant-settings table,
       the tenants' data-key secrets and the SSM parameter holding the install's tenant-settings key.
+  TenantSettingsKeyArnVersion:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]*$'
+    Description: >
+      The version of Porth's /porth/{PorthEnvironment}/infra/tenant-settings-key-arn parameter (the deploy
+      reads it). Pinned in the two resolves so a changed key - the development key pool's in components,
+      2026-12-13 - changes the template text, and CloudFormation reads the new ARN instead of keeping the old.
   AdapterVersion:
     Type: String
     Default: 0.0.0-dev
@@ -264,7 +271,7 @@ Resources:
                 Action:
                   - kms:Decrypt
                   - kms:GetPublicKey
-                Resource: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn}}'
+                Resource: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn:${TenantSettingsKeyArnVersion}}}'
               - Sid: ScanNothingElse
                 Effect: Deny
                 Action: dynamodb:Scan
@@ -424,7 +431,7 @@ Resources:
           # secret is sealed. PORTH_BRANCH names the data-key secrets, porth/{branch}/tenant-data-key/...
           PORTH_BRANCH: !Ref PorthEnvironment
           PORTH_TENANT_SETTINGS_TABLE: !Sub porth-tenant-settings-${PorthEnvironment}
-          PORTH_TENANT_SETTINGS_KEY_ARN: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn}}'
+          PORTH_TENANT_SETTINGS_KEY_ARN: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn:${TenantSettingsKeyArnVersion}}}'
           PRAWF_AUDIT_TABLE: !Ref AuditTable
           PRAWF_SNAPSHOT_BUCKET: !Ref SnapshotBucket
           ADAPTER_VERSION: !Ref AdapterVersion
