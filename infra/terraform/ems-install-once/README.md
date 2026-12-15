@@ -260,8 +260,16 @@ response.
 4. Run `deploy-sample-app.yml` for `porth-dau` and for `porth-sample`. Between step 2 and
    this, a slot's supplier sign-in and its calls to ffug fail: its roles still name the
    old keys.
-5. Prove it, then set `keep_own_keys = false` and apply. The old keys are scheduled for
-   deletion, and can be recovered for `kms_deletion_window_days` (Porth's, 7 days).
+5. Prove it, then set `keep_own_keys = false` and apply. The plan is 0 to add, 3 to
+   change, 12 to destroy: this account's six keys and their six aliases go; the ffug
+   and mint service documents drop the old public keys; the install role's re-wrap grant
+   drops the old tenant-settings key. Anything else in the plan is a reason to stop. The
+   old keys are scheduled for deletion and can be recovered until it completes: 7 days
+   for Porth's four, `kms_deletion_window_days` (30) for ffug's two. Keys this
+   configuration never managed are not touched.
+
+   EMS set this on 2026-12-15, after both slots signed in, minted and called ffug on the
+   pool and CloudTrail showed no use of EMS's own keys after the switch.
 
 To go back before step 5, set `use_shared_keys = false`, apply, and repeat steps 3 and 4.
 Leave `shared_key_arns` as it is: the re-wrap opens the data keys with the pool's key.
