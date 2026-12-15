@@ -34,8 +34,7 @@
       ],
       "hatches": [
         {"source": "identity-provider", "protocol": "auth0"},
-        {"source": "identity-provider", "protocol": "keycloak"},
-        {"source": "identity-provider", "protocol": "oidc"}
+        {"source": "identity-provider", "protocol": "keycloak"}
       ]
     },
     {
