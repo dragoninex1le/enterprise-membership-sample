@@ -38,7 +38,7 @@ output "signing_key_arns" {
     created to that spec. Validating through the runtime's own loader was the one
     part worth keeping, and it moved to a CI test, which runs earlier.
   EOT
-  value       = { for k, v in aws_kms_key.service_signing : k => v.arn }
+  value       = local.signing_key_arns
 }
 
 output "settings_table_name" {

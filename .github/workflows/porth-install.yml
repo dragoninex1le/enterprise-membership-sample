@@ -82,6 +82,7 @@ on:
         # kind of identity provider off on a surface (the Surfaces page needs it).
         # 0.4.46 a tenant can have its own identity provider for AI assistants, and a
         # surface a minimum (PORTH-717): the deploy's MCP surface needs it.
+        # 0.4.47 the development key pool: keys_changed, below.
         description: 'Porth release version to install/upgrade to, e.g. 0.4.24 (must be published: s3://porth-releases-084847995635/porth/<version>/manifest.json)'
         required: true
         type: string
@@ -147,6 +148,13 @@ on:
         description: 'Provisioned concurrency for the bearer authorizer (0 = none)'
         required: false
         default: '0'
+      keys_changed:
+        # Porth >= 0.4.47: the first run after ems-install-once moved Porth onto other
+        # KMS keys, and the first after moving back (its README).
+        description: "Porth's KMS keys changed since the last run: re-wrap every tenant's data key, and sign everyone out"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   id-token: write
@@ -354,6 +362,14 @@ jobs:
           AUTHORIZER_PROVISIONED_CONCURRENCY: ${{ inputs.authorizer_provisioned_concurrency || '0' }}
           RECREATE_MISSING: ${{ inputs.recreate_missing }}
         run: scripts/porth-deploy.sh
+
+      # Straight after the stack update: until it runs, Porth cannot open any tenant's
+      # sealed settings.
+      - name: Move Porth's data onto its new keys
+        if: ${{ inputs.keys_changed }}
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+        run: scripts/porth-keys-changed.sh
 
       - name: Resolve Porth stack outputs
         id: tables

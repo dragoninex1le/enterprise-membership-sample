@@ -49,10 +49,15 @@ if [ -n "${PORTH_DNS_ZONE:-}" ]; then
 fi
 # Porth 0.4.36: tenant settings, once the install-once Terraform has written the
 # key's parameter. Before that the template leaves tenant settings out.
+#
+# Passed with its version (name:N): the stack reads it through a dynamic reference, and
+# CloudFormation may not notice a new value behind the same text, which would leave Porth
+# on the old key.
 tenant_settings_param="/porth/${EFF_ENV_NAME}/infra/tenant-settings-key-arn"
 if "$here/porth-version-at-least.sh" 0.4.36 "$EFF_PORTH_VERSION" \
-   && aws ssm get-parameter --name "$tenant_settings_param" >/dev/null 2>&1; then
-  params+=( --parameter "TenantSettingsKeyArnFromSsm=${tenant_settings_param}" )
+   && tenant_settings_version=$(aws ssm get-parameter --name "$tenant_settings_param" \
+        --query Parameter.Version --output text 2>/dev/null); then
+  params+=( --parameter "TenantSettingsKeyArnFromSsm=${tenant_settings_param}:${tenant_settings_version}" )
 else
   echo "tenant settings: not configured (no ${tenant_settings_param}, or Porth < 0.4.36)"
 fi

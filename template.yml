@@ -257,6 +257,15 @@ Parameters:
       arrives with PORTH-620. Declared here so the deploy can pass it and the
       wiring is visible rather than appearing all at once later.
 
+  DelegatedMintRequestKeyArn:
+    Type: String
+    Default: ''
+    Description: >
+      ARN of the key a delegated-mint request is signed with (ADR-Z12), published
+      by Porth's install-once module to
+      /porth/{branch}/infra/delegated-mint-request-key-arn. Empty deploys a
+      supplier portal that cannot ask Porth for a session.
+
   FfugRequestSigningKeyArn:
     Type: String
     Default: ''
@@ -356,6 +365,8 @@ Conditions:
   HasFfugResponseSigningKey: !Not [!Equals [!Ref FfugResponseSigningKeyArn, '']]
 
   HasFfugRequestSigningKey: !Not [!Equals [!Ref FfugRequestSigningKeyArn, '']]
+
+  HasDelegatedMintRequestKey: !Not [!Equals [!Ref DelegatedMintRequestKeyArn, '']]
 
   # PORTH-656 — see TenantApiHosts.
   IsTenantApiHosts: !Equals [!Ref TenantApiHosts, 'true']
@@ -747,15 +758,15 @@ Resources:
                 Effect: Allow
                 Action: ssm:GetParameter
                 Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
-              # kms:Sign cannot name an alias ARN as its Resource, so the key is
-              # selected by the alias it carries.
-              - Sid: SignMintRequests
-                Effect: Allow
-                Action: [kms:Sign, kms:DescribeKey]
-                Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
-                Condition:
-                  ForAnyValue:StringEquals:
-                    kms:ResourceAliases: !Sub alias/porth-delegated-mint-request-${PorthBranch}
+              # The one key Porth names for this install, which may be held in another
+              # account (the development key pool), so not selected by a local alias.
+              - !If
+                - HasDelegatedMintRequestKey
+                - Sid: SignMintRequests
+                  Effect: Allow
+                  Action: [kms:Sign, kms:DescribeKey]
+                  Resource: !Ref DelegatedMintRequestKeyArn
+                - !Ref AWS::NoValue
               - Sid: CallPorthMint
                 Effect: Allow
                 Action: lambda:InvokeFunction

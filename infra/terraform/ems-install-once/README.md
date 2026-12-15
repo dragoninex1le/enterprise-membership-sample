@@ -94,6 +94,7 @@ run afterwards, and nothing the application deploy does.
 | `aws_dynamodb_table.settings` | `ems-settings`: the application's estyn-settings table, which Porth >= 0.4.30 reads (PORTH-669) |
 | `aws_secretsmanager_secret.settings_key` | `ems-settings/key`: created empty; `porth-install settings apply` puts the private key |
 | `aws_iam_role_policy.porth_install_settings` | what `porth-install-role` needs to write Porth's settings, and to install estyn-settings |
+| `aws_iam_role_policy.porth_install_key_change` | only on the development key pool: what `porth-install-role` needs to re-wrap tenants' data keys and clear browser sessions |
 | `aws_iam_role_policy.porth_install_deploy` | what `porth-install-role` needs for `porth-install deploy`: continue a stuck rollback, look up Porth's Lambdas, (`recreate_missing`) put a deleted one back, and read the API mappings for `routes refresh` |
 
 ### The settings table is the application's
@@ -242,6 +243,28 @@ Verify grant matrix disappears, and a missing grant can no longer surface as
 
 KMS is now touched by exactly one runtime operation in the whole design: a
 minting role signing with its own key.
+
+## Moving onto the development key pool
+
+Every development environment can use one set of keys held in components
+(084847995635), instead of a set per account: dragoninex1le/Components,
+`infra/terraform/dev-key-pool`. EMS uses six: Porth's four, and ffug's request and
+response.
+
+1. The pool is applied in components, listing this account and its roles.
+2. Commit its `key_arns` output as the default of `shared_key_arns` (`shared_keys.tf`),
+   and apply here. Porth's parameters, the mint's service document and `services/ffug`
+   now name the pool's keys. **The plan must destroy no key and no table.**
+3. Run `porth-install.yml` with **keys_changed** ticked. It deploys Porth, wraps every
+   tenant's data key with the new key, and signs everyone out.
+4. Run `deploy-sample-app.yml` for `porth-dau` and for `porth-sample`. Between step 2 and
+   this, a slot's supplier sign-in and its calls to ffug fail: its roles still name the
+   old keys.
+5. Prove it, then set `keep_own_keys = false` and apply. The old keys are scheduled for
+   deletion, and can be recovered for `kms_deletion_window_days` (Porth's, 7 days).
+
+To go back before step 5, set `use_shared_keys = false`, apply, and repeat steps 3 and 4.
+Leave `shared_key_arns` as it is: the re-wrap opens the data keys with the pool's key.
 
 ## The trust list is fail-closed
 
