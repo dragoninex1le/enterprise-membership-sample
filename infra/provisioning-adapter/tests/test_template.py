@@ -235,3 +235,14 @@ def test_prawfs_bookkeeping_has_its_own_table_kept_out_of_porths(tpl):
     (grant,) = [st for n, st in _statements(tpl) if n == "DataRole" and st.get("Sid") == "PrawfAuditTable"]
     assert grant["Resource"] == {"GetAtt": "AuditTable.Arn"}
     assert "dynamodb:Scan" not in _actions(grant)
+
+
+def test_the_tenant_settings_key_is_read_at_the_parameters_version_so_a_new_key_redeploys(raw):
+    """A {{resolve:ssm:...}} whose text does not change is not read again, so a moved key (the development
+    key pool, 2026-12-13) would leave the adapter on the old one. The deploy passes the version."""
+    text = TEMPLATE.read_text()
+    assert text.count("tenant-settings-key-arn:${TenantSettingsKeyArnVersion}}}") == 2
+    assert "tenant-settings-key-arn}}" not in text
+    workflow = (TEMPLATE.parents[2] / ".github" / "workflows" / "deploy-provisioning-adapter.yml").read_text()
+    assert '"TenantSettingsKeyArnVersion=${{ steps.porth.outputs.TenantSettingsKeyArnVersion }}"' in workflow
+    assert "--query Parameter.Version" in workflow

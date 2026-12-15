@@ -155,7 +155,11 @@ Resources:
             Action:
               - kms:Decrypt
               - kms:GetPublicKey
-            Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
+            # This account's own, or the development key pool's in components. template.yml grants the
+            # one key Porth's parameter names; the pool's key policy names this role.
+            Resource:
+              - !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
+              - !Sub arn:aws:kms:${AWS::Region}:084847995635:key/*
           - Sid: PorthEventBuses
             Effect: Allow
             Action: events:PutEvents
@@ -219,6 +223,12 @@ Resources:
                 Resource:
                   - arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*
                   - arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*/*
+              # The version of Porth's tenant-settings key parameter, so the stack reads the key it names now
+              # (template.yml TenantSettingsKeyArnVersion). Read only; Porth's install writes it.
+              - Sid: ReadTheTenantSettingsKeyVersion
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/*/infra/tenant-settings-key-arn
               - Sid: InAccountProofInvoke
                 Effect: Allow
                 Action: lambda:InvokeFunction
