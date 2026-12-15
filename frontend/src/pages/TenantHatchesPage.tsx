@@ -6,15 +6,30 @@ import { Link } from 'react-router-dom'
 import { idpsApi } from '../api/idps'
 import { surfacesApi } from '../api/surfaces'
 import type { Surface, TenantIdp, TenantIdpWrite } from '../api/types'
-import { IdpFields, WEB_ADMIN_SURFACE, detailsOf, protocolLabel, providerOf, useOffered } from '../components/IdpFields'
+import { IDP_PROVIDERS, IdpFields, detailsOf, protocolLabel, providerOf } from '../components/IdpFields'
 import { CodesToGive, RolesClaim, STAGES, entryOf, needsRolesClaim, newEntry, ready, saveIdps, type IdpEntry } from '../components/TenantIdps'
 import { useManagedTenant } from '../hooks/useManagedTenant'
 
-/** Who comes in on the surfaces where nothing is added here. */
+/** Who comes in on the surfaces that take no identity provider. */
 const USED_BY: Record<string, string> = {
-  'sample-app:mcp': "AI assistants sign in with the tenant's main identity provider for now, so there is nothing to add here.",
   'sample-app:supplier': "Suppliers come in through SupplierLink, once the tenant's own admin links its buyer account on Supplier network.",
 }
+
+/** The providers this form can set up that *surface* takes and nobody has turned off. */
+const offeredOn = (surface: Surface) => IDP_PROVIDERS.filter(p =>
+  surface.hatches.some(h => h.source === 'identity-provider' && h.name === p.id && h.on))
+
+/** How many a tenant can have on *surface*, in words, or null when it says nothing. */
+function limitsOf({ min_identity_providers: min, max_identity_providers: max }: Surface): string | null {
+  if (max !== null && (min ?? 0) === 0) return `Up to ${max}`
+  if (max !== null) return `${min} to ${max}`
+  return min ? `At least ${min}` : null
+}
+
+/** What AI assistants sign in with, on the surface they sign in to. */
+const mcpNote = (here: TenantIdp[]) => here.some(i => i.enabled)
+  ? "AI assistants sign in with this one. It isn't offered on the web sign-in page. It needs its own client at the provider, with the tenant's /porth/oauth/callback address."
+  : "AI assistants sign in with the tenant's main identity provider until one is added here. It needs its own client at the provider, not the web admin's."
 
 const ON = ['On', 'bg-green-100 text-green-700'] as const
 const OFF = 'bg-gray-100 text-gray-700'
@@ -43,7 +58,6 @@ export default function TenantHatchesPage() {
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState<IdpEntry | null>(null)
-  const offered = useOffered()
 
   const run = useCallback(async (change?: () => Promise<unknown>) => {
     setBusy(true); setProblem(null)
@@ -64,15 +78,23 @@ export default function TenantHatchesPage() {
     run(() => idpsApi.remove(tenantId, idp.idp_id))
   }
 
-  const used = idps.map(i => providerOf(i.config))
-  const free = offered.find(p => !used.includes(p.id))
   const nowhere = idps.filter(i => !surfaces?.some(s => s.id === i.config.surface))
+  /** The provider an Add on *surface* starts with, or none when it takes no more. */
+  const addable = (surface: Surface, here: TenantIdp[]) => {
+    const max = surface.max_identity_providers
+    if (max !== null && here.length >= max) return undefined
+    const used = here.map(i => providerOf(i.config))
+    return offeredOn(surface).find(p => !used.includes(p.id))
+  }
 
   const rows = (some: TenantIdp[], surface?: Surface) => (
     <ul className="divide-y divide-gray-100">
       {some.map(idp => {
         const [says, colours] = stateOf(idp, surface)
         const kind = protocolLabel(idp.config.protocol)
+        // Porth refuses taking one away below the surface's minimum: don't offer it.
+        const atMinimum = idp.enabled && (surface?.min_identity_providers ?? 0)
+          >= some.filter(i => i.enabled).length
         return (
           <li key={idp.idp_id} aria-label={idp.display_name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
             <div className="min-w-[12rem] flex-1">
@@ -87,9 +109,9 @@ export default function TenantHatchesPage() {
               {editable(idp) && <button type="button" className={BUTTON} disabled={busy} onClick={() => setEditing(entryOf(idp))}>Edit</button>}
               {!idp.primary && (
                 <>
-                  {says === ON[0] && <button type="button" className={BUTTON} disabled={busy} onClick={() => run(() => idpsApi.setPrimary(tenantId, idp.idp_id))}>Make main</button>}
-                  <button type="button" className={BUTTON} disabled={busy} onClick={() => turn(idp)}>{idp.enabled ? 'Turn off' : 'Turn on'}</button>
-                  <button type="button" className={`${BUTTON} text-red-600`} disabled={busy} onClick={() => remove(idp)}>Remove</button>
+                  {says === ON[0] && !surface?.mcp_sign_in && <button type="button" className={BUTTON} disabled={busy} onClick={() => run(() => idpsApi.setPrimary(tenantId, idp.idp_id))}>Make main</button>}
+                  {!atMinimum && <button type="button" className={BUTTON} disabled={busy} onClick={() => turn(idp)}>{idp.enabled ? 'Turn off' : 'Turn on'}</button>}
+                  {!atMinimum && <button type="button" className={`${BUTTON} text-red-600`} disabled={busy} onClick={() => remove(idp)}>Remove</button>}
                 </>
               )}
             </div>
@@ -112,13 +134,19 @@ export default function TenantHatchesPage() {
       <div className="space-y-6">
         {surfaces?.map(surface => {
           const here = idps.filter(i => i.config.surface === surface.id)
-          const note = USED_BY[surface.id]
+          const note = surface.mcp_sign_in ? mcpNote(here) : USED_BY[surface.id]
+          const free = addable(surface, here)
+          const limits = limitsOf(surface)
           return (
             <section key={surface.id} aria-label={surface.display_name} className="bg-white border border-gray-200 rounded-lg">
               <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-gray-200">
-                <h2 className="text-base font-semibold text-gray-900">{surface.display_name}</h2>
-                {surface.id === WEB_ADMIN_SURFACE && free && (
-                  <button type="button" disabled={busy} onClick={() => setEditing(newEntry(free.id))}
+                <div>
+                  <h2 className="text-base font-semibold text-gray-900">{surface.display_name}</h2>
+                  {limits && <p className="text-xs text-gray-500">{limits} identity provider{surface.max_identity_providers === 1 ? '' : 's'}</p>}
+                </div>
+                {free && (
+                  <button type="button" disabled={busy}
+                    onClick={() => setEditing(newEntry(free.id, { id: surface.id, name: surface.display_name }))}
                     className="px-3 py-1.5 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">+ Add</button>
                 )}
               </div>
@@ -135,20 +163,28 @@ export default function TenantHatchesPage() {
           </section>
         )}
       </div>
-      {editing && (
-        <EditHatch key={editing.key} tenantId={tenantId} start={editing} others={idps.filter(i => i.idp_id !== editing.saved?.idp_id)}
-          offered={offered} onChange={run} onClose={() => setEditing(null)} />
-      )}
+      {editing && surfaces && (() => {
+        const on = editing.saved?.config.surface ?? editing.surface?.id
+        const surface = surfaces.find(s => s.id === on)
+        return (
+          <EditHatch key={editing.key} tenantId={tenantId} start={editing} surface={on}
+            others={idps.filter(i => i.idp_id !== editing.saved?.idp_id)}
+            offered={surface ? offeredOn(surface) : IDP_PROVIDERS} onChange={run} onClose={() => setEditing(null)} />
+        )
+      })()}
     </div>
   )
 }
 
 /** Add one, or change one: the same fields and the same save as New Tenant and Edit Tenant. */
-function EditHatch({ tenantId, start, others, offered, onChange, onClose }: {
+function EditHatch({ tenantId, start, surface, others, offered, onChange, onClose }: {
   tenantId: string
   start: IdpEntry
+  /** The surface it is on, or goes on. */
+  surface?: string
+  /** All the tenant's other providers: saved with it, so a new one's id is free. */
   others: readonly TenantIdp[]
-  offered: ReturnType<typeof useOffered>
+  offered: typeof IDP_PROVIDERS
   onChange: () => void
   onClose: () => void
 }) {
@@ -178,7 +214,8 @@ function EditHatch({ tenantId, start, others, offered, onChange, onClose }: {
         {error && <div role="alert" className="mb-3 rounded-md bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">{error}</div>}
         <form onSubmit={save} className="space-y-4">
           <IdpFields prefix="hatch" form={entry.form} setForm={setForm} saved={entry.saved} tenantId={tenantId}
-            offered={offered} taken={others.map(i => providerOf(i.config))} onConnectionChange={onChange} />
+            offered={offered} taken={others.filter(i => i.config.surface === surface).map(i => providerOf(i.config))}
+            onConnectionChange={onChange} />
           {needsRolesClaim(entry) && <RolesClaim id="hatch-claim" form={entry.form} setForm={setForm} />}
           <div className="flex justify-end gap-3 pt-2">
             <button type="button" onClick={onClose} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>

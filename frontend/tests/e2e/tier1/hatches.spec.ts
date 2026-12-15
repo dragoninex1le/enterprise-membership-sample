@@ -44,16 +44,19 @@ async function mockPorth(page: Page, { idps = [STAFF, STORE] as Idp[], off = [] 
     }
     const on = (surface: string, h: ReturnType<typeof hatch>) => ({ ...h, on: !isOff.has(`${surface} ${h.hatch}`) })
     return json(route, { surfaces: [
-      { id: 'sample-app:admin', display_name: 'Web admin', admin_area: true, max_identity_providers: null,
+      { id: 'sample-app:admin', display_name: 'Web admin', admin_area: true, mcp_sign_in: false,
+        max_identity_providers: null, min_identity_providers: null,
         permissions: [{ key: 'ar.invoices.read', display_name: 'View Invoices' }],
         porth_permissions: [{ key: 'platform.tenants.read', display_name: 'View Tenants' }, { key: 'roles.read', display_name: 'View Roles' }],
         hatches: [
           hatch('identity-provider:auth0', { tenants: ['platform', TENANT], stays_on: 'platform admins sign in through it' }),
           hatch('identity-provider:keycloak'), hatch('identity-provider:shopify', { tenants: [TENANT, 'other'] }),
         ].map(h => on('sample-app:admin', h)) },
-      { id: 'sample-app:mcp', display_name: 'Accounts tools (MCP)', admin_area: false, max_identity_providers: 1,
+      { id: 'sample-app:mcp', display_name: 'Accounts tools (MCP)', admin_area: false, mcp_sign_in: true,
+        max_identity_providers: 1, min_identity_providers: 0,
         permissions: [], porth_permissions: [], hatches: [hatch('identity-provider:auth0', { requires: ['client_per_hatch'] })] },
-      { id: 'sample-app:supplier', display_name: 'Supplier portal', admin_area: false, max_identity_providers: null,
+      { id: 'sample-app:supplier', display_name: 'Supplier portal', admin_area: false, mcp_sign_in: false,
+        max_identity_providers: null, min_identity_providers: null,
         permissions: [], porth_permissions: [], hatches: [hatch('connector:supplierlink', { stays_on: "Porth doesn't check it yet" })] },
     ] })
   })
@@ -100,6 +103,9 @@ test.describe('Surfaces', () => {
     await expect(admin.getByRole('row', { name: /Keycloak/ })).toContainText('None')
     const mcp = page.getByRole('region', { name: 'Accounts tools (MCP)' })
     await expect(mcp.getByText('Most identity providers a tenant can have here: 1.')).toBeVisible()
+    await expect(mcp.getByText('Fewest a tenant must keep turned on here: 0.')).toBeVisible()
+    await expect(mcp.getByText(/AI assistants \(MCP\) sign in here/)).toBeVisible()
+    await expect(admin.getByText(/AI assistants/)).toHaveCount(0)
     await expect(mcp.getByText('Requires: client per hatch')).toBeVisible()
 
     // Porth says which can't be turned off, and why. It knows no tenants for a connector.
@@ -201,10 +207,36 @@ test.describe("A tenant's hatches", () => {
     await expect(page.getByRole('region', { name: 'On no surface' }).getByRole('listitem')).toHaveCount(1)
     const mcp = page.getByRole('region', { name: 'Accounts tools (MCP)' })
     await expect(mcp.getByRole('listitem')).toHaveCount(1)
-    await expect(mcp.getByText(/AI assistants sign in with the tenant's main/)).toBeVisible()
-    await expect(page.getByRole('button', { name: '+ Add' })).toHaveCount(0) // it has one of each
-    // Only one that works can become the main one.
-    await expect(page.getByRole('button', { name: 'Make main' })).toHaveCount(2)
+    await expect(mcp.getByText('Up to 1 identity provider')).toBeVisible()
+    await expect(mcp.getByText(/AI assistants sign in with this one/)).toBeVisible()
+    // The web admin has one of each it takes, and the MCP surface its one.
+    await expect(page.getByRole('button', { name: '+ Add' })).toHaveCount(0)
+    // Only one that works can become the main one, and not one AI assistants sign in with.
+    await expect(page.getByRole('button', { name: 'Make main' })).toHaveCount(1)
+    await expect(mcp.getByRole('button')).toHaveText(['Edit', 'Turn off', 'Remove'])
+  })
+
+  test('one is added for AI assistants, and only one', async ({ page }) => {
+    const sent = await mockPorth(page)
+    await open(page)
+    const mcp = page.getByRole('region', { name: 'Accounts tools (MCP)' })
+    await expect(mcp.getByText(/AI assistants sign in with the tenant's main identity provider until/)).toBeVisible()
+    await mcp.getByRole('button', { name: '+ Add' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add an identity provider' })
+    // What the MCP surface takes, though the web admin already has an Auth0.
+    await expect(dialog.getByLabel('Identity Provider', { exact: true }).locator('option')).toHaveText(['Auth0'])
+    await dialog.getByLabel('Domain', { exact: true }).fill('e2e.eu.auth0.com')
+    await dialog.getByLabel('Client ID', { exact: true }).fill('assistants-client')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+
+    await expect(mcp.getByRole('listitem', { name: 'Auth0 · Accounts tools (MCP)' })).toBeVisible()
+    await expect(mcp.getByRole('button', { name: '+ Add' })).toHaveCount(0)
+    expect(sent.map(s => s.call)).toEqual(['PUT idps/auth0-2', 'POST claims'])
+    expect(sent[0].body).toMatchObject({
+      display_name: 'Auth0 · Accounts tools (MCP)',
+      config: { protocol: 'auth0', client_id: 'assistants-client', surface: 'sample-app:mcp' },
+    })
   })
 
   test('one is turned off, made the main one and removed, and the main one can only be edited', async ({ page }) => {

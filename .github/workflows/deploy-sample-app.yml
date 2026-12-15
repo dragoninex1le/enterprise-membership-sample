@@ -537,7 +537,9 @@ jobs:
           # does, without either, and died with SettingsUnavailable.
           # 0.4.33 (Porth 0.4.43): registers the file's surfaces (PORTH-698). 0.4.30
           # refuses a file that has them.
-          PORTH_INSTALL_VERSION: '0.4.33'
+          # 0.4.36 (Porth 0.4.46): takes a surface's minimum and its mcp_sign_in mark
+          # (PORTH-717). 0.4.35 refuses a file that has them.
+          PORTH_INSTALL_VERSION: '0.4.36'
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}

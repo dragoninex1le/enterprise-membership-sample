@@ -11,12 +11,16 @@ import {
   type IdpForm,
 } from './IdpFields'
 
-/** One provider on the form: as it is filled in, and as it is saved if it is. */
-export interface IdpEntry { key: number; form: IdpForm; saved?: TenantIdp }
+/** One provider on the form: as it is filled in, and as it is saved if it is. A new one goes
+ * on *surface*, the web admin unless it says, and its name says which surface that is. */
+export interface IdpEntry {
+  key: number; form: IdpForm; saved?: TenantIdp
+  surface?: { id: string; name: string }
+}
 
 let keys = 0
-export const newEntry = (provider = EMPTY_IDP.idp_provider): IdpEntry =>
-  ({ key: ++keys, form: { ...EMPTY_IDP, idp_provider: provider } })
+export const newEntry = (provider = EMPTY_IDP.idp_provider, surface?: IdpEntry['surface']): IdpEntry =>
+  ({ key: ++keys, form: { ...EMPTY_IDP, idp_provider: provider }, surface })
 export const entryOf = (saved: TenantIdp): IdpEntry => ({ key: ++keys, form: idpFormOf(saved.config), saved })
 
 /** Whether saving *entry* gives its provider a roles claim: one it has not had a mapping for. */
@@ -44,9 +48,9 @@ async function saveIdp(tenantId: string, entry: IdpEntry, ids: readonly string[]
   const code = needsCode(form, saved) ? form.code || (await idpsApi.newCode()).code : null
   const idpId = saved?.idp_id ?? freeId(form.idp_provider, ids)
   await idpsApi.put(tenantId, idpId, {
-    display_name: sameKind ? saved.display_name : label,
+    display_name: sameKind ? saved.display_name : entry.surface ? `${label} · ${entry.surface.name}` : label,
     ...(saved && { description: saved.description, enabled: saved.enabled, shareable: saved.shareable }),
-    config: idpFromForm(form, saved?.config),
+    config: idpFromForm(form, saved?.config, entry.surface?.id),
     ...(code && { connection_code: code }),
   })
   if (needsRolesClaim(entry)) {

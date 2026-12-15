@@ -71,7 +71,11 @@ export interface Surface {
   display_name: string
   /** The one Porth's own permissions belong to. */
   admin_area: boolean
+  /** The one AI assistants (MCP) sign in to, through the tenant's provider on it (Porth >= 0.4.46). */
+  mcp_sign_in: boolean
   max_identity_providers: number | null
+  /** The fewest a tenant keeps turned on here; Porth refuses taking one away below it. */
+  min_identity_providers: number | null
   permissions: NamedPermission[]
   porth_permissions: NamedPermission[]
   hatches: SurfaceHatch[]

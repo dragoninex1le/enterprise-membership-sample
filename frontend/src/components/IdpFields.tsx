@@ -113,13 +113,13 @@ function serverOf(address: string): string {
  * config, so fields this form never shows are carried over rather than wiped by
  * an edit to the audience. Not across a change of provider: the old provider's
  * endpoints would be wrong for the new one. Its surface is kept whichever
- * provider it is: that is where the tenant's people come in.
+ * provider it is: that is where the tenant's people come in. A new one goes on *surface*.
  */
-export function idpFromForm(f: IdpForm, base?: TenantIdpConfig): TenantIdpConfig {
+export function idpFromForm(f: IdpForm, base?: TenantIdpConfig, surface = WEB_ADMIN_SURFACE): TenantIdpConfig {
   const kept = base && providerOf(base) === f.idp_provider ? base : undefined
   const shared = {
     client_id: f.idp_client_id, audience: f.idp_audience || undefined,
-    surface: base?.surface ?? WEB_ADMIN_SURFACE,
+    surface: base?.surface ?? surface,
   }
   switch (f.idp_provider) {
     case 'auth0': {
