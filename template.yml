@@ -1450,6 +1450,17 @@ Resources:
               ForAllValues:StringLike:
                 dynamodb:LeadingKeys:
                   - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}#*"
+              StringEquals:
+                aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+          # The track of its own objects: append and read only. It holds other
+          # tenants' reads and copies, which recall depends on, so nothing rewrites it.
+          - Sid: OwnTrackAppendOnly
+            Effect: Allow
+            Action: [dynamodb:PutItem, dynamodb:Query]
+            Resource: !GetAtt SharedContentTable.Arn
+            Condition:
+              ForAllValues:StringLike:
+                dynamodb:LeadingKeys:
                   - "ENV#${aws:PrincipalTag/porth-env}#TRACK#${aws:PrincipalTag/porth-tenant}#*"
               StringEquals:
                 aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
@@ -1491,7 +1502,11 @@ Resources:
                 Condition:
                   StringEquals:
                     aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
-              - Sid: WriteOwnRootsAndTrack
+              # The reader's own tenant (a taken-up copy) and the shared roots
+              # (promotion, guardian edits, guardian assignments). The roots'
+              # assignment rows share the root partition, so only the code and the
+              # check fence those: IAM cannot tell them apart.
+              - Sid: WriteOwnTenantAndRoots
                 Effect: Allow
                 Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt SharedContentTable.Arn
@@ -1499,7 +1514,17 @@ Resources:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys:
                       - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}#*"
-                      - "ENV#${aws:PrincipalTag/porth-env}#ROOT#*"
+                      - "ENV#${aws:PrincipalTag/porth-env}#ROOT#REPO#*"
+                  StringEquals:
+                    aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+              # The track: append only, never rewritten or deleted.
+              - Sid: AppendTrack
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt SharedContentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys:
                       - "ENV#${aws:PrincipalTag/porth-env}#TRACK#*"
                   StringEquals:
                     aws:PrincipalTag/porth-env: !Ref EnvironmentSlot

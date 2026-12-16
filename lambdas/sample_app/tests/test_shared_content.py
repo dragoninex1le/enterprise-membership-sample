@@ -195,3 +195,16 @@ def test_a_proposed_term_promoted_by_a_guardian(apis, monkeypatch):
     edited = hq.put(f"/shared/glossary/{root['object_id']}",
                     json={"title": "Remittance advice", "body": "Better"}).json()
     assert edited["body"] == "Better" and edited["history"][0]["body"] == "A note..."
+
+
+def test_a_guardian_cannot_reach_a_private_term(apis, monkeypatch):
+    """Security review 2026-12-16: the guardian role reached every object by id."""
+    monkeypatch.setenv("GLOSSARY_STEWARD_TENANT", "hq")
+    hq = apis("hq", "g1", sharing=True)
+    hq.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"})
+    term = apis("acme", "u1").post("/sample/glossary/mine", json={"title": "Private", "body": "x"}).json()
+    oid = term["object_id"]
+    assert hq.get(f"/shared/glossary/{oid}").status_code == 404
+    assert hq.put(f"/shared/glossary/{oid}", json={"title": "y"}).status_code == 404
+    assert hq.delete(f"/shared/glossary/{oid}").status_code == 404
+    assert hq.post(f"/shared/glossary/{oid}/promote").status_code == 404

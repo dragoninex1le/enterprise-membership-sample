@@ -267,7 +267,7 @@ class SharedContentStore:
             "pk": self.track_partition(about),
             "sk": f"{entry.at}#{entry.act}#{uuid.uuid4().hex[:6]}",
             "record": json.dumps(asdict(entry)),
-        })
+        }, ConditionExpression="attribute_not_exists(pk)")  # append only, never overwrite
 
     def where_used(self, source: ObjectRef) -> list[TrackRecord]:
         page = self.table.query(KeyConditionExpression=Key("pk").eq(self.track_partition(source)))
