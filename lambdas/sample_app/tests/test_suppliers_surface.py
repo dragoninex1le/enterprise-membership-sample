@@ -109,4 +109,8 @@ def test_the_portal_can_read_the_public_key_but_not_the_private_one(res):
 
 def test_suppliers_is_bound_to_the_apps_role():
     bindings = json.loads((ROOT / "deploy" / "porth" / "session-policy" / "index.template.json").read_text())["bindings"]
-    assert bindings["api-{{ENV_SLOT}}:/suppliers"] == bindings["api-{{ENV_SLOT}}:/sample"]
+    # The same role and policies as /sample. Not the same surfaces (PORTH-715):
+    # test_session_index_composition checks those.
+    def role(key):
+        return {k: v for k, v in bindings[key].items() if k != "surfaces"}
+    assert role("api-{{ENV_SLOT}}:/suppliers") == role("api-{{ENV_SLOT}}:/sample")

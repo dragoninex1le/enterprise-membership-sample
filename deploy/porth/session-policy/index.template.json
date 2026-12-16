@@ -25,6 +25,9 @@
       "role_types": [
         "tenant"
       ],
+      "surfaces": [
+        "sample-app:admin"
+      ],
       "role_arn": "arn:aws:iam::{account}:role/ems-sample-app-${role_type}-{{ENV_SLOT}}",
       "session_policy_arns": [
         "arn:aws:iam::{account}:policy/ems-sample-app-${role_type}-session-{{ENV_SLOT}}"
@@ -33,6 +36,9 @@
     "api-{{ENV_SLOT}}:/sample": {
       "role_types": [
         "tenant"
+      ],
+      "surfaces": [
+        "sample-app:admin"
       ],
       "role_arn": "arn:aws:iam::{account}:role/ems-sample-app-${role_type}-{{ENV_SLOT}}",
       "session_policy_arns": [
@@ -43,6 +49,10 @@
       "role_types": [
         "tenant"
       ],
+      "surfaces": [
+        "sample-app:mcp",
+        "sample-app:admin"
+      ],
       "role_arn": "arn:aws:iam::{account}:role/ems-sample-app-${role_type}-{{ENV_SLOT}}",
       "session_policy_arns": [
         "arn:aws:iam::{account}:policy/ems-sample-app-${role_type}-session-{{ENV_SLOT}}"
@@ -51,6 +61,9 @@
     "api-{{ENV_SLOT}}:/suppliers": {
       "role_types": [
         "tenant"
+      ],
+      "surfaces": [
+        "sample-app:supplier"
       ],
       "role_arn": "arn:aws:iam::{account}:role/ems-sample-app-${role_type}-{{ENV_SLOT}}",
       "session_policy_arns": [
@@ -61,6 +74,9 @@
       "role_types": [
         "tenant",
         "platform-admin"
+      ],
+      "surfaces": [
+        "sample-app:admin"
       ],
       "role_arn": "arn:aws:iam::{account}:role/porth-${role_type}-{{ENV}}",
       "session_policy_arns": [

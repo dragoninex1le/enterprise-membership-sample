@@ -113,5 +113,9 @@ def test_api_gateway_may_invoke_the_bearer_authorizer(resources):
 
 def test_mcp_is_bound_to_the_apps_role_not_porths():
     bindings = json.loads(SESSION_INDEX.read_text())["bindings"]
-    assert bindings["api-{{ENV_SLOT}}:/mcp"] == bindings["api-{{ENV_SLOT}}:/sample"]
+    # The same role and policies as /sample. Not the same surfaces (PORTH-715):
+    # test_session_index_composition checks those.
+    def role(key):
+        return {k: v for k, v in bindings[key].items() if k != "surfaces"}
+    assert role("api-{{ENV_SLOT}}:/mcp") == role("api-{{ENV_SLOT}}:/sample")
     assert "ems-sample-app" in bindings["api-{{ENV_SLOT}}:/mcp"]["role_arn"]
