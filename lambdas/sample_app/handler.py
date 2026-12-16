@@ -12,7 +12,7 @@ from .cors import HostBoundOriginMiddleware
 from .director import DirectorMiddleware, SampleAppDirector
 from .mapping_key import RestoreMappingKey
 from . import trace
-from .routers import dashboard, ar, ap, approvals, diagnostics, storefront, suppliers
+from .routers import dashboard, ar, ap, approvals, diagnostics, glossary, storefront, suppliers, templates
 from .accounts_mcp import http as accounts_mcp
 
 # PORTH-622 — set once, for the whole package, at the entry point.
@@ -159,6 +159,9 @@ app.include_router(dashboard.router)
 app.include_router(ar.router)
 app.include_router(ap.router)
 app.include_router(approvals.router)
+# Porth repositories: this tenant's invoice templates and glossary additions.
+app.include_router(templates.router)
+app.include_router(glossary.router)
 # PORTH-586: which role served the request. Behind the same authorizer as
 # every other route, so it reports the identity of a REAL request rather
 # than of a probe taking a different path to get here.

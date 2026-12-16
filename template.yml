@@ -339,6 +339,26 @@ Parameters:
       request assumes the app's role.
 
   # ── EMS's Shopify app (PORTH-698) ────────────────────────────────────────
+  PorthSharingAuthorizerFunctionArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Porth repositories (0.5): the Porth stack's SharingAuthorizerFunctionArn. It
+      guards SampleAppSharingApi (/shared on the tenant API hosts) and nothing else.
+      Empty: no sharing API, and the templates and glossary stay tenant-only.
+  PorthSharingAuthorizerFunctionRoleArn:
+    Type: String
+    Default: ''
+    Description: >-
+      The Porth stack's SharingAuthorizerFunctionRoleArn: the one principal
+      SampleAppSharingRole trusts.
+  GlossarySteward:
+    Type: String
+    Default: ''
+    Description: >-
+      The tenant whose user appoints the glossary's first guardian (once, while it
+      has none). Empty: nobody can, and the shared glossary has no guardians.
+
   ShopifyAppClientId:
     Type: String
     Default: ''
@@ -380,6 +400,10 @@ Conditions:
     - !Condition IsTenantApiHosts
     - !Not [!Equals [!Ref PorthBearerAuthorizerFunctionArn, '']]
   # PORTH-698. Its page is at shopify.api.{slot}, so it needs the tenant API hosts.
+  # Porth repositories: the sharing API, on the tenant API hosts.
+  HasSharingApi: !And
+    - !Condition IsTenantApiHosts
+    - !Not [!Equals [!Ref PorthSharingAuthorizerFunctionArn, '']]
   HasShopifyApp: !And
     - !Condition IsTenantApiHosts
     - !Not [!Equals [!Ref ShopifyAppClientId, '']]
@@ -408,6 +432,55 @@ Resources:
           KeyType: HASH
         - AttributeName: sk
           KeyType: RANGE
+
+  # ── Porth repositories: content shared across tenants ─────────────────────
+  #
+  # Its own table, apart from the ledgers, so the sharing role, which reads across
+  # tenants, reaches nothing else (lambdas/sample_app/shared_content.py has the keys).
+  SharedContentTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub ems-shared-content-${EnvironmentSlot}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+        - {AttributeName: apk, AttributeType: S}
+        - {AttributeName: ask, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: by-audience
+          KeySchema:
+            - {AttributeName: apk, KeyType: HASH}
+            - {AttributeName: ask, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+
+  # Template logos. Private: an owner uploads through a five-minute link under its own
+  # tenant's prefix; a reader of a shared template gets a five-minute link to that one
+  # picture from the sharing API, after the check.
+  SharedContentPicturesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, PUT]
+            AllowedOrigins: [!Sub "https://*.${CloudFrontApexAlias}"]
+            AllowedHeaders: ["*"]
+            MaxAge: 600
 
   # ── Sample app API, authorized by Porth ───────────────────────────────────
   #
@@ -1287,6 +1360,11 @@ Resources:
                 Resource:
                   - !GetAtt SampleAppTable.Arn
                   - !Sub "${SampleAppTable.Arn}/index/*"
+                  - !GetAtt SharedContentTable.Arn
+              - Sid: OwnTemplatePictures
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${SharedContentPicturesBucket.Arn}/*"
               # Scan is absent from the ceiling as well as the session policy. It
               # populates no dynamodb:LeadingKeys, so ForAllValues:StringLike
               # passes vacuously against it — granting it anywhere in this pair
@@ -1356,6 +1434,79 @@ Resources:
               # braces produce a better error.
               StringEquals:
                 aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+          # Porth repositories: this tenant's own templates and glossary additions,
+          # and the track of its own objects. Another tenant's are reached only
+          # through the sharing API, on the sharing role.
+          - Sid: OwnSharedContent
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:Query
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+            Resource: !GetAtt SharedContentTable.Arn
+            Condition:
+              ForAllValues:StringLike:
+                dynamodb:LeadingKeys:
+                  - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}#*"
+                  - "ENV#${aws:PrincipalTag/porth-env}#TRACK#${aws:PrincipalTag/porth-tenant}#*"
+              StringEquals:
+                aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+          - Sid: OwnTemplatePictures
+            Effect: Allow
+            Action: [s3:PutObject, s3:GetObject]
+            Resource: !Sub "${SharedContentPicturesBucket.Arn}/${!aws:PrincipalTag/porth-env}/${!aws:PrincipalTag/porth-tenant}/*"
+
+  # Porth repositories (ADR-Z13): the role behind the sharing API. Porth's sharing
+  # authorizer assumes it for a signed-in reader and tags it with the reader's own
+  # tenant. It reads every tenant's shared content (Porth's check decides, per
+  # object, on every request), and writes only the reader's own tenant (a taken-up
+  # copy), the shared roots (promotion, guardians) and the track. It never writes
+  # another tenant's rows.
+  SampleAppSharingRole:
+    Type: AWS::IAM::Role
+    Condition: HasSharingApi
+    Properties:
+      RoleName: !Sub ems-sample-app-sharing-${EnvironmentSlot}
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref PorthSharingAuthorizerFunctionRoleArn
+            Action: [sts:AssumeRole, sts:TagSession]
+      Policies:
+        - PolicyName: SharedContent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadSharedContent
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt SharedContentTable.Arn
+                  - !Sub "${SharedContentTable.Arn}/index/*"
+                Condition:
+                  StringEquals:
+                    aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+              - Sid: WriteOwnRootsAndTrack
+                Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !GetAtt SharedContentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys:
+                      - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}#*"
+                      - "ENV#${aws:PrincipalTag/porth-env}#ROOT#*"
+                      - "ENV#${aws:PrincipalTag/porth-env}#TRACK#*"
+                  StringEquals:
+                    aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+              - Sid: SharedTemplatePictures
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${SharedContentPicturesBucket.Arn}/${EnvironmentSlot}/*"
 
   # API Gateway assumes this to call Porth's authorizer, which lives in another
   # stack. Scoped to that one function ARN and nothing else.
@@ -1399,6 +1550,13 @@ Resources:
                   - HasBearerSurface
                   - [!Ref PorthAuthorizerFunctionArn, !Ref PorthBearerAuthorizerFunctionArn]
                   - !Ref PorthAuthorizerFunctionArn
+              - !If
+                - HasSharingApi
+                - Sid: InvokePorthSharingAuthorizer
+                  Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Ref PorthSharingAuthorizerFunctionArn
+                - !Ref AWS::NoValue
 
   # ── Sample app API Lambda ─────────────────────────────────────────────────
 
@@ -1421,6 +1579,8 @@ Resources:
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           CLOUDFRONT_ALIAS: !Ref CloudFrontAlias
+          SHARED_CONTENT_TABLE: !Ref SharedContentTable
+          SHARED_CONTENT_PICTURES_BUCKET: !Ref SharedContentPicturesBucket
           # PORTH-622 — the app configured no level at all, so it inherited
           # Lambda's WARNING default and every log.info it makes was discarded.
           # Reuses FfugLogLevel rather than adding a second knob: one dial for
@@ -1601,6 +1761,111 @@ Resources:
   # This is ffug's shape mirrored — an invoke ingress that builds a Director
   # from a verified envelope and reaches data only through the narrowing that
   # envelope justifies.
+
+  # Porth repositories: the sharing API. Its own function and its own HTTP API, mapped
+  # under `shared` on the tenant API hosts, behind Porth's sharing authorizer only.
+  # No data grant of its own: it works on the sharing role's credentials, which the
+  # authorizer hands it per request.
+  SampleAppSharingFunction:
+    Type: AWS::Serverless::Function
+    Condition: HasSharingApi
+    Properties:
+      FunctionName: !Sub ems-sample-app-sharing-${EnvironmentSlot}
+      CodeUri: lambdas/
+      Handler: sample_app.sharing.app.handler
+      Runtime: python3.12
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
+          CLOUDFRONT_ALIAS: !Ref CloudFrontAlias
+          SAMPLE_APP_LOG_LEVEL: !Ref FfugLogLevel
+          PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
+          PORTH_SERVICE_ID: ffug
+          PORTH_BRANCH: !Ref PorthBranch
+          SHARED_CONTENT_TABLE: !Ref SharedContentTable
+          SHARED_CONTENT_PICTURES_BUCKET: !Ref SharedContentPicturesBucket
+          GLOSSARY_STEWARD_TENANT: !Ref GlossarySteward
+
+  SampleAppSharingApi:
+    Type: AWS::ApiGatewayV2::Api
+    Condition: HasSharingApi
+    Properties:
+      Name: !Sub ems-sample-app-sharing-${EnvironmentSlot}
+      ProtocolType: HTTP
+      Description: The sample app's sharing API (Porth repositories), on Porth's sharing authorizer.
+
+  SampleAppSharingAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Condition: HasSharingApi
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      Name: PorthSharingAuthorizer
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: '2.0'
+      EnableSimpleResponses: false
+      AuthorizerResultTtlInSeconds: 0
+      AuthorizerUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${PorthSharingAuthorizerFunctionArn}/invocations
+      AuthorizerCredentialsArn: !GetAtt SampleAppAuthorizerInvokeRole.Arn
+
+  SampleAppSharingIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: HasSharingApi
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt SampleAppSharingFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  SampleAppSharingProxyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasSharingApi
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      RouteKey: ANY /{proxy+}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref SampleAppSharingAuthorizer
+      Target: !Sub integrations/${SampleAppSharingIntegration}
+
+  # CORS preflight carries no credentials; the function answers it.
+  SampleAppSharingPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasSharingApi
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      RouteKey: OPTIONS /{proxy+}
+      AuthorizationType: NONE
+      Target: !Sub integrations/${SampleAppSharingIntegration}
+
+  SampleAppSharingStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Condition: HasSharingApi
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      StageName: $default
+      AutoDeploy: true
+      StageVariables:
+        mapping_key: shared
+
+  SampleAppSharingInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasSharingApi
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SampleAppSharingFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${SampleAppSharingApi}/*
+
+  TenantApiSharedMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasSharingApi
+    DependsOn: SampleAppSharingStage
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      DomainName: !Ref TenantApiDomain
+      Stage: $default
+      ApiMappingKey: shared
 
   SampleAppCallbackFunctionRole:
     Type: AWS::IAM::Role

@@ -10,5 +10,6 @@
   "/sample": "tenant-scoped-rbac",
   "/mcp": "tenant-scoped-rbac",
   "/suppliers": "tenant-scoped-rbac",
-  "/storefront": "tenant-scoped-rbac"
+  "/storefront": "tenant-scoped-rbac",
+  "/shared": "tenant-scoped-rbac"
 }

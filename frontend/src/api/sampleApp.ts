@@ -23,6 +23,9 @@ sampleApiClient.interceptors.response.use(
     // Same dead-session recovery as the Porth client — the two must not drift.
     void onAuthError(err).catch(() => undefined)
     const detail = err.response?.data?.detail ?? err.response?.data?.message ?? err.message
-    return Promise.reject(new Error(Array.isArray(detail) ? detail[0]?.msg : detail))
+    // A refused repository move answers {reason, detail}.
+    const text = detail && typeof detail === 'object' && !Array.isArray(detail) && detail.reason
+      ? `${detail.reason}${detail.detail ? `: ${detail.detail}` : ''}` : detail
+    return Promise.reject(new Error(Array.isArray(text) ? text[0]?.msg : text))
   },
 )

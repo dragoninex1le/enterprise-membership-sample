@@ -16,6 +16,8 @@ import DashboardPage from './pages/DashboardPage'
 import ARPage from './pages/ARPage'
 import APPage from './pages/APPage'
 import ApprovalsPage from './pages/ApprovalsPage'
+import TemplatesPage from './pages/TemplatesPage'
+import GlossaryPage from './pages/GlossaryPage'
 import UnauthorizedPage from './pages/UnauthorizedPage'
 import OrganizationsPage from './pages/OrganizationsPage'
 import TenantsPage from './pages/TenantsPage'
@@ -79,6 +81,19 @@ export const router = createBrowserRouter([
         element: <ProtectedRoute roles={[CONTROLLER, TENANT_ADMIN, PLATFORM_ADMIN]} />,
         children: [
           { path: 'approvals', element: <ApprovalsPage /> },
+        ],
+      },
+      // Porth repositories: invoice templates and the glossary.
+      {
+        element: <ProtectedRoute roles={[VIEWER, AR_CLERK, CONTROLLER, TENANT_ADMIN]} />,
+        children: [
+          { path: 'templates', element: <TemplatesPage /> },
+        ],
+      },
+      {
+        element: <ProtectedRoute roles={[VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN]} />,
+        children: [
+          { path: 'glossary', element: <GlossaryPage /> },
         ],
       },
 

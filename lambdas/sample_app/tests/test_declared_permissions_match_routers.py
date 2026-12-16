@@ -40,6 +40,11 @@ def _enforced() -> set[str]:
     for path in ROUTERS.glob("*.py"):
         keys |= set(_ENFORCED.findall(path.read_text()))
     keys |= set(_PORTAL_KEY.findall(SUPPLIER_PORTAL.read_text()))
+    # Porth repositories: an action's permission is enforced by Porth's three-part check
+    # on every object, in the owner routers and the sharing API alike.
+    for repo in _declaration().get("repositories", []):
+        for object_type in repo["object_types"]:
+            keys |= {a["permission"] for a in object_type["actions"]}
     return keys
 
 
@@ -78,7 +83,8 @@ def test_the_declaration_is_one_register_permissions_accepts():
     """The shape porth-install's AppPermissionFile validates (extra keys forbidden),
     checked here so a typo fails CI rather than the deploy."""
     doc = _declaration()
-    assert set(doc) == {"namespace", "permissions", "surfaces"}  # surfaces: test_surfaces.py
+    # surfaces: test_surfaces.py; repositories: test_shared_content.py
+    assert set(doc) == {"namespace", "permissions", "surfaces", "repositories"}
     assert doc["namespace"] == "sample-app"
     allowed = {"key", "display_name", "category", "admin_role", "description",
                "icon_hint", "sort_order"}

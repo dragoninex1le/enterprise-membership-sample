@@ -13,6 +13,14 @@ export const PERMISSIONS = {
   AP_BILLS_WRITE: 'ap.bills.write',
   APPROVALS_READ: 'approvals.read',
   APPROVALS_WRITE: 'approvals.write',
+  // Porth repositories: invoice templates and the glossary.
+  TEMPLATES_READ: 'templates.read',
+  TEMPLATES_WRITE: 'templates.write',
+  TEMPLATES_SHARE: 'templates.share',
+  TEMPLATES_ADOPT: 'templates.adopt',
+  GLOSSARY_READ: 'glossary.read',
+  GLOSSARY_WRITE: 'glossary.write',
+  GLOSSARY_GUARD: 'glossary.guard',
 } as const
 
 export const SAMPLE_ROLES = {

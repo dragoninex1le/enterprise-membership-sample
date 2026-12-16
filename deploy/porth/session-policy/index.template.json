@@ -45,6 +45,16 @@
         "arn:aws:iam::{account}:policy/ems-sample-app-${role_type}-session-{{ENV_SLOT}}"
       ]
     },
+    "api-{{ENV_SLOT}}:/shared": {
+      "role_types": [
+        "tenant"
+      ],
+      "surfaces": [
+        "sample-app:admin"
+      ],
+      "sharing": true,
+      "role_arn": "arn:aws:iam::{account}:role/ems-sample-app-sharing-{{ENV_SLOT}}"
+    },
     "api-{{ENV_SLOT}}:/mcp": {
       "role_types": [
         "tenant"

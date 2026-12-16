@@ -1,55 +1,404 @@
 {
   "namespace": "sample-app",
   "permissions": [
-    {"key": "dashboard.read", "display_name": "View Dashboard", "category": "Dashboard", "admin_role": "tenant-admin", "sort_order": 10},
-    {"key": "ar.invoices.read", "display_name": "View Invoices", "category": "Accounts Receivable", "admin_role": "tenant-admin", "sort_order": 10},
-    {"key": "ar.invoices.write", "display_name": "Create/Edit Invoices", "category": "Accounts Receivable", "admin_role": "tenant-admin", "sort_order": 20},
-    {"key": "ap.bills.read", "display_name": "View Bills", "category": "Accounts Payable", "admin_role": "tenant-admin", "sort_order": 10},
-    {"key": "ap.bills.write", "display_name": "Create/Edit Bills", "category": "Accounts Payable", "admin_role": "tenant-admin", "sort_order": 20},
-    {"key": "approvals.read", "display_name": "View Approvals", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 10},
-    {"key": "approvals.write", "display_name": "Approve/Reject", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 20},
-    {"key": "supplier.invoices.submit", "display_name": "Submit invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 10},
-    {"key": "supplier.invoices.read", "display_name": "View own invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 20},
-    {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30},
-    {"key": "storefront.read", "display_name": "Browse as a storefront visitor", "category": "Storefront", "admin_role": "tenant-admin", "sort_order": 10}
+    {
+      "key": "dashboard.read",
+      "display_name": "View Dashboard",
+      "category": "Dashboard",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "ar.invoices.read",
+      "display_name": "View Invoices",
+      "category": "Accounts Receivable",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "ar.invoices.write",
+      "display_name": "Create/Edit Invoices",
+      "category": "Accounts Receivable",
+      "admin_role": "tenant-admin",
+      "sort_order": 20
+    },
+    {
+      "key": "ap.bills.read",
+      "display_name": "View Bills",
+      "category": "Accounts Payable",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "ap.bills.write",
+      "display_name": "Create/Edit Bills",
+      "category": "Accounts Payable",
+      "admin_role": "tenant-admin",
+      "sort_order": 20
+    },
+    {
+      "key": "approvals.read",
+      "display_name": "View Approvals",
+      "category": "Approvals",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "approvals.write",
+      "display_name": "Approve/Reject",
+      "category": "Approvals",
+      "admin_role": "tenant-admin",
+      "sort_order": 20
+    },
+    {
+      "key": "supplier.invoices.submit",
+      "display_name": "Submit invoices (supplier portal)",
+      "category": "Supplier portal",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "supplier.invoices.read",
+      "display_name": "View own invoices (supplier portal)",
+      "category": "Supplier portal",
+      "admin_role": "tenant-admin",
+      "sort_order": 20
+    },
+    {
+      "key": "suppliers.manage",
+      "display_name": "Link the supplier network",
+      "category": "Supplier portal",
+      "admin_role": "tenant-admin",
+      "sort_order": 30
+    },
+    {
+      "key": "templates.read",
+      "display_name": "View invoice templates",
+      "category": "Invoice templates",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "templates.write",
+      "display_name": "Create/Edit invoice templates",
+      "category": "Invoice templates",
+      "admin_role": "tenant-admin",
+      "sort_order": 20
+    },
+    {
+      "key": "templates.share",
+      "display_name": "Share invoice templates",
+      "category": "Invoice templates",
+      "admin_role": "tenant-admin",
+      "sort_order": 30
+    },
+    {
+      "key": "templates.adopt",
+      "display_name": "Copy shared invoice templates",
+      "category": "Invoice templates",
+      "admin_role": "tenant-admin",
+      "sort_order": 40
+    },
+    {
+      "key": "glossary.read",
+      "display_name": "Read the glossary",
+      "category": "Glossary",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    },
+    {
+      "key": "glossary.write",
+      "display_name": "Add/Edit own glossary terms",
+      "category": "Glossary",
+      "admin_role": "tenant-admin",
+      "sort_order": 20
+    },
+    {
+      "key": "glossary.guard",
+      "display_name": "Guard the shared glossary",
+      "category": "Glossary",
+      "admin_role": "tenant-admin",
+      "sort_order": 30
+    },
+    {
+      "key": "storefront.read",
+      "display_name": "Browse as a storefront visitor",
+      "category": "Storefront",
+      "admin_role": "tenant-admin",
+      "sort_order": 10
+    }
   ],
   "surfaces": [
     {
-      "key": "admin", "display_name": "Web admin", "admin_area": true,
+      "key": "admin",
+      "display_name": "Web admin",
+      "admin_area": true,
       "permissions": [
-        "dashboard.read", "ar.invoices.read", "ar.invoices.write", "ap.bills.read", "ap.bills.write",
-        "approvals.read", "approvals.write", "suppliers.manage"
+        "dashboard.read",
+        "ar.invoices.read",
+        "ar.invoices.write",
+        "ap.bills.read",
+        "ap.bills.write",
+        "approvals.read",
+        "approvals.write",
+        "suppliers.manage",
+        "templates.read",
+        "templates.write",
+        "templates.share",
+        "templates.adopt",
+        "glossary.read",
+        "glossary.write",
+        "glossary.guard"
       ],
       "hatches": [
-        {"source": "identity-provider", "protocol": "auth0"},
-        {"source": "identity-provider", "protocol": "keycloak"},
-        {"source": "identity-provider", "protocol": "oidc"},
-        {"source": "identity-provider", "protocol": "shopify"}
+        {
+          "source": "identity-provider",
+          "protocol": "auth0"
+        },
+        {
+          "source": "identity-provider",
+          "protocol": "keycloak"
+        },
+        {
+          "source": "identity-provider",
+          "protocol": "oidc"
+        },
+        {
+          "source": "identity-provider",
+          "protocol": "shopify"
+        }
       ]
     },
     {
-      "key": "mcp", "display_name": "Accounts tools (MCP)",
+      "key": "mcp",
+      "display_name": "Accounts tools (MCP)",
       "permissions": [
-        "dashboard.read", "ar.invoices.read", "ar.invoices.write", "ap.bills.read", "ap.bills.write",
-        "approvals.read", "approvals.write"
+        "dashboard.read",
+        "ar.invoices.read",
+        "ar.invoices.write",
+        "ap.bills.read",
+        "ap.bills.write",
+        "approvals.read",
+        "approvals.write"
       ],
       "hatches": [
-        {"source": "identity-provider", "protocol": "auth0"},
-        {"source": "identity-provider", "protocol": "keycloak"}
+        {
+          "source": "identity-provider",
+          "protocol": "auth0"
+        },
+        {
+          "source": "identity-provider",
+          "protocol": "keycloak"
+        }
       ],
       "mcp_sign_in": true,
       "min_identity_providers": 0,
       "max_identity_providers": 1
     },
     {
-      "key": "supplier", "display_name": "Supplier portal",
-      "permissions": ["supplier.invoices.submit", "supplier.invoices.read"],
-      "hatches": [{"source": "connector", "connector": "supplierlink"}]
+      "key": "supplier",
+      "display_name": "Supplier portal",
+      "permissions": [
+        "supplier.invoices.submit",
+        "supplier.invoices.read"
+      ],
+      "hatches": [
+        {
+          "source": "connector",
+          "connector": "supplierlink"
+        }
+      ]
     },
     {
-      "key": "online", "display_name": "Storefront (anonymous)",
-      "permissions": ["storefront.read"],
-      "hatches": [{"source": "connector", "connector": "shopify-storefront"}]
+      "key": "online",
+      "display_name": "Storefront (anonymous)",
+      "permissions": [
+        "storefront.read"
+      ],
+      "hatches": [
+        {
+          "source": "connector",
+          "connector": "shopify-storefront"
+        }
+      ]
+    }
+  ],
+  "repositories": [
+    {
+      "key": "invoice-templates",
+      "display_name": "Invoice templates",
+      "shape": "root-per-tenant",
+      "tributaries": [
+        {
+          "key": "organisation",
+          "bit": 0,
+          "audience": "organisation"
+        },
+        {
+          "key": "public",
+          "bit": 1,
+          "audience": "public"
+        }
+      ],
+      "object_types": [
+        {
+          "key": "template",
+          "display_name": "Invoice template",
+          "actions": [
+            {
+              "key": "view",
+              "bit": 0,
+              "permission": "templates.read",
+              "object_roles": [
+                "owner",
+                "audience"
+              ]
+            },
+            {
+              "key": "edit",
+              "bit": 1,
+              "permission": "templates.write",
+              "object_roles": [
+                "owner"
+              ]
+            },
+            {
+              "key": "share-organisation",
+              "bit": 2,
+              "permission": "templates.share",
+              "object_roles": [
+                "owner"
+              ],
+              "moves": "share",
+              "tributary": "organisation"
+            },
+            {
+              "key": "share-public",
+              "bit": 3,
+              "permission": "templates.share",
+              "object_roles": [
+                "owner"
+              ],
+              "moves": "share",
+              "tributary": "public"
+            },
+            {
+              "key": "unshare",
+              "bit": 4,
+              "permission": "templates.share",
+              "object_roles": [
+                "owner"
+              ],
+              "moves": "unshare"
+            },
+            {
+              "key": "take-up",
+              "bit": 5,
+              "permission": "templates.adopt",
+              "object_roles": [
+                "audience"
+              ],
+              "moves": "take-up"
+            },
+            {
+              "key": "delete",
+              "bit": 6,
+              "permission": "templates.write",
+              "object_roles": [
+                "owner"
+              ],
+              "moves": "delete"
+            }
+          ]
+        }
+      ],
+      "sharing_routes": [
+        "/shared/templates"
+      ]
+    },
+    {
+      "key": "glossary",
+      "display_name": "Glossary",
+      "shape": "shared-root",
+      "assigned_roles": [
+        "guardian"
+      ],
+      "tributaries": [
+        {
+          "key": "each-tenant",
+          "bit": 0,
+          "audience": "each-tenant",
+          "additions": true,
+          "requires_approval": true
+        }
+      ],
+      "object_types": [
+        {
+          "key": "term",
+          "display_name": "Term",
+          "actions": [
+            {
+              "key": "view",
+              "bit": 0,
+              "permission": "glossary.read",
+              "object_roles": [
+                "owner",
+                "audience",
+                "guardian"
+              ]
+            },
+            {
+              "key": "edit",
+              "bit": 1,
+              "permission": "glossary.write",
+              "object_roles": [
+                "owner",
+                "guardian"
+              ]
+            },
+            {
+              "key": "propose",
+              "bit": 2,
+              "permission": "glossary.write",
+              "object_roles": [
+                "owner"
+              ],
+              "moves": "share",
+              "tributary": "each-tenant"
+            },
+            {
+              "key": "withdraw",
+              "bit": 3,
+              "permission": "glossary.write",
+              "object_roles": [
+                "owner"
+              ],
+              "moves": "unshare"
+            },
+            {
+              "key": "promote",
+              "bit": 4,
+              "permission": "glossary.guard",
+              "object_roles": [
+                "guardian"
+              ]
+            },
+            {
+              "key": "delete",
+              "bit": 6,
+              "permission": "glossary.write",
+              "object_roles": [
+                "owner",
+                "guardian"
+              ],
+              "moves": "delete"
+            }
+          ]
+        }
+      ],
+      "sharing_routes": [
+        "/shared/glossary"
+      ]
     }
   ]
 }

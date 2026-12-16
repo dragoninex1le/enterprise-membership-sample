@@ -64,3 +64,4 @@ backend.*.hcl
 
 # NOT ignored, deliberately: .terraform.lock.hcl. It pins provider versions and
 # their hashes, which makes it a supply-chain control that belongs in the repo.
+lambdas/sample_app/permissions.json

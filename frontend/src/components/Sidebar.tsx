@@ -5,7 +5,7 @@ import { siteName } from '../hooks/useTenantConfig'
 import { PLATFORM_ADMIN, SAMPLE_ROLES } from '../constants'
 import { TENANT_PAGE, tenantPagePath } from '../hooks/useManagedTenant'
 
-const { TENANT_ADMIN, AR_CLERK, AP_CLERK, CONTROLLER } = SAMPLE_ROLES
+const { TENANT_ADMIN, VIEWER, AR_CLERK, AP_CLERK, CONTROLLER } = SAMPLE_ROLES
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `flex items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors ${
@@ -31,6 +31,8 @@ export default function Sidebar() {
   const canSeeAR = useHasRole(AR_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeAP = useHasRole(AP_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeApprovals = useHasRole(CONTROLLER, TENANT_ADMIN)
+  const canSeeTemplates = useHasRole(VIEWER, AR_CLERK, CONTROLLER, TENANT_ADMIN)
+  const canSeeGlossary = useHasRole(VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN)
 
   return (
     <nav className="w-56 bg-white border-r border-gray-200 flex flex-col py-4 shrink-0">
@@ -86,6 +88,16 @@ export default function Sidebar() {
             {canSeeApprovals && (
               <NavLink to="/approvals" className={linkClass}>
                 <span>✅</span>Approvals
+              </NavLink>
+            )}
+            {canSeeTemplates && (
+              <NavLink to="/templates" className={linkClass}>
+                <span>🧾</span>Invoice templates
+              </NavLink>
+            )}
+            {canSeeGlossary && (
+              <NavLink to="/glossary" className={linkClass}>
+                <span>📖</span>Glossary
               </NavLink>
             )}
 

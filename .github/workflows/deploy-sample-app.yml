@@ -74,6 +74,8 @@ env:
   #
   # `ENVIRONMENT: dev` used to sit here and was read by nothing.
   ENVIRONMENT_SLOT: ${{ inputs.slot || (github.ref == 'refs/heads/main' && 'porth-sample' || 'porth-dau') }}
+  # Porth repositories: the tenant whose user appoints the glossary's first guardian.
+  GLOSSARY_STEWARD: ${{ vars.GLOSSARY_STEWARD }}
   # PORTH-656: WHICH environments exist, and whether each serves tenant API
   # hosts, is declared once in deploy/porth/environments.json and read from
   # main (scripts/environments.py). ENVIRONMENT_SLOT above stays an expression
@@ -407,6 +409,18 @@ jobs:
               echo "PORTH_BEARER_AUTHORIZER_ROLE_ARN=$PORTH_AUTHORIZER_ROLE_ARN"
             } >> "$GITHUB_ENV"
             echo "✅ Bearer surface: api=$(get_output HttpApiId) authorizer=$PORTH_AUTHORIZER_ARN"
+            # Porth repositories (0.5): the sharing authorizer, for the app's
+            # /shared API. Absent on an older Porth: no sharing API is deployed.
+            SHARING_ARN=$(get_output SharingAuthorizerFunctionArn)
+            if [ -n "$SHARING_ARN" ] && [ "$SHARING_ARN" != "None" ]; then
+              {
+                echo "PORTH_SHARING_AUTHORIZER_ARN=$SHARING_ARN"
+                echo "PORTH_SHARING_AUTHORIZER_ROLE_ARN=$(get_output SharingAuthorizerFunctionRoleArn)"
+              } >> "$GITHUB_ENV"
+              echo "✅ Sharing authorizer: $SHARING_ARN"
+            else
+              echo "ℹ️ This Porth has no sharing authorizer (before 0.5): no /shared API."
+            fi
             BROWSER_API_ID=$(get_output BrowserHttpApiId)
             BROWSER_AUTHORIZER_ARN=$(get_output BrowserAuthorizerFunctionArn)
             BROWSER_AUTHORIZER_ROLE_ARN=$(get_output BrowserAuthorizerFunctionRoleArn)
@@ -665,7 +679,7 @@ jobs:
           # Every top-level prefix the authorizers see for this app: the browser
           # API's routes and the bearer APIs' mapping keys. A template test keeps
           # this list equal to what template.yml serves.
-          APP_PREFIXES: '/sample /mcp /suppliers /storefront'
+          APP_PREFIXES: '/sample /mcp /suppliers /storefront /shared'
         run: |
           set -euo pipefail
 
@@ -871,6 +885,11 @@ jobs:
 
       # ── SAM build + deploy ───────────────────────────────────────────────────────────────
 
+      # The app reads its repository declarations from the file the install
+      # registers with Porth, so the two cannot disagree. Copied into the bundle.
+      - name: Bundle the permissions declaration
+        run: cp deploy/sample-app/permissions.json lambdas/sample_app/permissions.json
+
       - name: SAM build
         run: sam build
 
@@ -1006,6 +1025,11 @@ jobs:
             OPTIONAL+=("PorthBearerAuthorizerFunctionArn=${PORTH_BEARER_AUTHORIZER_ARN}")
             OPTIONAL+=("PorthBearerAuthorizerFunctionRoleArn=${PORTH_BEARER_AUTHORIZER_ROLE_ARN}")
           fi
+          # Porth repositories: the sharing API. Always passed, so a Porth without
+          # the sharing authorizer takes the API away again.
+          OPTIONAL+=("PorthSharingAuthorizerFunctionArn=${PORTH_SHARING_AUTHORIZER_ARN:-}")
+          OPTIONAL+=("PorthSharingAuthorizerFunctionRoleArn=${PORTH_SHARING_AUTHORIZER_ROLE_ARN:-}")
+          OPTIONAL+=("GlossarySteward=${GLOSSARY_STEWARD:-}")
           # PORTH-698: this environment's Shopify app. Nothing until it has one.
           SHOPIFY_APP_CLIENT_ID=$(python3 scripts/shopify_app_client_id.py "$ENVIRONMENT_SLOT")
           if [ -n "$SHOPIFY_APP_CLIENT_ID" ]; then

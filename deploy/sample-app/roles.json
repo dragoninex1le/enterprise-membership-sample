@@ -1,29 +1,43 @@
 {
-  "_comment": "The sample app's business roles and the sample-app permissions each holds. NOT deployed by deploy-sample-app.yml — that deploys the permissions (permissions.json) only. Roles are seeded per tenant (supplier is the role a buyer maps its SupplierLink contacts' role to, through the supplier network tab) by whatever seeds the tenant; this file is what that seeder reads. tenant-admin is not listed: Porth creates it and register-permissions grants it every permission above.",
+  "_comment": "The sample app's business roles and the sample-app permissions each holds. NOT deployed by deploy-sample-app.yml \u2014 that deploys the permissions (permissions.json) only. Roles are seeded per tenant (supplier is the role a buyer maps its SupplierLink contacts' role to, through the supplier network tab) by whatever seeds the tenant; this file is what that seeder reads. tenant-admin is not listed: Porth creates it and register-permissions grants it every permission above.",
   "namespace": "sample-app",
   "roles": {
     "viewer": [
       "dashboard.read",
       "ar.invoices.read",
       "ap.bills.read",
-      "approvals.read"
+      "approvals.read",
+      "templates.read",
+      "glossary.read"
     ],
     "ar-clerk": [
       "dashboard.read",
       "ar.invoices.read",
-      "ar.invoices.write"
+      "ar.invoices.write",
+      "templates.read",
+      "templates.write",
+      "templates.share",
+      "templates.adopt",
+      "glossary.read",
+      "glossary.write"
     ],
     "ap-clerk": [
       "dashboard.read",
       "ap.bills.read",
-      "ap.bills.write"
+      "ap.bills.write",
+      "glossary.read",
+      "glossary.write"
     ],
     "controller": [
       "dashboard.read",
       "ar.invoices.read",
       "ap.bills.read",
       "approvals.read",
-      "approvals.write"
+      "approvals.write",
+      "templates.read",
+      "templates.share",
+      "glossary.read",
+      "glossary.write"
     ],
     "supplier": [
       "supplier.invoices.submit",
