@@ -349,6 +349,96 @@ jobs:
           ENV_SCOPES: ${{ env.PORTH_AUTH_ENVIRONMENTS_RAW }}
         run: scripts/porth-surfaces.sh
 
+      # ── The policy documents (auth-policy + auth-session-policy) ────────────
+      # Without them the authorizer cannot resolve a binding or a policy and
+      # every authorised route denies.
+      #
+      # Before the stack update (Porth 0.4.48, PORTH-715): each binding now names
+      # the surfaces its routes serve, and the new authorizers refuse a session
+      # from any other — a binding with none serves nobody. Written first, the
+      # surfaces are there when the new authorizers arrive; the old ones ignore
+      # the key. And not continue-on-error any more: if `policies apply` refuses
+      # (an invalid document) or cannot write, the run stops here, before the new
+      # Porth, with the documents already live left untouched.
+      - name: Write the policy documents before the stack update (porth-install policies apply)
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+        run: |
+          set -euo pipefail
+          # The steps before this one install it only on an upgrade.
+          scripts/porth-install-pip.sh "${PORTH_INSTALL_VERSION:?}"
+          ENV="${{ env.EFF_ENV_NAME }}"
+
+          # PORTH-627 — the second axis, and it is NOT this one. ENV is the
+          # configuration axis: it selects /porth/{branch}/… and names Porth's
+          # own roles, which Porth's stack deploys from its Environment
+          # parameter. ENV_SLOT is the ADR-Z8 environment: it names EMS's
+          # resources, which the sample-app stack deploys from EnvironmentSlot.
+          #
+          # They were one placeholder while both read `dev`. EMS's roles are now
+          # ems-sample-app-tenant-porth-sample and Porth's are still
+          # porth-tenant-dev, so one value cannot render both — the authorizer
+          # would assume a role that does not exist and every request would fail
+          # at the assume, not at anything that names the mistake.
+          # Every ADR-Z8 environment this install serves. The session-policy
+          # index needs one rule and one binding per environment, because the
+          # authorizer substitutes ${role_type}, {account} and {region} into a
+          # role ARN and NOTHING else — there is no $env, so one binding cannot
+          # answer for two.
+          ENV_SLOTS="${PORTH_AUTH_ENVIRONMENTS_RAW:-porth-sample}"
+
+          # PORTH-655: both policy documents and their templates come from
+          # deploy/porth/ through `porth-install policies apply`, which renders
+          # session-policy/index.template.json over ENV_SLOTS, validates both
+          # documents together (every binding has an auth-policy prefix, every
+          # template exists, the index parses) and writes nothing if anything is
+          # wrong. It replaces hand-written put-parameter calls that nothing
+          # checked. docs/INSTALL.md §3e in Components.
+          #
+          # The index is "path_basis": "as_sent" — Porth's routes are keyed
+          # /porth/..., the app's /sample, /mcp, /suppliers. API Gateway removes
+          # the mapping key before the authorizer runs (/porth/users/me arrives
+          # as /users/me); Porth 0.4.19 puts it back from the account's API
+          # mappings. 0.4.17/0.4.18 read as_sent but cannot restore the key, so
+          # every keyed route denied (2026-11-08, #168). Refuse below 0.4.19.
+          if ! scripts/porth-version-at-least.sh 0.4.19 "${{ env.EFF_PORTH_VERSION }}"; then
+            echo "::error::deploy/porth/ is path_basis \"as_sent\", which needs Porth >= 0.4.19 (installing ${{ env.EFF_PORTH_VERSION }})."
+            exit 1
+          fi
+          # IAM existence is not checked here (--no-check-iam): this role has no
+          # iam:GetRole. A binding naming a role that does not exist fails at the
+          # assume, which the authorizer logs by name.
+          # Porth >= 0.4.36: the authorizers read the documents from the settings
+          # table, so they are written there as well as to SSM.
+          SETTINGS=()
+          if scripts/porth-version-at-least.sh 0.4.36 "${{ env.EFF_PORTH_VERSION }}"; then
+            SETTINGS=(--settings-table "$ESTYN_SETTINGS_TABLE")
+          fi
+          porth-install policies apply \
+            --dir deploy/porth \
+            --branch "$ENV" \
+            --environments "$ENV_SLOTS" \
+            --no-check-iam \
+            "${SETTINGS[@]}" \
+            --dry-run
+          porth-install policies apply \
+            --dir deploy/porth \
+            --branch "$ENV" \
+            --environments "$ENV_SLOTS" \
+            --no-check-iam \
+            "${SETTINGS[@]}"
+
+          # PORTH-655: the auth test token is gone from Porth. Remove the SSM
+          # fallback it was seeded into, if an earlier install left it.
+          if aws ssm get-parameter --name "/porth/${ENV}/auth-test-token" \
+               --region "$AWS_REGION" >/dev/null 2>&1; then
+            aws ssm delete-parameter --name "/porth/${ENV}/auth-test-token" --region "$AWS_REGION" \
+              && echo "🗑️  deleted /porth/${ENV}/auth-test-token" \
+              || echo "::warning::could not delete /porth/${ENV}/auth-test-token — delete it by hand"
+          else
+            echo "✅ no /porth/${ENV}/auth-test-token"
+          fi
+
       # PORTH-657: porth-install deploys the release — it checks the stack first
       # (a stuck rollback, a Lambda deleted outside CloudFormation), refuses to
       # remove or replace tables, keys, buckets or secrets, and executes the
@@ -724,87 +814,6 @@ jobs:
             --claim-mapping-configs-table "porth-claim-mapping-configs-${ENV_NAME}" \
             ${tenants[@]+"${tenants[@]}"} \
             --target-version "${EFF_PORTH_VERSION}"
-
-      # ── The policy documents (auth-policy + auth-session-policy) ────────────
-      # Without them the authorizer cannot resolve a binding or a policy and
-      # every authorised route denies. continue-on-error: if `policies apply`
-      # refuses (an invalid document) or the role lacks an SSM permission, the
-      # documents already live are left untouched — the step's log says why —
-      # and the rest of the install carries on.
-      - name: Write the policy documents (porth-install policies apply)
-        continue-on-error: true
-        run: |
-          ENV="${{ env.EFF_ENV_NAME }}"
-
-          # PORTH-627 — the second axis, and it is NOT this one. ENV is the
-          # configuration axis: it selects /porth/{branch}/… and names Porth's
-          # own roles, which Porth's stack deploys from its Environment
-          # parameter. ENV_SLOT is the ADR-Z8 environment: it names EMS's
-          # resources, which the sample-app stack deploys from EnvironmentSlot.
-          #
-          # They were one placeholder while both read `dev`. EMS's roles are now
-          # ems-sample-app-tenant-porth-sample and Porth's are still
-          # porth-tenant-dev, so one value cannot render both — the authorizer
-          # would assume a role that does not exist and every request would fail
-          # at the assume, not at anything that names the mistake.
-          # Every ADR-Z8 environment this install serves. The session-policy
-          # index needs one rule and one binding per environment, because the
-          # authorizer substitutes ${role_type}, {account} and {region} into a
-          # role ARN and NOTHING else — there is no $env, so one binding cannot
-          # answer for two.
-          ENV_SLOTS="${PORTH_AUTH_ENVIRONMENTS_RAW:-porth-sample}"
-
-          # PORTH-655: both policy documents and their templates come from
-          # deploy/porth/ through `porth-install policies apply`, which renders
-          # session-policy/index.template.json over ENV_SLOTS, validates both
-          # documents together (every binding has an auth-policy prefix, every
-          # template exists, the index parses) and writes nothing if anything is
-          # wrong. It replaces hand-written put-parameter calls that nothing
-          # checked. docs/INSTALL.md §3e in Components.
-          #
-          # The index is "path_basis": "as_sent" — Porth's routes are keyed
-          # /porth/..., the app's /sample, /mcp, /suppliers. API Gateway removes
-          # the mapping key before the authorizer runs (/porth/users/me arrives
-          # as /users/me); Porth 0.4.19 puts it back from the account's API
-          # mappings. 0.4.17/0.4.18 read as_sent but cannot restore the key, so
-          # every keyed route denied (2026-11-08, #168). Refuse below 0.4.19.
-          if ! scripts/porth-version-at-least.sh 0.4.19 "${{ env.EFF_PORTH_VERSION }}"; then
-            echo "::error::deploy/porth/ is path_basis \"as_sent\", which needs Porth >= 0.4.19 (installing ${{ env.EFF_PORTH_VERSION }})."
-            exit 1
-          fi
-          # IAM existence is not checked here (--no-check-iam): this role has no
-          # iam:GetRole. A binding naming a role that does not exist fails at the
-          # assume, which the authorizer logs by name.
-          # Porth >= 0.4.36: the authorizers read the documents from the settings
-          # table, so they are written there as well as to SSM.
-          SETTINGS=()
-          if scripts/porth-version-at-least.sh 0.4.36 "${{ env.EFF_PORTH_VERSION }}"; then
-            SETTINGS=(--settings-table "$ESTYN_SETTINGS_TABLE")
-          fi
-          porth-install policies apply \
-            --dir deploy/porth \
-            --branch "$ENV" \
-            --environments "$ENV_SLOTS" \
-            --no-check-iam \
-            "${SETTINGS[@]}" \
-            --dry-run
-          porth-install policies apply \
-            --dir deploy/porth \
-            --branch "$ENV" \
-            --environments "$ENV_SLOTS" \
-            --no-check-iam \
-            "${SETTINGS[@]}"
-
-          # PORTH-655: the auth test token is gone from Porth. Remove the SSM
-          # fallback it was seeded into, if an earlier install left it.
-          if aws ssm get-parameter --name "/porth/${ENV}/auth-test-token" \
-               --region "$AWS_REGION" >/dev/null 2>&1; then
-            aws ssm delete-parameter --name "/porth/${ENV}/auth-test-token" --region "$AWS_REGION" \
-              && echo "🗑️  deleted /porth/${ENV}/auth-test-token" \
-              || echo "::warning::could not delete /porth/${ENV}/auth-test-token — delete it by hand"
-          else
-            echo "✅ no /porth/${ENV}/auth-test-token"
-          fi
 
       # Porth >= 0.4.36: the authorizers read API mapping keys from this map, not
       # from API Gateway. After the stack update, which can add Porth's mappings.

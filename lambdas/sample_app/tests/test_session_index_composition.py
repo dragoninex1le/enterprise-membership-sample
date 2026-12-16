@@ -156,3 +156,45 @@ def test_every_binding_has_an_auth_policy_prefix(template):
         path = key.partition(":")[2].rstrip("/")
         assert any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in prefixes) \
             or any(p.rstrip("/").startswith(path + "/") for p in prefixes), key
+
+
+# --- PORTH-715: each route names the surfaces it serves ----------------------------
+
+_DECLARATION = _ROOT / "deploy" / "sample-app" / "permissions.json"
+
+
+def _surface_ids() -> set[str]:
+    declared = json.loads(_DECLARATION.read_text())
+    return {f"{declared['namespace']}:{s['key']}" for s in declared["surfaces"]}
+
+
+def test_every_binding_names_the_surfaces_it_serves(template):
+    """Porth >= 0.4.48 refuses a session whose surface the route's binding does not
+    list, and a binding that lists none serves nobody."""
+    index = composer.compose(template, "dev", ENVIRONMENTS)
+    for key, binding in index["bindings"].items():
+        assert binding.get("surfaces"), f"{key} names no surface: it would serve nobody"
+
+
+def test_every_surface_named_is_one_this_app_declares(template):
+    """A typo would not fail the install, it would refuse every session on the route."""
+    declared = _surface_ids()
+    index = composer.compose(template, "dev", ENVIRONMENTS)
+    for key, binding in index["bindings"].items():
+        assert set(binding["surfaces"]) <= declared, (key, binding["surfaces"], declared)
+
+
+@pytest.mark.parametrize("prefix, surfaces", [
+    ("/sample", {"sample-app:admin"}),
+    # The MCP surface, and the admin area: a tenant with no MCP sign-in of its own
+    # signs its MCP clients in through its main provider, which lands there.
+    ("/mcp", {"sample-app:mcp", "sample-app:admin"}),
+    # Only the supplier connector's sessions: routers/suppliers.py refuses anyone else.
+    ("/suppliers", {"sample-app:supplier"}),
+    # Porth's own routes: the web admin and platform operators. MCP sessions stay on /mcp.
+    ("/porth", {"sample-app:admin"}),
+])
+def test_each_route_serves_its_own_surfaces(template, prefix, surfaces):
+    index = composer.compose(template, "dev", ENVIRONMENTS)
+    served = [set(b["surfaces"]) for k, b in index["bindings"].items() if k.endswith(f":{prefix}")]
+    assert served and all(s == surfaces for s in served), (prefix, served)
