@@ -9,5 +9,6 @@
   "/porth/provision": "tenant-scoped-user",
   "/sample": "tenant-scoped-rbac",
   "/mcp": "tenant-scoped-rbac",
-  "/suppliers": "tenant-scoped-rbac"
+  "/suppliers": "tenant-scoped-rbac",
+  "/storefront": "tenant-scoped-rbac"
 }

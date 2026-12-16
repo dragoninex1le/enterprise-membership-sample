@@ -6,6 +6,11 @@
 # connector is refused as connector_not_enabled. `put` converges, so a run on a
 # configured environment rewrites the same row.
 #
+# Then, where connectors.json names tenants for a connector (PORTH-748): the Porth
+# roles its mapping names, each on one surface (porth-install tenant-role put), and
+# the tenant's mapping (delegated-mapping put). Both write nothing when already as
+# given. A named tenant that is missing fails the run.
+#
 #   PORTH_INSTALL_VERSION   from the release manifest (resolve-porth-release.sh)
 #   ENV_NAME                the Porth stack's Environment (table-name suffix)
 #   ENV_SCOPES              JSON array of declared environments, e.g. ["porth-sample","porth-dau"]
@@ -35,4 +40,23 @@ for SCOPE in $SCOPES; do
       --connector "$CONNECTOR" --enable --allowed-roles "$ROLES" \
       --updated-by porth-install.yml --apply
   done <<< "$CONNECTORS"
+
+  WRITES=(--audit-table "porth-audit-log-${ENV_NAME}" --event-bus "porth-events-${ENV_NAME}" --apply)
+  while IFS=' ' read -r TENANT ROLE SURFACE PERMISSIONS DESCRIPTION; do
+    [ -n "$TENANT" ] || continue
+    echo "── ${SCOPE}: ${TENANT}'s role ${ROLE} on ${SURFACE} (${PERMISSIONS}) ──"
+    ARGS=(--environment "$ENV_NAME" --slot "$SCOPE" --tenant "$TENANT"
+          --role "$ROLE" --surface "$SURFACE")
+    for PERMISSION in ${PERMISSIONS//,/ }; do ARGS+=(--permission "$PERMISSION"); done
+    [ -z "$DESCRIPTION" ] || ARGS+=(--description "$DESCRIPTION")
+    porth-install tenant-role put "${ARGS[@]}" "${WRITES[@]}"
+  done <<< "$(python3 "$(dirname "$0")/delegated_connectors.py" "$CONNECTORS_FILE" roles "$SCOPE")"
+
+  while IFS=' ' read -r TENANT CONNECTOR PAIRS; do
+    [ -n "$TENANT" ] || continue
+    echo "── ${SCOPE}: ${TENANT}'s ${CONNECTOR} mapping (${PAIRS}) ──"
+    ARGS=(--environment "$ENV_NAME" --slot "$SCOPE" --tenant "$TENANT" --connector "$CONNECTOR")
+    for PAIR in $PAIRS; do ARGS+=(--role "$PAIR"); done
+    porth-install delegated-mapping put "${ARGS[@]}" "${WRITES[@]}"
+  done <<< "$(python3 "$(dirname "$0")/delegated_connectors.py" "$CONNECTORS_FILE" mappings "$SCOPE")"
 done

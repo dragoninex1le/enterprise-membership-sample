@@ -651,7 +651,7 @@ jobs:
           # Every top-level prefix the authorizers see for this app: the browser
           # API's routes and the bearer APIs' mapping keys. A template test keeps
           # this list equal to what template.yml serves.
-          APP_PREFIXES: '/sample /mcp /suppliers'
+          APP_PREFIXES: '/sample /mcp /suppliers /storefront'
         run: |
           set -euo pipefail
 

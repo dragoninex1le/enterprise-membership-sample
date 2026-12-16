@@ -1,0 +1,31 @@
+{% comment %}
+  PORTH-748 storefront token test. The app proxy's address on the store is
+  /{prefix}/{subpath} from shopify.app.porth-dau.toml; a merchant can change it in their
+  admin, and then data-proxy must change with it.
+{% endcomment %}
+<div id="porth-storefront-test" data-proxy="/apps/ems-porth" hidden>
+  <style>
+    #porth-storefront-test { position: fixed; left: 16px; bottom: 16px; z-index: 2147483000;
+      width: 360px; max-height: 70vh; overflow: auto; padding: 12px; border-radius: 8px;
+      background: #fff; color: #111; border: 1px solid #ccc; box-shadow: 0 4px 16px rgba(0,0,0,.15);
+      font: 13px/1.4 system-ui, sans-serif; }
+    #porth-storefront-test button { margin: 0 6px 8px 0; padding: 6px 10px; cursor: pointer; }
+    #porth-storefront-test pre { margin: 0; white-space: pre-wrap; word-break: break-all;
+      font: 12px/1.4 ui-monospace, monospace; }
+  </style>
+  <strong>Porth storefront test</strong>
+  <div>
+    <button type="button" data-action="token">Get a token</button>
+    <button type="button" data-action="copy" disabled>Copy token</button>
+  </div>
+  <pre data-out>Not run yet.</pre>
+</div>
+
+{% schema %}
+{
+  "name": "Porth storefront test",
+  "target": "body",
+  "javascript": "porth-storefront-test.js",
+  "settings": []
+}
+{% endschema %}

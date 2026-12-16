@@ -3,6 +3,22 @@
     "supplierlink": {
       "allowed_roles": ["supplier"],
       "why": "The supplier portal (supplier_portal/) trades a SupplierLink assertion for a Porth delegated token; /suppliers/* authorizes every call with it. The ceiling is the supplier role: a buyer's mapping can never grant a supplier more."
+    },
+    "shopify-storefront": {
+      "allowed_roles": ["storefront-shopper"],
+      "why": "PORTH-748: an anonymous shopper on a store connected to the tenant through EMS's Shopify app gets a token from Porth's storefront function (Porth checks Shopify's app proxy signature and mints). /storefront/* authorizes it. The ceiling is the storefront-shopper role, which holds only the online surface's storefront.read.",
+      "roles": {
+        "storefront-shopper": {
+          "surface": "sample-app:online",
+          "permissions": ["storefront.read"],
+          "description": "A visitor to a store connected through EMS's Shopify app"
+        }
+      },
+      "tenants": {
+        "porth-dau": {
+          "ems-test": {"anonymous": "storefront-shopper"}
+        }
+      }
     }
   }
 }

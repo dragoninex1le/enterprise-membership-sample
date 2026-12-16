@@ -60,6 +60,38 @@ The app doesn't have `read_users` yet, so today every store adds people by email
 1. Add `read_users` to `scopes` in `shopify.app.{slot}.toml`, and release that as a version of the app. Each store is then asked to accept it.
 2. Nothing else. The page lists the users of each store where Shopify answers, and keeps the box everywhere else. Leave `deploy/porth/shopify-auth.json` alone: sign-in doesn't need the permission.
 
+## Storefront token test (PORTH-748, porth-dau only)
+
+A test of Porth's storefront tokens: an anonymous shopper on a store gets a Porth token for EMS's `online` surface, with no sign-in. The store's page calls `/apps/ems-porth/token` on the store. Shopify signs the request with this app's secret and forwards it to Porth (`[app_proxy]` in `shopify.app.porth-dau.toml`). Porth checks the signature, finds the tenant the store is connected to (the Connect step above), and mints a token for a new, nameless visitor. The page then calls EMS's `/storefront/hello` with it. Components' `docs/storefront-tokens.md` has the design.
+
+The pieces:
+
+| Where | What |
+|---|---|
+| `extensions/porth-storefront-test/` | The panel on the store's pages (an app embed): **Get a token**, then each step's time and answer, and **Copy token** |
+| `deploy/sample-app/permissions.json` | The `online` surface, "Storefront (anonymous)", with `storefront.read` and the `shopify-storefront` connector |
+| `deploy/porth/delegated/connectors.json` | `shopify-storefront`, at most the `storefront-shopper` role; that role on the `online` surface with only `storefront.read`; and tenant `ems-test`'s mapping in porth-dau, `anonymous` to `storefront-shopper`. The install pipeline writes all three |
+| `deploy/porth/session-policy/index.template.json` | `/storefront` on the tenant API host serves the `online` surface only |
+| `template.yml` `SampleAppStorefrontApi` | `GET /storefront/hello` behind Porth's bearer authorizer, open to any origin |
+
+In order:
+
+1. Components' `infra/terraform/dev-key-pool` is applied, so Porth's `porth-dev-storefront-token` role may sign with the pool's delegated-mint request key. The pool names the role by condition, so it can go before or after the install.
+2. Porth 0.4.53 or later is installed from this branch (`porth-install.yml`). Besides enabling `shopify-storefront`, the install's delegated step makes tenant `ems-test`'s `storefront-shopper` role on the **Storefront (anonymous)** surface and maps `anonymous` to it. A rerun writes nothing. If `ems-test` is missing from porth-dau, that step fails.
+3. This repository is deployed to porth-dau (`deploy-sample-app.yml`).
+4. Release the app's configuration from this folder: `shopify app deploy --config porth-dau`. It sends the proxy, the new `write_app_proxy` scope and the panel. The CLI may add a `uid` line to `extensions/porth-storefront-test/shopify.extension.toml`; commit it.
+5. On the store, accept the new scope when Shopify asks. A store that installed the app before step 4 gets the proxy then.
+6. Turn the panel on: Online Store > Themes > Customize > App embeds > **Porth storefront test**, and save.
+7. Wait at least five minutes after the install, then open the store and press **Get a token**. Step 1 should answer 200 and step 2 should answer 200 with the tenant, `sample-app:online`, the store and `["storefront.read"]`. Each press is a new visitor.
+
+To see the token refused everywhere else, press **Copy token** and call an admin route with it. It should answer 403:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" https://{tenant}.api.porth-dau.ems.estynsoftware.cloud/sample/dashboard
+```
+
+A refusal at step 1 answers with Porth's reason (`shop_not_connected`, `bad_signature`, `connector_not_enabled` and so on); Porth logs it as `porth.storefront.refused`.
+
 ## Tests
 
 ```bash

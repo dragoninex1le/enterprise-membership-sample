@@ -20,7 +20,8 @@ redirect_urls = ["https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/au
 [access_scopes]
 # What a store grants the app when it installs it. Sign-in asks for no more than this
 # (deploy/porth/shopify-auth.json). The role record needs no scope of its own.
-scopes = "read_products"
+# write_app_proxy: the storefront token test (PORTH-748, below).
+scopes = "read_products,write_app_proxy"
 
 [access.admin]
 # Keep this off. On, the page itself could write the role record from the browser, and
@@ -29,3 +30,19 @@ embedded_app_direct_api_access = false
 
 [webhooks]
 api_version = "2026-10"
+
+# Storefront tokens (PORTH-748, a test): a store's pages call /apps/ems-porth/token, and
+# Shopify forwards it, signed with this app's secret, to Porth's storefront function. Porth
+# finds the tenant the store is connected to and gives back a token for EMS's online
+# surface. The client id in the address says which app's secret signed it. Shopify takes
+# a change of `url` at once; `prefix` and `subpath` only on new installs, because a
+# merchant can change them in their admin.
+[app_proxy]
+url = "https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/storefront/4078754e237a694d732eab6b24c4d14c"
+prefix = "apps"
+subpath = "ems-porth"
+
+# Every outside host a store's pages call for this app: each tenant's API host, where
+# the test panel (extensions/porth-storefront-test) calls /storefront/hello with the token.
+[network_access]
+allowed_sources = ["https://*.api.porth-dau.ems.estynsoftware.cloud"]

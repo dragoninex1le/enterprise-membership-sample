@@ -141,6 +141,27 @@ def test_shopifys_file_is_this_page_and_this_sign_in(path):
         f"https://shopify.api.{slot}.ems.estynsoftware.cloud/porth/auth/callback"]
 
 
+STOREFRONT_TEST = ROOT / "shopify_app" / "extensions" / "porth-storefront-test"
+
+
+@pytest.mark.parametrize("path", APP_FILES, ids=lambda p: p.name)
+def test_the_storefront_test_reaches_porth_through_this_apps_proxy(path):
+    """PORTH-748: Shopify signs with THIS app's secret, so Porth's address names this app;
+    the panel calls the proxy where the app says it is; its second call goes to a tenant
+    API host the app declares; and the store must grant the app a proxy at all."""
+    slot, app = path.name.split(".")[2], tomllib.loads(path.read_text())
+    proxy = app["app_proxy"]
+    assert proxy["url"] == f"https://shopify.api.{slot}.ems.estynsoftware.cloud/porth/storefront/{app['client_id']}"
+    assert "write_app_proxy" in app["access_scopes"]["scopes"].split(",")
+    assert app["network_access"]["allowed_sources"] == [f"https://*.api.{slot}.ems.estynsoftware.cloud"]
+    block = (STOREFRONT_TEST / "blocks" / "porth-storefront-test.liquid").read_text()
+    assert f'data-proxy="/{proxy["prefix"]}/{proxy["subpath"]}"' in block
+    schema = json.loads(block.split("{% schema %}")[1].split("{% endschema %}")[0])
+    assert schema["target"] == "body"
+    assert len(schema["name"]) < 25
+    assert (STOREFRONT_TEST / "assets" / schema["javascript"]).is_file()
+
+
 def _client_id(root: pathlib.Path, slot: str) -> str:
     at = ROOT / "scripts" / "shopify_app_client_id.py"
     spec = importlib.util.spec_from_file_location("shopify_app_client_id", at)

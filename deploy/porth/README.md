@@ -35,7 +35,7 @@ under `/porth/{env}/`.
 | `settings.json` | components `porth` and `porth-infra` (`settings apply --values`) | The key addresses: the development key pool's ARNs, which `porth-install deploy` passes to the stack. A test keeps them equal to `infra/terraform/ems-install-once/shared_keys.tf` |
 | `scripts/build_auth_blob.py` | component `porth`, `auth.*` (`settings apply --auth`) | The sign-in values the pipeline derives (sessions table, cookie domain...). The identity provider's are kept as the table holds them |
 | `scripts/render.py` | — | Substitutes `{{PLACEHOLDER}}` tokens and validates the result |
-| `delegated/connectors.json` | Porth's claim-mapping table (`delegated-config put`, per environment) | The delegated-mint connectors EMS uses and each one's role ceiling (PRF-22). `porth-delegated-config.yml` |
+| `delegated/connectors.json` | Porth's claim-mapping table (`delegated-config put`, per environment) and roles table (`tenant-role put`); per tenant, the claim-mapping table again (`delegated-mapping put`) | The delegated-mint connectors EMS uses and each one's role ceiling (PRF-22). Optionally, a connector's roles, each on one surface, and the tenants whose mapping names them, by slot (PORTH-748). `porth-delegated-config.yml` |
 
 ## Two substitution syntaxes, and they are not interchangeable
 

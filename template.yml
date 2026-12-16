@@ -957,6 +957,91 @@ Resources:
       Stage: $default
       ApiMappingKey: suppliers
 
+  # The STOREFRONT API (PORTH-748), under `storefront` on the tenant API domain:
+  #   GET /storefront/hello -> SampleAppFunction, Porth's bearer authorizer
+  # Called from a Shopify store's pages with the token Porth's storefront function
+  # minted for an anonymous visitor, so from the store's origin: API Gateway answers
+  # CORS (the preflight carries no token) for any origin. Nothing here reads a
+  # cookie, and the token is the whole of the credential.
+  SampleAppStorefrontApi:
+    Type: AWS::ApiGatewayV2::Api
+    Condition: HasBearerSurface
+    Properties:
+      Name: !Sub ems-sample-app-storefront-${EnvironmentSlot}
+      ProtocolType: HTTP
+      Description: The storefront test route for Porth's storefront tokens (Porth bearer authorizer).
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [GET]
+        AllowHeaders: [authorization]
+        MaxAge: 600
+
+  SampleAppStorefrontAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Condition: HasBearerSurface
+    Properties:
+      ApiId: !Ref SampleAppStorefrontApi
+      Name: PorthBearerAuthorizer
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: '2.0'
+      EnableSimpleResponses: false
+      AuthorizerResultTtlInSeconds: 0
+      IdentitySource:
+        - $request.header.Authorization
+      AuthorizerUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${PorthBearerAuthorizerFunctionArn}/invocations
+      AuthorizerCredentialsArn: !GetAtt SampleAppAuthorizerInvokeRole.Arn
+
+  SampleAppStorefrontIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: HasBearerSurface
+    Properties:
+      ApiId: !Ref SampleAppStorefrontApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt SampleAppFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  # One route, no catch-all: a preflight then has no route to land on, and API
+  # Gateway's CORS answers it.
+  SampleAppStorefrontHelloRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasBearerSurface
+    Properties:
+      ApiId: !Ref SampleAppStorefrontApi
+      RouteKey: GET /hello
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref SampleAppStorefrontAuthorizer
+      Target: !Sub integrations/${SampleAppStorefrontIntegration}
+
+  SampleAppStorefrontStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Condition: HasBearerSurface
+    Properties:
+      ApiId: !Ref SampleAppStorefrontApi
+      StageName: $default
+      AutoDeploy: true
+      StageVariables:
+        mapping_key: storefront
+
+  SampleAppStorefrontPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasBearerSurface
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SampleAppFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${SampleAppStorefrontApi}/*
+
+  # Tenant hosts only: a store is connected to a tenant, never to the platform.
+  TenantApiStorefrontMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasBearerSurface
+    DependsOn: SampleAppStorefrontStage
+    Properties:
+      ApiId: !Ref SampleAppStorefrontApi
+      DomainName: !Ref TenantApiDomain
+      Stage: $default
+      ApiMappingKey: storefront
+
   # ── EMS's Shopify app: the Users and roles page (PORTH-698) ─────────────────
   #
   # shopify_app/. A store's owner opens it in their Shopify admin and ties their people to

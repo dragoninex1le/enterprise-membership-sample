@@ -94,11 +94,17 @@ def test_the_sweep_covers_mcp_approvals_and_the_ledgers():
 @pytest.mark.parametrize("changes", [
     {"auth_source": "jwt", "connector_type": "", "store_external_id": ""},      # a signed-in person or MCP client
     {"auth_source": "session", "connector_type": "", "store_external_id": ""},  # a browser session
-    {"connector_type": "another-network"},                                      # another connector's principal
     {"store_external_id": ""},                                                  # no supplier named
 ])
 def test_the_portal_serves_supplier_contacts_only(changes):
     assert send("GET", "/suppliers/me", porth_context(**changes)) == (403, {"detail": "suppliers_only"})
+
+
+@pytest.mark.parametrize("connector", ["another-network", "shopify-storefront"])
+def test_another_connectors_principal_is_refused_at_the_boundary(connector):
+    """PORTH-748: each connector has its own path, and an unknown one has none."""
+    assert send("GET", "/suppliers/me", porth_context(connector_type=connector)) == (
+        403, {"detail": "delegated_principal_refused"})
 
 
 # ── A supplier's own invoices ────────────────────────────────────────────────
