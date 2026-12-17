@@ -28,6 +28,7 @@ DECLARED = json.loads((ROOT / "deploy" / "sample-app" / "permissions.json").read
 SURFACES = {s["key"]: s for s in DECLARED["surfaces"]}
 KEYS = {p["key"] for p in DECLARED["permissions"]}
 SUPPLIER_ROUTES = ROOT / "lambdas" / "sample_app" / "routers" / "suppliers.py"
+STOREFRONT_ROUTES = ROOT / "lambdas" / "sample_app" / "routers" / "storefront.py"
 
 
 def _on(surface: str) -> set[str]:
@@ -53,14 +54,26 @@ def test_the_supplier_surface_is_what_the_supplier_routes_need():
     assert _on("supplier") == set(roles["supplier"])
 
 
-def test_the_web_admin_has_everything_but_the_suppliers_own():
-    assert _on("admin") == KEYS - _on("supplier")
+def test_the_online_surface_is_what_the_storefront_routes_need():
+    """PORTH-748: an anonymous storefront visitor, through Porth's storefront tokens."""
+    needed = set(re.findall(r'require_permission\("([^"]+)"\)', STOREFRONT_ROUTES.read_text()))
+    assert _on("online") == needed == {"storefront.read"}
 
 
-def test_the_supplier_surface_takes_the_connector_ems_enables():
+def test_the_web_admin_has_everything_but_the_suppliers_and_the_storefronts_own():
+    assert _on("admin") == KEYS - _on("supplier") - _on("online")
+
+
+@pytest.mark.parametrize("surface, connector", [("supplier", "supplierlink"),
+                                                ("online", "shopify-storefront")])
+def test_each_connector_surface_takes_one_connector_ems_enables(surface, connector):
     files = (ROOT / "deploy" / "porth" / "delegated").glob("*.json")
     enabled = {c for f in files for c in json.loads(f.read_text()).get("connectors", {})}
-    assert [h["connector"] for h in SURFACES["supplier"]["hatches"]] == sorted(enabled)
+    assert [h["connector"] for h in SURFACES[surface]["hatches"]] == [connector]
+    assert connector in enabled
+    held = [s for s in SURFACES.values()
+            if any(h.get("connector") == connector for h in s["hatches"])]
+    assert len(held) == 1, "a connector lands on one surface"
 
 
 # ── One name for the admin area ──────────────────────────────────────────────

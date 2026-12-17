@@ -70,6 +70,18 @@
         "arn:aws:iam::{account}:policy/ems-sample-app-${role_type}-session-{{ENV_SLOT}}"
       ]
     },
+    "api-{{ENV_SLOT}}:/storefront": {
+      "role_types": [
+        "tenant"
+      ],
+      "surfaces": [
+        "sample-app:online"
+      ],
+      "role_arn": "arn:aws:iam::{account}:role/ems-sample-app-${role_type}-{{ENV_SLOT}}",
+      "session_policy_arns": [
+        "arn:aws:iam::{account}:policy/ems-sample-app-${role_type}-session-{{ENV_SLOT}}"
+      ]
+    },
     "api-{{ENV_SLOT}}:/porth": {
       "role_types": [
         "tenant",

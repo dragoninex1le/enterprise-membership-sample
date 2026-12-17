@@ -2,6 +2,7 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager
+from types import MappingProxyType
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,7 +12,7 @@ from .cors import HostBoundOriginMiddleware
 from .director import DirectorMiddleware, SampleAppDirector
 from .mapping_key import RestoreMappingKey
 from . import trace
-from .routers import dashboard, ar, ap, approvals, diagnostics, suppliers
+from .routers import dashboard, ar, ap, approvals, diagnostics, storefront, suppliers
 from .accounts_mcp import http as accounts_mcp
 
 # PORTH-622 — set once, for the whole package, at the entry point.
@@ -102,11 +103,15 @@ class SupplierBoundary:
     /suppliers/* and nothing else. Porth says who the caller is and how they were
     vouched for; which routes that is enough for is this app's decision, and a
     supplier does not read the buyer's ledgers, approve, administer, or drive the
-    accounts MCP service.
+    accounts MCP service. A storefront visitor (PORTH-748, connector
+    ``shopify-storefront``) is served by /storefront/* and nothing else, the same way.
 
     Innermost, so the Director is attached when it runs. A route added later is
-    closed to suppliers without anyone having to remember to close it.
+    closed to delegated callers without anyone having to remember to close it.
     """
+
+    #: The one path each connector's sessions are served on. Any other connector: none.
+    SERVED = MappingProxyType({suppliers.NETWORK: "/suppliers/", storefront.CONNECTOR: "/storefront/"})
 
     REFUSAL = b'{"detail":"delegated_principal_refused"}'
 
@@ -114,12 +119,14 @@ class SupplierBoundary:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and not scope.get("path", "").startswith("/suppliers/"):
+        if scope.get("type") == "http":
             director = (scope.get("state") or {}).get("director")
-            if director is not None and suppliers.delegated(director):
+            ctx = suppliers.delegated(director) if director is not None else {}
+            served = self.SERVED.get(ctx.get("connector_type"))
+            if ctx and not (served and scope.get("path", "").startswith(served)):
                 trace.event("boundary.refused", logging.INFO, path=scope.get("path"),
-                            reason="delegated_principal_outside_suppliers",
-                            connector=suppliers.delegated(director).get("connector_type"))
+                            reason="delegated_principal_outside_its_routes",
+                            connector=ctx.get("connector_type"))
                 await send({"type": "http.response.start", "status": 403, "headers": [
                     (b"content-type", b"application/json"), (b"content-length", str(len(self.REFUSAL)).encode())]})
                 await send({"type": "http.response.body", "body": self.REFUSAL})
@@ -162,5 +169,8 @@ app.include_router(accounts_mcp.router)
 # The supplier portal's routes for suppliers' contacts, through the SUPPLIERS API
 # (template.yml SampleAppSuppliersApi). See routers/suppliers.py.
 app.include_router(suppliers.router)
+# PORTH-748: what a storefront visitor can do, through the STOREFRONT API
+# (template.yml SampleAppStorefrontApi). See routers/storefront.py.
+app.include_router(storefront.router)
 
 handler = Mangum(app, lifespan="on")

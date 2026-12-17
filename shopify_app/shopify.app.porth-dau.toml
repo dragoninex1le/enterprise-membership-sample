@@ -2,8 +2,9 @@
 # Shopify. One app does both: Porth reads the roles the page saved, and only the app that
 # saved them can.
 #
-# Each environment has its own file and its own app. `shopify app deploy` (Shopify's CLI)
-# sends this one to Shopify; nothing in EMS's pipelines does.
+# Each environment has its own file and its own app. deploy-sample-app.yml sends this file
+# and extensions/ to Shopify after each deploy to this environment, as a new version of the
+# same app (`shopify app deploy`, with the environment's service account token).
 
 # The app's id in Shopify's developer dashboard; not a secret. The same id is in
 # deploy/porth/shopify-auth.json. Empty = deploy-sample-app.yml deploys no page.
@@ -20,7 +21,8 @@ redirect_urls = ["https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/au
 [access_scopes]
 # What a store grants the app when it installs it. Sign-in asks for no more than this
 # (deploy/porth/shopify-auth.json). The role record needs no scope of its own.
-scopes = "read_products"
+# write_app_proxy: the storefront token test (PORTH-748, below).
+scopes = "read_products,write_app_proxy"
 
 [access.admin]
 # Keep this off. On, the page itself could write the role record from the browser, and
@@ -29,3 +31,18 @@ embedded_app_direct_api_access = false
 
 [webhooks]
 api_version = "2026-10"
+
+# Storefront tokens (PORTH-748, a test): a store's pages call /apps/ems-porth/token, and
+# Shopify forwards it, signed with this app's secret, to Porth's storefront function. Porth
+# finds the tenant the store is connected to and gives back a token for EMS's online
+# surface. The client id in the address says which app's secret signed it. Shopify takes
+# a change of `url` at once; `prefix` and `subpath` only on new installs, because a
+# merchant can change them in their admin.
+[app_proxy]
+url = "https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/storefront/4078754e237a694d732eab6b24c4d14c"
+prefix = "apps"
+subpath = "ems-porth"
+
+# The test panel (extensions/porth-storefront-test) then calls /storefront/hello on the
+# tenant's API host with the token. Shopify needs no list of those hosts: the panel runs in
+# the store's own page, and EMS's storefront API answers CORS for any origin (template.yml).

@@ -22,8 +22,8 @@ fi
 
 # The Auth0 domain is the issuer's host; the blob already names it.
 if [ -n "${AUTH0_MGMT_CLIENT_ID:-}" ] && [ -n "${AUTH0_MGMT_CLIENT_SECRET:-}" ]; then
-  ISSUER=$(aws ssm get-parameter --name /porth/auth --query Parameter.Value --output text \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("issuer",""))')
+  ISSUER=$(porth-install settings get --table "${ESTYN_SETTINGS_TABLE:?}" --component porth \
+    --item auth.issuer)
   AUTH0_DOMAIN=$(printf '%s' "$ISSUER" | sed -E 's#^https?://##; s#/.*$##')
   export AUTH0_DOMAIN
 fi
@@ -36,4 +36,5 @@ if [ -n "${EFF_PORTH_VERSION:-}" ] && porth-install check --help | grep -q -- '-
   EXTRA=(--target-version "$EFF_PORTH_VERSION")
 fi
 
-porth-install check --environments-file "$DECLARED" --branch "${PORTH_ENV_NAME:-dev}" "${EXTRA[@]}"
+porth-install check --environments-file "$DECLARED" --branch "${PORTH_ENV_NAME:-dev}" \
+  --settings-table "${ESTYN_SETTINGS_TABLE:?}" "${EXTRA[@]}"

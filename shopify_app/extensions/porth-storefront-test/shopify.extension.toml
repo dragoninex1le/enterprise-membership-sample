@@ -1,0 +1,8 @@
+# The storefront token test (PORTH-748): a small panel on the store's pages that gets an
+# anonymous visitor a Porth token through the app proxy (shopify.app.porth-dau.toml) and
+# uses it on EMS's /storefront/hello. An app embed: off until the merchant turns it on in
+# the theme editor (App embeds). Sent to Shopify with the app's settings by the porth-dau
+# deploy (`shopify app deploy`, deploy-sample-app.yml). No `uid` is needed: without one the
+# CLI derives the same id from the extension's name every time.
+name = "Porth storefront test"
+type = "theme"

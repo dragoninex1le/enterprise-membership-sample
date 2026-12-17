@@ -213,6 +213,39 @@ jobs:
       # variable per environment, because a wildcard covers exactly one label —
       # *.porth-sample.… does not match acme.porth-dau.… — so the two cannot
       # share a certificate.
+      # Porth 0.4.50: Porth's key and certificate addresses are settings items,
+      # component porth-infra in EMS's settings table, written by porth-install.yml
+      # (`settings apply --values deploy/porth/settings.json`). Until then they were
+      # /porth/{branch}/infra/* parameters. Read here, once, for the steps below.
+      # Absent is not fatal here: each step below says what it loses without one.
+      - name: Read Porth's key and certificate addresses (porth-install settings get)
+        env:
+          # Porth 0.4.50's porth-install: the first with component porth-infra.
+          PORTH_INSTALL_INFRA_VERSION: '0.4.39'
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
+        run: |
+          set -euo pipefail
+          python -m venv .venv-porth-infra
+          ( . .venv-porth-infra/bin/activate && \
+            CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_INFRA_VERSION" )
+          PI=.venv-porth-infra/bin/porth-install
+          SLOT="${{ env.ENVIRONMENT_SLOT }}"
+          # `settings get` prints the value, or says on stderr that there is none.
+          CONTEXT_KEY=$("$PI" settings get --table "$ESTYN_SETTINGS_TABLE" \
+            --item infra.context_signing_key_arn || true)
+          MINT_KEY=$("$PI" settings get --table "$ESTYN_SETTINGS_TABLE" \
+            --item infra.delegated_mint_request_key_arn || true)
+          TENANT_HOST_CERT=$("$PI" settings get --table "$ESTYN_SETTINGS_TABLE" \
+            --item infra.tenant_host_certificate_arn --environment "$SLOT" || true)
+          {
+            echo "PORTH_INFRA_CONTEXT_KEY_ARN=$CONTEXT_KEY"
+            echo "PORTH_INFRA_MINT_KEY_ARN=$MINT_KEY"
+            echo "PORTH_INFRA_TENANT_HOST_CERT=$TENANT_HOST_CERT"
+          } >> "$GITHUB_ENV"
+          echo "context key: ${CONTEXT_KEY:-(none)}"
+          echo "delegated-mint request key: ${MINT_KEY:-(none)}"
+          echo "tenant-host certificate for ${SLOT}: ${TENANT_HOST_CERT:-(none)}"
+
       - name: Resolve the ACM certificate for this environment
         env:
           CERT_PORTH_SAMPLE: ${{ vars.ACM_CERTIFICATE_ARN }}
@@ -227,20 +260,17 @@ jobs:
           esac
           # PORTH-656: on the tenant-named-host shape the certificate must also
           # cover *.api.{slot}.{zone}, which the variables above do not. That one
-          # is porth-install-once's, published at
-          # /porth/{branch}/infra/tenant-host-certificate-arn/{slot}, and it wins.
-          # Not there yet → this deploy stays on the shared-host shape with the
-          # certificate above, rather than failing the environment's deploys.
+          # is porth-install-once's, and Porth's settings name it (porth-infra's
+          # infra.tenant_host_certificate_arn for this slot; Parameter Store until
+          # Porth 0.4.50), and it wins. Not there yet → this deploy stays on the
+          # shared-host shape with the certificate above, rather than failing the
+          # environment's deploys.
           if [ "${TENANT_API_HOSTS}" = "true" ]; then
-            BRANCH=$(aws cloudformation describe-stacks --stack-name "$PORTH_STACK_NAME" \
-              --query "Stacks[0].Parameters[?ParameterKey=='Environment'].ParameterValue" --output text)
-            PARAM="/porth/${BRANCH}/infra/tenant-host-certificate-arn/${SLOT}"
-            TENANT_HOST_ARN=$(aws ssm get-parameter --name "$PARAM" --query Parameter.Value --output text 2>/dev/null || true)
-            if [ -n "$TENANT_HOST_ARN" ] && [ "$TENANT_HOST_ARN" != "None" ]; then
-              ARN="$TENANT_HOST_ARN"
-              echo "certificate read from ${PARAM} (tenant API hosts)"
+            if [ -n "${PORTH_INFRA_TENANT_HOST_CERT:-}" ]; then
+              ARN="$PORTH_INFRA_TENANT_HOST_CERT"
+              echo "certificate read from Porth's settings (tenant API hosts)"
             else
-              echo "::warning::${SLOT} is listed for tenant API hosts but ${PARAM} does not exist. Staying on the shared-host shape. Apply porth-install-once with tenant_host_slots including ${SLOT}."
+              echo "::warning::${SLOT} is listed for tenant API hosts but Porth's settings name no certificate for it. Staying on the shared-host shape. Apply porth-install-once with tenant_host_slots including ${SLOT}, then run porth-install.yml."
               echo "TENANT_API_HOSTS=false" >> "$GITHUB_ENV"
             fi
           fi
@@ -432,19 +462,13 @@ jobs:
           # consumer, so tenants get their salt from tenant.created; what it
           # loses is the verifier, and every synchronous call is then refused at
           # the boundary. The stack output FfugInternalPlaneWired says which.
-          CONTEXT_KEY_ARN=$(aws ssm get-parameter \
-            --name "/porth/${PORTH_BRANCH}/infra/context-signing-key-arn" \
-            --query Parameter.Value --output text 2>/dev/null || echo "")
-          if [ -z "$CONTEXT_KEY_ARN" ] || [ "$CONTEXT_KEY_ARN" == "None" ]; then
-            CONTEXT_KEY_ARN=""
-            echo "::warning::Could not read /porth/${PORTH_BRANCH}/infra/context-signing-key-arn."
+          # Porth 0.4.50: from Porth's settings (porth-infra), read above.
+          CONTEXT_KEY_ARN="${PORTH_INFRA_CONTEXT_KEY_ARN:-}"
+          if [ -z "$CONTEXT_KEY_ARN" ]; then
+            echo "::warning::Porth's settings name no context-signing key (porth-infra's"
+            echo "::warning::infra.context_signing_key_arn; run porth-install.yml)."
             echo "::warning::ffug deploys as the BUS CONSUMER ONLY - tenants still get a salt,"
             echo "::warning::but every synchronous call is refused because there is no verifier."
-            echo "::warning::CONFIRMED by run 32443190291: the role has neither"
-            echo "::warning::ssm:GetParameter nor ssm:GetParameters on this path."
-            echo "::warning::Fix: grant ssm:GetParameter on /porth/* to sample-app-deploy-role"
-            echo "::warning::(source of truth: Components infra/receiving-account-templates/"
-            echo "::warning::sample-app-deploy-role.yaml; the LIVE role needs it applied too)."
           else
             echo "✅ Context signing key resolved - ffug's request path will be wired"
           fi
@@ -501,16 +525,14 @@ jobs:
           echo "FFUG_REQUEST_KEY_ARN=$FFUG_REQUEST_KEY_ARN" >> $GITHUB_ENV
 
           # The key the supplier portal signs its mint requests with. Which key
-          # that is belongs to Porth's install-once, so it is read on every deploy.
-          MINT_REQUEST_KEY_ARN=$(aws ssm get-parameter \
-            --name "/porth/${PORTH_BRANCH}/infra/delegated-mint-request-key-arn" \
-            --query Parameter.Value --output text 2>/dev/null || echo "")
-          if [ -z "$MINT_REQUEST_KEY_ARN" ] || [ "$MINT_REQUEST_KEY_ARN" == "None" ]; then
-            MINT_REQUEST_KEY_ARN=""
-            echo "::warning::No delegated-mint request key at"
-            echo "::warning::/porth/${PORTH_BRANCH}/infra/delegated-mint-request-key-arn."
-            echo "::warning::Apply infra/terraform/ems-install-once. Without it the"
-            echo "::warning::supplier portal cannot sign anybody in."
+          # that is belongs to Porth's install, so it is read on every deploy: from
+          # Porth's settings (porth-infra), read above (Parameter Store until 0.4.50).
+          MINT_REQUEST_KEY_ARN="${PORTH_INFRA_MINT_KEY_ARN:-}"
+          if [ -z "$MINT_REQUEST_KEY_ARN" ]; then
+            echo "::warning::Porth's settings name no delegated-mint request key"
+            echo "::warning::(porth-infra's infra.delegated_mint_request_key_arn; run"
+            echo "::warning::porth-install.yml). Without it the supplier portal cannot"
+            echo "::warning::sign anybody in."
           else
             echo "✅ delegated-mint request key resolved"
           fi
@@ -621,25 +643,20 @@ jobs:
       # the file porth-install seeds the whole index from, so the two never differ.
       - name: Cover the app's prefixes in Porth's policy index
         env:
-          # Its own venv: register-permissions above stays on its own pin.
-          # 0.4.27 (Porth 0.4.36): edits the documents where the authorizers read
-          # them, the settings table, as well as SSM. 0.4.26 could not read a
-          # DynamoDB settings table back (Components #478).
-          PORTH_INSTALL_POLICIES_VERSION: '0.4.27'
+          # The porth-install of the addresses step above (its own venv, so
+          # register-permissions stays on its own pin). 0.4.39 (Porth 0.4.50)
+          # edits the documents in the settings table only, where the authorizers
+          # read them; 0.4.27 to 0.4.38 wrote Parameter Store as well.
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           # Every top-level prefix the authorizers see for this app: the browser
           # API's routes and the bearer APIs' mapping keys. A template test keeps
           # this list equal to what template.yml serves.
-          APP_PREFIXES: '/sample /mcp /suppliers'
+          APP_PREFIXES: '/sample /mcp /suppliers /storefront'
         run: |
           set -euo pipefail
 
-          python -m venv .venv-policies
-          # With its `settings` extra (estyn-settings), which --settings-table needs.
-          ( . .venv-policies/bin/activate && \
-            CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_POLICIES_VERSION" )
-          PI=.venv-policies/bin/porth-install
-          echo "porth-install $(.venv-policies/bin/pip show porth-install | awk '/^Version:/ {print $2}')"
+          PI=.venv-porth-infra/bin/porth-install
+          echo "porth-install $(.venv-porth-infra/bin/pip show porth-install | awk '/^Version:/ {print $2}')"
 
           SET=()
           for prefix in $APP_PREFIXES; do
@@ -657,11 +674,11 @@ jobs:
           rc=$?
           set -e
           case "$rc" in
-            0) echo "✅ the app's prefixes are already in /porth/${PORTH_BRANCH}/auth-policy/index" ;;
+            0) echo "✅ the app's prefixes are already in the auth-policy index" ;;
             3)
               echo "── edit ──"
               "$PI" policies edit --branch "$PORTH_BRANCH" --settings-table "$ESTYN_SETTINGS_TABLE" "${SET[@]}"
-              echo "✅ the auth-policy index is updated in the settings table and /porth/${PORTH_BRANCH}/auth-policy/index"
+              echo "✅ the auth-policy index is updated in the settings table"
               ;;
             *)
               echo "::error::porth-install policies check exited $rc — the edited index would be invalid; nothing written."
@@ -669,15 +686,11 @@ jobs:
               ;;
           esac
 
-          # What the authorizer will load, as it stands now. Version and
-          # LastModifiedDate make a later overwrite visible: if the authorizer
-          # denies no_policy after this, compare its cold-start time with a newer
-          # version than the one printed here.
-          echo "── live /porth/${PORTH_BRANCH}/auth-policy/index ──"
-          aws ssm get-parameter --name "/porth/${PORTH_BRANCH}/auth-policy/index" \
-            --query 'Parameter.[Version,LastModifiedDate]' --output text
-          aws ssm get-parameter --name "/porth/${PORTH_BRANCH}/auth-policy/index" \
-            --query 'Parameter.Value' --output text | jq -S .
+          # What the authorizer will load, as it stands now (component
+          # porth-policies; Parameter Store until Porth 0.4.50).
+          echo "── live auth-policy index ──"
+          "$PI" settings get --table "$ESTYN_SETTINGS_TABLE" --component porth-policies \
+            --item policies.auth_index | jq -S .
 
       - name: Resolve sample app stack outputs
         run: |
@@ -1186,3 +1199,53 @@ jobs:
           aws cloudfront create-invalidation \
             --distribution-id ${{ steps.outputs.outputs.cf_id }} \
             --paths "/*"
+
+      # ── The Shopify app's settings (PORTH-748) ─────────────────────────────────
+      #
+      # shopify_app/shopify.app.{slot}.toml and shopify_app/extensions are what Shopify holds
+      # about this environment's app: its addresses, scopes, app proxy and the storefront
+      # panel. The page itself is ours and went out with the stack above. Shopify takes the
+      # settings only as a new version of the same app, and a version with an extension in it
+      # only from its CLI. Released on every deploy to the environment, so the app always
+      # matches the branch that was deployed last; each run is one more version in the app's
+      # history.
+      #
+      # --allow-updates adds and changes without asking. It never removes: removing an
+      # extension or a setting also removes the store data tied to it, so a change that needs
+      # a removal fails this step and is released by hand.
+      #
+      # Signs in with a Shopify service account (App development permission), its token in
+      # this environment (sample-app-deploy) as SHOPIFY_SERVICE_ACCOUNT_TOKEN_<SLOT>. The
+      # token expires (30, 90 or 180 days, chosen when it is made); an expired one fails this
+      # step until the secret holds a new one (shopify_app/README.md, step 5). No
+      # token: a notice, and the app keeps the version it has. Last, so a failure here leaves
+      # everything above deployed. The CLI needs Node 22.12 or later.
+      - name: Set up Node.js 22 for Shopify's CLI
+        if: hashFiles(format('shopify_app/shopify.app.{0}.toml', env.ENVIRONMENT_SLOT)) != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Release the Shopify app's settings (shopify app deploy)
+        if: hashFiles(format('shopify_app/shopify.app.{0}.toml', env.ENVIRONMENT_SLOT)) != ''
+        working-directory: shopify_app
+        env:
+          SHOPIFY_CLI_VERSION: '5.2.7'
+          SHOPIFY_CLI_NO_ANALYTICS: '1'
+          TOKEN_PORTH_DAU: ${{ secrets.SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU }}
+          TOKEN_PORTH_SAMPLE: ${{ secrets.SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_SAMPLE }}
+        run: |
+          set -euo pipefail
+          case "$ENVIRONMENT_SLOT" in
+            porth-dau)    TOKEN="$TOKEN_PORTH_DAU";    NAME=SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU ;;
+            porth-sample) TOKEN="$TOKEN_PORTH_SAMPLE"; NAME=SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_SAMPLE ;;
+            *)            TOKEN="";                    NAME="(none for ${ENVIRONMENT_SLOT})" ;;
+          esac
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::No ${NAME} in sample-app-deploy, so ${ENVIRONMENT_SLOT}'s Shopify app keeps the version it has."
+            exit 0
+          fi
+          SHOPIFY_SERVICE_ACCOUNT_TOKEN="$TOKEN" npx --yes "@shopify/cli@${SHOPIFY_CLI_VERSION}" \
+            app deploy --config "$ENVIRONMENT_SLOT" --allow-updates \
+            --message "EMS ${GITHUB_REF_NAME} ${GITHUB_SHA::7}" \
+            --source-control-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"

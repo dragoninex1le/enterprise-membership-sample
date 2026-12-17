@@ -10,7 +10,8 @@
     {"key": "approvals.write", "display_name": "Approve/Reject", "category": "Approvals", "admin_role": "tenant-admin", "sort_order": 20},
     {"key": "supplier.invoices.submit", "display_name": "Submit invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 10},
     {"key": "supplier.invoices.read", "display_name": "View own invoices (supplier portal)", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 20},
-    {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30}
+    {"key": "suppliers.manage", "display_name": "Link the supplier network", "category": "Supplier portal", "admin_role": "tenant-admin", "sort_order": 30},
+    {"key": "storefront.read", "display_name": "Browse as a storefront visitor", "category": "Storefront", "admin_role": "tenant-admin", "sort_order": 10}
   ],
   "surfaces": [
     {
@@ -44,6 +45,11 @@
       "key": "supplier", "display_name": "Supplier portal",
       "permissions": ["supplier.invoices.submit", "supplier.invoices.read"],
       "hatches": [{"source": "connector", "connector": "supplierlink"}]
+    },
+    {
+      "key": "online", "display_name": "Storefront (anonymous)",
+      "permissions": ["storefront.read"],
+      "hatches": [{"source": "connector", "connector": "shopify-storefront"}]
     }
   ]
 }

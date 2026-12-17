@@ -81,9 +81,11 @@ def test_the_portal_role_is_named_and_holds_its_half_of_the_mint_grant(res):
 
 
 def test_the_deploy_passes_the_mint_key_porth_publishes():
-    """The role names the key by ARN, so a deploy that does not pass it signs nobody in."""
+    """The role names the key by ARN, so a deploy that does not pass it signs nobody in.
+    Porth names it in its settings (porth-infra; Parameter Store until Porth 0.4.50)."""
     deploy = (ROOT / ".github/workflows/deploy-sample-app.yml").read_text()
-    assert "/infra/delegated-mint-request-key-arn" in deploy
+    assert "--item infra.delegated_mint_request_key_arn" in deploy
+    assert 'MINT_REQUEST_KEY_ARN="${PORTH_INFRA_MINT_KEY_ARN:-}"' in deploy
     assert 'DelegatedMintRequestKeyArn=${MINT_REQUEST_KEY_ARN}' in deploy
 
 

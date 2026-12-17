@@ -47,20 +47,11 @@ params=(
 if [ -n "${PORTH_DNS_ZONE:-}" ]; then
   params+=( --parameter "DnsZone=${PORTH_DNS_ZONE}" )
 fi
-# Porth 0.4.36: tenant settings, once the install-once Terraform has written the
-# key's parameter. Before that the template leaves tenant settings out.
-#
-# Passed with its version (name:N): the stack reads it through a dynamic reference, and
-# CloudFormation may not notice a new value behind the same text, which would leave Porth
-# on the old key.
-tenant_settings_param="/porth/${EFF_ENV_NAME}/infra/tenant-settings-key-arn"
-if "$here/porth-version-at-least.sh" 0.4.36 "$EFF_PORTH_VERSION" \
-   && tenant_settings_version=$(aws ssm get-parameter --name "$tenant_settings_param" \
-        --query Parameter.Version --output text 2>/dev/null); then
-  params+=( --parameter "TenantSettingsKeyArnFromSsm=${tenant_settings_param}:${tenant_settings_version}" )
-else
-  echo "tenant settings: not configured (no ${tenant_settings_param}, or Porth < 0.4.36)"
-fi
+# Porth 0.4.50: the key addresses (SessionKmsKeyArn, ContextSigningKeyArn,
+# TenantSettingsKeyArn) are not passed here. `porth-install deploy` reads them from
+# the settings table named by SettingsTableName (component porth-infra, written by
+# scripts/porth-settings-apply.sh from deploy/porth/settings.json). Until 0.4.50 the
+# stack resolved them from /porth/{Environment}/infra/* in Parameter Store.
 # Porth 0.4.42: sign in with Shopify. The auth proxy alone reads the settings
 # key secret, to open the sealed Shopify client secret. The secret is EMS's
 # (ems-install-once) under the AWS-managed key, so no SettingsKeyKmsKeyArn.

@@ -55,9 +55,10 @@ name: Porth components — install + upgrade
 #                                     only once deploy/porth/shopify-auth.json names that app
 #
 # Everything above describes the STACK's shape. Identity configuration is not here — it lives
-# in SSM at /porth/config/testbed under `platform.idp`, in the account it authenticates
-# against (PORTH-530). PLATFORM_AUTH0_DOMAIN / _CLIENT_ID / _AUDIENCE and PORTH_TENANT_CONFIG
-# are no longer read by this workflow and can be deleted from the repo's secrets.
+# in the account it authenticates against (PORTH-530): Porth's auth.* settings in EMS's
+# settings table (Porth 0.4.50; until then /porth/config/testbed in SSM, copied through
+# /porth/auth). `settings apply` keeps the identity provider's values as the table holds
+# them; to change one, run `porth-install settings apply --auth FILE` with a file naming it.
 #
 on:
   workflow_dispatch:
@@ -197,6 +198,11 @@ jobs:
       permissions_table: ${{ steps.tables.outputs.permissions_table }}
       roles_table: ${{ steps.tables.outputs.roles_table }}
       claim_mapping_table: ${{ steps.tables.outputs.claim_mapping_table }}
+      idp_issuer: ${{ steps.tables.outputs.idp_issuer }}
+      idp_jwks_uri: ${{ steps.tables.outputs.idp_jwks_uri }}
+      idp_client_id: ${{ steps.tables.outputs.idp_client_id }}
+      idp_audience: ${{ steps.tables.outputs.idp_audience }}
+      idp_protocol: ${{ steps.tables.outputs.idp_protocol }}
 
     steps:
       - uses: actions/checkout@v4
@@ -267,7 +273,7 @@ jobs:
 
           # ── PORTH-587: auth/root_url — the DERIVED-SHAPE origin policy ──────
           # estyn_platform.oauth_proxy.origins.is_allowed() has two modes, chosen
-          # by whether auth/root_url is present in the /porth/auth blob:
+          # by whether auth.root_url is present in Porth's settings:
           #
           #   root_url ABSENT  → legacy mode. Exact string match against
           #                      auth/spa_origins. Every tenant subdomain would
@@ -292,10 +298,10 @@ jobs:
           # Left unset, this whole block is a no-op and behaviour is unchanged —
           # single-host consumers stay on the legacy list.
           # PORTH-588: the VALUES are resolved here; the WRITING is not. These three
-          # keys belong to `porth-install auth-config` (policy.MANAGED_KEYS), which
-          # runs after the seed step below. This workflow no longer validates them
-          # either — the package's policy module does, with fatal-vs-warning
-          # semantics and a refusal to write a blob that would still be inert.
+          # keys are worked out by `porth-install settings apply --root-url
+          # --environments` (until Porth 0.4.50 `porth-install auth-config`), which
+          # validates them, with fatal-vs-warning semantics and a refusal to write
+          # sign-in values that would still be inert.
           ROOT_URL="${ROOT_URL_VAR:-}"
           if [ -n "$ROOT_URL" ]; then
             echo "Resolved root_url:    '$ROOT_URL' (derived-shape origin policy)"
@@ -327,12 +333,16 @@ jobs:
             echo "action=install" >> "$GITHUB_OUTPUT"
           fi
 
-      # Porth 0.4.31 reads settings 0.4.30's install never wrote (roles.*,
-      # tenants.*, directory.*, jwks.*, delegated.*, internal.*): write them
-      # before the stack update, or the new functions fail naming the missing
-      # item. Run again after auth-config below; that run is a no-op.
+      # ── Porth's settings, before the stack update (Porth >= 0.4.50) ─────────
+      # Everything Porth reads is in EMS's settings table: the sign-in values,
+      # the key and certificate addresses (which `porth-install deploy` passes to
+      # the stack, so this runs on a first install too), the service documents,
+      # the auth proxy's login-state key and the tenants' data keys. Written
+      # before the new Porth runs, because it reads nothing from Parameter Store
+      # or Secrets Manager. Until 0.4.50 the /porth/auth blob was seeded from
+      # /porth/config/testbed and conformed by `porth-install auth-config` after
+      # the stack update; both steps are gone. See scripts/porth-settings-apply.sh.
       - name: Write Porth's settings before the stack update
-        if: steps.preflight.outputs.action != 'install'
         env:
           CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
           ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
@@ -408,25 +418,21 @@ jobs:
           # IAM existence is not checked here (--no-check-iam): this role has no
           # iam:GetRole. A binding naming a role that does not exist fails at the
           # assume, which the authorizer logs by name.
-          # Porth >= 0.4.36: the authorizers read the documents from the settings
-          # table, so they are written there as well as to SSM.
-          SETTINGS=()
-          if scripts/porth-version-at-least.sh 0.4.36 "${{ env.EFF_PORTH_VERSION }}"; then
-            SETTINGS=(--settings-table "$ESTYN_SETTINGS_TABLE")
-          fi
+          # The settings table, where the authorizers read them (Parameter Store
+          # as well until Porth 0.4.50).
           porth-install policies apply \
             --dir deploy/porth \
             --branch "$ENV" \
             --environments "$ENV_SLOTS" \
             --no-check-iam \
-            "${SETTINGS[@]}" \
+            --settings-table "$ESTYN_SETTINGS_TABLE" \
             --dry-run
           porth-install policies apply \
             --dir deploy/porth \
             --branch "$ENV" \
             --environments "$ENV_SLOTS" \
             --no-check-iam \
-            "${SETTINGS[@]}"
+            --settings-table "$ESTYN_SETTINGS_TABLE"
 
           # PORTH-655: the auth test token is gone from Porth. Remove the SSM
           # fallback it was seeded into, if an earlier install left it.
@@ -481,9 +487,9 @@ jobs:
           EXECUTE_API_URL=$(get_output ApiEndpoint)
           APIGW_REGIONAL_DOMAIN=$(get_output ApiGatewayRegionalDomainName)
           APIGW_REGIONAL_HZ=$(get_output ApiGatewayRegionalHostedZoneId)
-          # PORTH-530: the ADR-Z9 BFF session spine — needed by the /porth/auth blob.
+          # PORTH-530: the ADR-Z9 BFF session spine (its key is porth-infra's
+          # infra.session_kms_key_arn; the stack's SessionKmsKeyArn output went in 0.4.50).
           SESSIONS_TABLE=$(get_output SessionsTableName)
-          SESSION_KMS=$(get_output SessionKmsKeyArn)
 
           MISSING=""
           require() {
@@ -506,7 +512,6 @@ jobs:
           echo "PORTH_ROLES_TABLE=$ROLES_TABLE"                             >> "$GITHUB_ENV"
           echo "PORTH_CLAIM_MAPPING_CONFIGS_TABLE=$CLAIM_TABLE"             >> "$GITHUB_ENV"
           echo "PORTH_SESSIONS_TABLE=$SESSIONS_TABLE"                       >> "$GITHUB_ENV"
-          echo "PORTH_SESSION_KMS=$SESSION_KMS"                             >> "$GITHUB_ENV"
           echo "APIGW_REGIONAL_DOMAIN=$APIGW_REGIONAL_DOMAIN"               >> "$GITHUB_ENV"
           echo "APIGW_REGIONAL_HZ=$APIGW_REGIONAL_HZ"                       >> "$GITHUB_ENV"
 
@@ -535,6 +540,21 @@ jobs:
             echo "roles_table=$ROLES_TABLE"
             echo "claim_mapping_table=$CLAIM_TABLE"
           } >> "$GITHUB_OUTPUT"
+
+          # The platform sign-in provider, for the bootstrap's platform tenant: the
+          # auth.* settings `settings apply` keeps (until 0.4.50 the bootstrap read
+          # /porth/auth). Not secrets: a client id is public.
+          idp() {
+            porth-install settings get --table "$ESTYN_SETTINGS_TABLE" --component porth \
+              --item "auth.$1" 2>/dev/null || true
+          }
+          {
+            echo "idp_issuer=$(idp issuer)"
+            echo "idp_jwks_uri=$(idp jwks_uri)"
+            echo "idp_client_id=$(idp interactive_client_id)"
+            echo "idp_audience=$(idp audience)"
+            echo "idp_protocol=$(idp protocol)"
+          } >> "$GITHUB_OUTPUT"
           echo "✅ Resolved Porth outputs (API: $PORTH_API_URL, execute-api: $EXECUTE_API_URL)"
           if [ -n "$SESSIONS_TABLE" ] && [ "$SESSIONS_TABLE" != "None" ]; then
             echo "✅ BFF session spine: sessions table $SESSIONS_TABLE"
@@ -551,148 +571,6 @@ jobs:
         env:
           RETIRED_HOST: ${{ vars.API_DOMAIN_NAME || vars.PORTH_API_DOMAIN_NAME || format('porth-api.{0}', vars.DNS_ZONE) }}
         run: scripts/remove-retired-porth-api-dns.sh "$RETIRED_HOST"
-
-      # ── Seed the OAuth-proxy config blob (/porth/auth) — PORTH-530 ──────────
-      # PORTH-479: the BFF proxy (estyn_platform.config, prefix /porth) reads this
-      # JSON blob at request time. Without it the proxy is INERT — no browser login
-      # completes. custom_domain drives the /auth/callback URL (must be registered in
-      # Auth0); cookie_domain is the ZONE-level .<DnsZone> (env is a data axis, not the
-      # cookie). sessions_table + kms come from the stack outputs above. spa_origins is
-      # sourced from the SAME PORTH_SPA_ORIGINS var as the authorizer's SpaOrigins param,
-      # so the two cannot drift.
-      # PORTH-530: the IdP half of this blob comes from SSM /porth/config/testbed
-      # (`platform.idp`), not from GitHub secrets. Identity configuration belongs in the
-      # account it authenticates against — this repo is public, and a repo secret is
-      # unversioned, unaudited, and masked in logs only when it is the exact literal value.
-      # The rest of the blob stays derived from the stack outputs and the install vars,
-      # because it describes the stack's shape rather than the identity provider.
-      #
-      # NOT continue-on-error. Without this blob the BFF proxy is completely inert — no
-      # browser login completes — so swallowing a failure here produces a green install that
-      # cannot authenticate anyone, with nothing in the log saying so.
-      - name: Seed OAuth-proxy config blob (/porth/auth)
-        run: |
-          set -euo pipefail
-          if [ -z "${PORTH_DNS_ZONE:-}" ]; then
-            echo "::error::DNS_ZONE is unset — /porth/auth cannot be built and the proxy would stay inert"
-            exit 1
-          fi
-
-          # --with-decryption so the parameter works as String or SecureString.
-          MANIFEST=$(aws ssm get-parameter --name /porth/config/testbed --with-decryption \
-            --query Parameter.Value --output text --region "$AWS_REGION" 2>/dev/null || echo "")
-          if [ -z "$MANIFEST" ]; then
-            echo "::error::/porth/config/testbed is absent — it holds the platform IdP config."
-            echo "::error::Create it with:"
-            echo "::error::  aws ssm put-parameter --name /porth/config/testbed --type SecureString --value file://manifest.json"
-            exit 1
-          fi
-
-          # PORTH-598: the builder lives in deploy/porth/scripts/. It used to be a
-          # python3 -c '...' here — a single-quoted shell string containing Python
-          # containing JSON. An apostrophe in one of its comments ended the shell
-          # string and broke the deploy (PORTH-589); the error read as a bash
-          # syntax error pointing at a parenthesis.
-          # PORTH-656: the live blob, so the builder can carry the managed keys
-          # (root_url, environments, tenant_origins) over instead of dropping
-          # them for the seconds until auth-config writes them back.
-          EXISTING_AUTH_BLOB=$(aws ssm get-parameter --name /porth/auth \
-            --query Parameter.Value --output text --region "$AWS_REGION" 2>/dev/null || echo "")
-          BLOB=$(
-            MANIFEST="$MANIFEST" \
-            EFF_FIXED_ENVIRONMENT="$EFF_FIXED_ENV" \
-            EXISTING_AUTH_BLOB="$EXISTING_AUTH_BLOB" \
-            python3 deploy/porth/scripts/build_auth_blob.py
-          )
-
-          echo "→ writing /porth/auth blob"
-          aws ssm put-parameter --name /porth/auth --type String --overwrite \
-            --value "$BLOB" --region "$AWS_REGION"
-          echo "✅ Seeded /porth/auth (issuer $(echo "$BLOB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["issuer"])'))"
-          echo "   (origin policy keys carried over from the live blob; the next step conforms them)"
-
-      # ── Conform the origin policy — PORTH-588 ───────────────────────────────
-      # root_url / environments / tenant_origins are policy.MANAGED_KEYS, owned by
-      # `porth-install auth-config`. It ships WITH the Porth release, so the rules
-      # for what a given version needs travel with that version instead of being
-      # copied into each consumer's pipeline and drifting — which is exactly how
-      # PORTH-550 happened (a session-policy index three releases stale, silently).
-      #
-      # It reads the blob, changes only the keys it owns, reports the rest as
-      # "left alone", and refuses to write at all if the result would still be
-      # inert. Re-running with no change is a no-op that prints "already conforms",
-      # so this doubles as a conformance check on every install.
-      #
-      # ORDER MATTERS: the step above REWRITES the whole blob, so this must follow
-      # it. Reversed, the seed would erase the managed keys on the next install and
-      # the origin policy would silently revert to legacy.
-      - name: Conform the auth config blob (porth-install auth-config)
-        env:
-          CA_DOMAIN: porth
-          CA_REPO: porth-py
-          # The Porth publisher account, which owns the CodeArtifact domain. Same
-          # account as the release bucket above.
-          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
-        run: |
-          set -euo pipefail
-
-          if [ -z "${PORTH_ROOT_URL_RESOLVED:-}" ]; then
-            echo "::warning::PORTH_ROOT_URL is unset — skipping auth-config."
-            echo "::warning::The origin policy stays on the LEGACY exact-match list and tenant subdomains will be refused."
-            exit 0
-          fi
-
-          # Cross-account consume from the publisher's CodeArtifact domain. This
-          # is the same package the Porth release itself is built from, so the
-          # consumer cannot end up running upgrade logic from a different version
-          # than the release it just installed.
-          aws codeartifact login \
-            --tool pip \
-            --domain "$CA_DOMAIN" \
-            --domain-owner "$CA_OWNER" \
-            --repository "$CA_REPO" \
-            --region "$AWS_REGION"
-          # Pinned, not floating. `pip install porth-install` takes whatever is
-          # latest THAT IT CAN RESOLVE, and on 2026-08-18 that silently meant an
-          # old one: 0.2.3 requires porth-common>=0.0.6, 0.0.6 had not been
-          # published yet, so pip backtracked to 0.2.1 — whose floor it could
-          # satisfy — and installed that. The symptom was
-          #
-          #   porth-install: error: argument command: invalid choice: 'migrate-keys'
-          #
-          # which reads as a broken workflow rather than an unpublished
-          # dependency, and it survived a re-run because nothing about it was
-          # transient. A pin turns that into "no matching distribution", which
-          # names the real problem.
-          #
-          # Bump this deliberately when a new porth-install is published.
-          pip install --quiet "porth-install==${PORTH_INSTALL_VERSION}"
-          echo "porth-install $(pip show porth-install | awk '/^Version:/ {print $2}')"
-
-          # Dry run first: the plan is the audit trail. It names every key that
-          # changes, old value to new, and everything deliberately left alone.
-          echo "── plan ──"
-          porth-install auth-config \
-            --root-url "$PORTH_ROOT_URL_RESOLVED" \
-            --environments "${PORTH_AUTH_ENVIRONMENTS_RAW:-}" \
-            --dry-run
-
-          echo "── apply ──"
-          porth-install auth-config \
-            --root-url "$PORTH_ROOT_URL_RESOLVED" \
-            --environments "${PORTH_AUTH_ENVIRONMENTS_RAW:-}"
-
-      # ── Porth's settings (PORTH-669 ruling 3, Porth >= 0.4.30) ──────────────
-      # After auth-config, because `settings apply` copies the conformed
-      # /porth/auth blob into the table, with the values Porth used to hard-code.
-      # Until it has run once, a 0.4.30 stack has no settings and sign-in is
-      # inert, as it was before the blob existed. The table and its key secret
-      # are EMS's (ems-install-once); the script skips older releases.
-      - name: Write Porth's settings (porth-install settings apply)
-        env:
-          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
-          ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
-        run: scripts/porth-settings-apply.sh
 
       # ── Sign in with Shopify (Porth >= 0.4.42) ─────────────────────────────
       # Each environment's Shopify app, from deploy/porth/shopify-auth.json; its
@@ -883,6 +761,12 @@ jobs:
       permissions_table: ${{ needs.install-or-upgrade.outputs.permissions_table }}
       roles_table: ${{ needs.install-or-upgrade.outputs.roles_table }}
       claim_mapping_table: ${{ needs.install-or-upgrade.outputs.claim_mapping_table }}
+      # The platform sign-in provider, from Porth's settings (Porth 0.4.50).
+      idp_issuer: ${{ needs.install-or-upgrade.outputs.idp_issuer }}
+      idp_jwks_uri: ${{ needs.install-or-upgrade.outputs.idp_jwks_uri }}
+      idp_client_id: ${{ needs.install-or-upgrade.outputs.idp_client_id }}
+      idp_audience: ${{ needs.install-or-upgrade.outputs.idp_audience }}
+      idp_protocol: ${{ needs.install-or-upgrade.outputs.idp_protocol }}
 
   # ── PORTH-656: is the install complete for every declared environment? ────
   # Read-only, and last: it checks what the steps above wrote, including each

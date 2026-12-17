@@ -46,8 +46,16 @@ An environment whose file has no `client_id` deploys none of this. To give it on
 
    The deploy stops if only the first has it.
 4. Run `porth-install.yml`. It writes the app's settings, which the function and Porth read.
-5. Deploy (`deploy-sample-app.yml`).
-6. Release the configuration as a version of the app in Shopify: in the developer dashboard, or from this folder with `shopify app deploy --config porth-dau`. That command needs the `package.json` here, though there is nothing to install, and it sends Shopify the configuration only. Only a change to `shopify.app.{slot}.toml` needs a new version. The page is served by the function, so a change to it needs only step 5.
+5. Give the deploy a way to release the app in Shopify, with a service account:
+   - In the Dev Dashboard (dev.shopify.com/dashboard), open the app, then **Settings**. In the **App CLI automation token** section, click **Manage**. (The same list is in the Shopify admin under **Settings > Users > Security**, as **Organization service accounts**.)
+   - Click **Add service account**. Give it a name, pick an expiry under **Access token** (30, 90 or 180 days), and under **Permissions** tick **App development** and choose this app. A permission can't be changed afterwards.
+   - Copy the token from the service account's page straight away: Shopify shows it only once.
+   - Put it in this repository's `sample-app-deploy` environment as `SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU` (or `_PORTH_SAMPLE`).
+
+   Creating one needs the **App developer** role (or owner) in the organization. The token expires; after that the release step fails until a new token replaces the secret (the account can hold two tokens at once, so make the new one first).
+6. Deploy (`deploy-sample-app.yml`). Its last step releases `shopify.app.{slot}.toml` and `extensions/` as a new version of the app (`shopify app deploy --allow-updates`), on every deploy to the environment. Without the token it says so and leaves the app as it is. The page is served by the function, so it changes with the deploy whatever Shopify holds.
+
+The release only adds and changes. A change that removes an extension or a setting from the app fails that step, because removing one also removes the store data tied to it. Release that one by hand, from this folder, with `shopify app deploy --config {slot}` (it asks before removing anything). The file may hold only sections Shopify's CLI accepts; `tests/test_deploy.py` lists them.
 
 No address given to Shopify names a tenant, because Shopify takes no wildcards. A new tenant or store changes nothing in the app.
 
@@ -57,8 +65,40 @@ No address given to Shopify names a tenant, because Shopify takes no wildcards. 
 
 The app doesn't have `read_users` yet, so today every store adds people by email address. Shopify refuses a version that asks for it before its Support team has approved the app. Once it has:
 
-1. Add `read_users` to `scopes` in `shopify.app.{slot}.toml`, and release that as a version of the app. Each store is then asked to accept it.
+1. Add `read_users` to `scopes` in `shopify.app.{slot}.toml`; the next deploy releases it. Each store is then asked to accept it.
 2. Nothing else. The page lists the users of each store where Shopify answers, and keeps the box everywhere else. Leave `deploy/porth/shopify-auth.json` alone: sign-in doesn't need the permission.
+
+## Storefront token test (PORTH-748, porth-dau only)
+
+A test of Porth's storefront tokens: an anonymous shopper on a store gets a Porth token for EMS's `online` surface, with no sign-in. The store's page calls `/apps/ems-porth/token` on the store. Shopify signs the request with this app's secret and forwards it to Porth (`[app_proxy]` in `shopify.app.porth-dau.toml`). Porth checks the signature, finds the tenant the store is connected to (the Connect step above), and mints a token for a new, nameless visitor. The page then calls EMS's `/storefront/hello` with it. Components' `docs/storefront-tokens.md` has the design.
+
+The pieces:
+
+| Where | What |
+|---|---|
+| `extensions/porth-storefront-test/` | The panel on the store's pages (an app embed): **Get a token**, then each step's time and answer, and **Copy token** |
+| `deploy/sample-app/permissions.json` | The `online` surface, "Storefront (anonymous)", with `storefront.read` and the `shopify-storefront` connector |
+| `deploy/porth/delegated/connectors.json` | `shopify-storefront`, at most the `storefront-shopper` role; that role on the `online` surface with only `storefront.read`; and tenant `ems-test`'s mapping in porth-dau, `anonymous` to `storefront-shopper`. The install pipeline writes all three |
+| `deploy/porth/session-policy/index.template.json` | `/storefront` on the tenant API host serves the `online` surface only |
+| `template.yml` `SampleAppStorefrontApi` | `GET /storefront/hello` behind Porth's bearer authorizer, open to any origin |
+
+In order:
+
+1. Components' `infra/terraform/dev-key-pool` is applied, so Porth's `porth-dev-storefront-token` role may sign with the pool's delegated-mint request key. The pool names the role by condition, so it can go before or after the install.
+2. Porth 0.4.53 or later is installed from this branch (`porth-install.yml`). Besides enabling `shopify-storefront`, the install's delegated step makes tenant `ems-test`'s `storefront-shopper` role on the **Storefront (anonymous)** surface and maps `anonymous` to it. A rerun writes nothing. If `ems-test` is missing from porth-dau, that step fails.
+3. `SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU` is in the `sample-app-deploy` environment (step 5 of "Giving an environment its app").
+4. This repository is deployed to porth-dau (`deploy-sample-app.yml`). Its last step releases the app's settings: the proxy, the new `write_app_proxy` scope and the panel.
+5. On the store, accept the new scope when Shopify asks. A store that installed the app before that release gets the proxy then.
+6. Turn the panel on: Online Store > Themes > Customize > App embeds > **Porth storefront test**, and save.
+7. Wait at least five minutes after the install, then open the store and press **Get a token**. Step 1 should answer 200 and step 2 should answer 200 with the tenant, `sample-app:online`, the store and `["storefront.read"]`. Each press is a new visitor.
+
+To see the token refused everywhere else, press **Copy token** and call an admin route with it. It should answer 403:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" https://{tenant}.api.porth-dau.ems.estynsoftware.cloud/sample/dashboard
+```
+
+A refusal at step 1 answers with Porth's reason (`shop_not_connected`, `bad_signature`, `connector_not_enabled` and so on); Porth logs it as `porth.storefront.refused`.
 
 ## Tests
 

@@ -109,7 +109,7 @@ only GitHub reference is `AWS_ROLE_ARN`.
 
 | Parameter | | |
 |---|---|---|
-| `/porth/config/testbed` | in | The manifest: `platform` (its IdP config + admin identity) and `tenants` (each with its own `idp` block). Operator-authored — see `infra/qa-tools/testbed-manifest.example.json`. `porth-install` reads its `platform` block. The `tenants` block was the retired testbed seeder's (2026-11-10, code at tag `qa-seeder-retired`); kept as the record of the testbed. Seeding is prawf's now. String or SecureString both work |
+| `/porth/config/testbed` | — | The manifest: `platform` (its IdP config + admin identity) and `tenants` (each with its own `idp` block). Nothing reads it since Porth 0.4.50: the platform IdP config is Porth's `auth.*` settings in `ems-settings`, kept as they are by each install (change one with `porth-install settings apply --auth FILE`). The `tenants` block was the retired testbed seeder's (2026-11-10, code at tag `qa-seeder-retired`). Kept as the record of the testbed until it is deleted |
 | `/porth/testbed/tenants` | out | The **resolved** set the retired seeder last published — org/role UUIDs plus each admin's email and secret name. Kept, not rewritten |
 | `/porth/auth` | out | The BFF proxy's runtime config, written by `porth-install` from `platform.idp` merged with the stack outputs |
 
