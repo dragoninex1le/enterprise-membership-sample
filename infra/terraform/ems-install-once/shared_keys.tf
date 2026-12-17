@@ -139,3 +139,51 @@ resource "aws_iam_role_policy" "porth_install_key_change" {
     ]
   })
 }
+
+# Porth 0.4.50 reads nothing from Parameter Store or Secrets Manager, and
+# porth-install.yml moves what it read into the settings table before the stack update
+# (scripts/porth-settings-apply.sh). What porth-install-role needs for that, beyond the
+# settings grants in settings.tf:
+#   - `service import` copies each /porth/{branch}/services/* document, once;
+#   - `delegated-mint register` reads the pool's mint key (DescribeKey, GetPublicKey) to
+#     write the mint's document, which porth-install-once's Terraform wrote until then;
+#     `settings apply` checks each key address with DescribeKey;
+#   - `settings apply --tenant-host-certificates` finds each slot's certificate by name.
+# The pool's key policy already admits this account for DescribeKey and GetPublicKey
+# (Components infra/terraform/dev-key-pool); this is the identity half.
+resource "aws_iam_role_policy" "porth_install_settings_move" {
+  count = var.shared_key_arns != null && var.porth_install_role_name != "" ? 1 : 0
+
+  name = "porth-install-settings-move"
+  role = var.porth_install_role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ServiceDocumentsFromParameterStore"
+        Effect   = "Allow"
+        Action   = "ssm:GetParametersByPath"
+        Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/porth/${var.porth_branch}/services"
+      },
+      {
+        Sid      = "ServiceDocumentsFromParameterStoreValues"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameters"
+        Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/porth/${var.porth_branch}/services/*"
+      },
+      {
+        Sid      = "PoolKeyAddresses"
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey", "kms:GetPublicKey"]
+        Resource = values(var.shared_key_arns.porth)
+      },
+      {
+        Sid      = "TenantHostCertificates"
+        Effect   = "Allow"
+        Action   = "acm:ListCertificates" # takes no resource
+        Resource = "*"
+      },
+    ]
+  })
+}

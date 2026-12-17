@@ -60,6 +60,26 @@ on:
       claim_mapping_table:
         required: true
         type: string
+      # The platform sign-in provider: Porth's auth.* settings, read by the install
+      # job (Porth 0.4.50; until then this workflow read /porth/auth).
+      idp_issuer:
+        required: true
+        type: string
+      idp_jwks_uri:
+        required: true
+        type: string
+      idp_client_id:
+        required: false
+        type: string
+        default: ''
+      idp_audience:
+        required: false
+        type: string
+        default: ''
+      idp_protocol:
+        required: false
+        type: string
+        default: oidc
       aws_region:
         required: false
         type: string
@@ -139,10 +159,12 @@ jobs:
           echo "✅ Platform tenant bootstrapped under ENV#${PORTH_ENV_SCOPE}#"
 
       - name: Patch platform tenant IdP config
-        # Sourced from /porth/auth, which porth-install builds from the manifest's
-        # `platform.idp`. Reading it back rather than re-deriving guarantees the authorizer
-        # (which reads this DynamoDB record) and the BFF proxy (which reads the blob) agree
-        # on the issuer — a mismatch between them is an opaque token-validation rejection.
+        # The platform sign-in provider's values, from Porth's auth.* settings,
+        # read by the install job and passed in (Porth 0.4.50; until then read
+        # back from /porth/auth). Reading them back rather than re-deriving
+        # guarantees the authorizer (which reads this DynamoDB record) and the BFF
+        # proxy (which reads the settings) agree on the issuer — a mismatch
+        # between them is an opaque token-validation rejection.
         #
         # Written directly to DynamoDB rather than through the Porth API, which requires
         # EventBridge PutEvents the Lambda execution role may not have — and which is
@@ -151,30 +173,33 @@ jobs:
           AWS_REGION: ${{ inputs.aws_region }}
           PORTH_TENANTS_TABLE: ${{ inputs.tenants_table || env.RESOLVED_TENANTS_TABLE }}
           ENV_SCOPE: ${{ inputs.env_scope }}
+          IDP_ISSUER: ${{ inputs.idp_issuer }}
+          IDP_JWKS_URI: ${{ inputs.idp_jwks_uri }}
+          IDP_CLIENT_ID: ${{ inputs.idp_client_id }}
+          IDP_AUDIENCE: ${{ inputs.idp_audience }}
+          IDP_PROTOCOL: ${{ inputs.idp_protocol || 'oidc' }}
         run: |
           set -euo pipefail
-          BLOB=$(aws ssm get-parameter --name /porth/auth \
-            --query Parameter.Value --output text --region "$AWS_REGION" 2>/dev/null || echo "")
-          if [ -z "$BLOB" ]; then
-            echo "::error::/porth/auth is absent. porth-install builds it from"
-            echo "::error::/porth/config/testbed (platform.idp) — run the install first."
+          if [ -z "${IDP_ISSUER:-}" ] || [ -z "${IDP_JWKS_URI:-}" ]; then
+            echo "::error::No platform sign-in provider was passed in. It comes from Porth's"
+            echo "::error::auth.issuer and auth.jwks_uri settings: run porth-install.yml,"
+            echo "::error::which reads them and runs this bootstrap."
             exit 1
           fi
 
           # Built in Python and passed by file: the DynamoDB attribute-value JSON is too
           # quoting-hostile to assemble inline, and a shell heredoc that silently produces
           # the wrong string writes nothing while reporting success.
-          PLATFORM_PK="ENV#${ENV_SCOPE}#TENANT#platform" BLOB="$BLOB" python3 - <<'PY'
+          PLATFORM_PK="ENV#${ENV_SCOPE}#TENANT#platform" python3 - <<'PY'
           import json, os
           from datetime import datetime, timezone
 
-          blob = json.loads(os.environ["BLOB"])
           idp = {
-              "issuer": blob["issuer"],
-              "jwks_uri": blob["jwks_uri"],
-              "client_id": blob.get("interactive_client_id", ""),
-              "audience": blob.get("audience", ""),
-              "protocol": blob.get("protocol", "oidc"),
+              "issuer": os.environ["IDP_ISSUER"],
+              "jwks_uri": os.environ["IDP_JWKS_URI"],
+              "client_id": os.environ.get("IDP_CLIENT_ID", ""),
+              "audience": os.environ.get("IDP_AUDIENCE", ""),
+              "protocol": os.environ.get("IDP_PROTOCOL") or "oidc",
               # PORTH-698 (Porth >= 0.4.43): operators sign in to the web admin, the
               # admin area in deploy/sample-app/permissions.json. This write replaces
               # the whole configuration, so leaving it out would take it off.

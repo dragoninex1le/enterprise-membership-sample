@@ -23,9 +23,12 @@ fi
 "$here/porth-install-pip.sh" "${PORTH_INSTALL_VERSION:?}"
 
 echo "── tenants' data keys: plan ──"
-porth-install tenant-settings rewrap --branch "${EFF_ENV_NAME:?}"
+# The install key is porth-infra's infra.tenant_settings_key_arn (Porth 0.4.50).
+porth-install tenant-settings rewrap --branch "${EFF_ENV_NAME:?}" \
+  --settings-table "${ESTYN_SETTINGS_TABLE:?}"
 echo "── tenants' data keys: apply ──"
-porth-install tenant-settings rewrap --branch "$EFF_ENV_NAME" --apply
+porth-install tenant-settings rewrap --branch "$EFF_ENV_NAME" \
+  --settings-table "$ESTYN_SETTINGS_TABLE" --apply
 
 echo "── browser sessions ──"
 porth-install sessions clear --branch "$EFF_ENV_NAME" --apply

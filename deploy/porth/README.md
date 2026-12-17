@@ -21,14 +21,19 @@ quotes.
 
 ## What is here
 
+Since Porth 0.4.50 every one of these is a settings item in EMS's settings table
+(`ems-settings`), where Porth reads it; until then most were Parameter Store parameters
+under `/porth/{env}/`.
+
 | Path | Written to | Notes |
 |---|---|---|
-| `session-policy/tenant-scoped-default.json` | `/porth/{env}/auth-session-policy/tenant-scoped-default` | Narrows a tenant session. **Two** LeadingKeys patterns — see below |
-| `session-policy/platform-scoped-default.json` | `…/platform-scoped-default` | Cross-tenant, never cross-environment. `Scan` sits alone and unconditioned on purpose |
-| `session-policy/index.template.json` | `…/index` | Maps path prefixes and role keys to templates. Rendered with `{{ENV}}` |
-| `auth-policy/allow-all.json` | `/porth/{env}/auth-policy/{name}` | The API-Gateway policy the authorizer returns |
-| `auth-policy/index.json` | `/porth/{env}/auth-policy/index` | Route prefix → policy name |
-| `scripts/build_auth_blob.py` | `/porth/auth` | Builds the OAuth-proxy config from the testbed manifest |
+| `session-policy/tenant-scoped-default.json` | component `porth-policies`, `session_templates.tenant-scoped-default` (`policies apply`) | Narrows a tenant session. **Two** LeadingKeys patterns — see below |
+| `session-policy/platform-scoped-default.json` | `…session_templates.platform-scoped-default` | Cross-tenant, never cross-environment. `Scan` sits alone and unconditioned on purpose |
+| `session-policy/index.template.json` | `…policies.session_index` | Maps path prefixes and role keys to templates. Rendered with `{{ENV}}` |
+| `auth-policy/allow-all.json` | `…policies.auth_templates` | The API-Gateway policy the authorizer returns |
+| `auth-policy/index.json` | `…policies.auth_index` | Route prefix → policy name |
+| `settings.json` | components `porth` and `porth-infra` (`settings apply --values`) | The key addresses: the development key pool's ARNs, which `porth-install deploy` passes to the stack. A test keeps them equal to `infra/terraform/ems-install-once/shared_keys.tf` |
+| `scripts/build_auth_blob.py` | component `porth`, `auth.*` (`settings apply --auth`) | The sign-in values the pipeline derives (sessions table, cookie domain...). The identity provider's are kept as the table holds them |
 | `scripts/render.py` | — | Substitutes `{{PLACEHOLDER}}` tokens and validates the result |
 | `delegated/connectors.json` | Porth's claim-mapping table (`delegated-config put`, per environment) | The delegated-mint connectors EMS uses and each one's role ceiling (PRF-22). `porth-delegated-config.yml` |
 
