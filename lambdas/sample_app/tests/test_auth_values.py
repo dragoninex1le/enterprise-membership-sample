@@ -61,10 +61,16 @@ def test_every_value_is_one_porth_reads():
 
 def test_the_key_addresses_are_the_pools():
     """deploy/porth/settings.json is what `settings apply --values` writes as component
-    porth-infra; the pool's ARNs are recorded in ems-install-once's shared_keys.tf."""
+    porth-infra; the pool's ARNs are recorded in ems-install-once's shared_keys.tf.
+
+    The file is flat ({item: value}), as porth-install reads --values. The second
+    0.4.50 install failed on an "@install" wrapper: "names items Porth does not
+    declare: @install"."""
     import re
 
-    values = json.loads((ROOT / "deploy/porth/settings.json").read_text())["@install"]
+    values = json.loads((ROOT / "deploy/porth/settings.json").read_text())
+    assert "@install" not in values
+    assert all(item.startswith("infra.") for item in values)
     pool = (ROOT / "infra/terraform/ems-install-once/shared_keys.tf").read_text()
     for item, name in [("infra.session_kms_key_arn", "session"),
                        ("infra.context_signing_key_arn", "context_signing"),
