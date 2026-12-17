@@ -27,7 +27,7 @@ ENV = {"PORTH_DNS_ZONE": "ems.estynsoftware.cloud.", "PORTH_SESSIONS_TABLE": "po
 def test_the_stack_shape_is_derived():
     values = build_auth_blob.build(ENV)
     assert values["cookie_domain"] == ".ems.estynsoftware.cloud"
-    assert values["dns_zone"] == "ems.estynsoftware.cloud"
+    assert "dns_zone" not in values, "Porth does not read it; settings apply refuses it"
     assert values["sessions_table"] == "porth-sessions-dev"
     assert values["platform_tenant_id"] == "platform"
 
@@ -51,9 +51,10 @@ def test_a_missing_input_stops_the_install(missing):
 
 
 def test_every_value_is_one_porth_reads():
-    """`settings apply --auth` refuses a key Porth does not read; these are the auth
-    keys of porth-install's AUTH_KEYS that the pipeline owns."""
-    known = {"cookie_domain", "dns_zone", "spa_origins", "platform_tenant_id",
+    """`settings apply --auth` refuses a key Porth does not read. Every key here is in
+    porth-install's AUTH_KEYS (porth_install/settings.py); the first 0.4.50 install
+    failed on dns_zone, which the old /porth/auth blob carried and nothing read."""
+    known = {"cookie_domain", "spa_origins", "platform_tenant_id",
              "platform_login_prompt", "environment", "sessions_table"}
     assert set(build_auth_blob.build(ENV)) == known
 

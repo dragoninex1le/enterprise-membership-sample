@@ -55,8 +55,9 @@ def build(env: dict) -> dict:
         # No custom_domain: the shared porth-api.{zone} host is retired (PORTH-655);
         # every request arrives on a tenant API host, which names its own callback
         # and issuer.
+        # No dns_zone either: the /porth/auth blob carried it, but nothing in Porth read
+        # it, and `settings apply --auth` refuses a key Porth does not read.
         "cookie_domain": f".{zone}",
-        "dns_zone": zone,
         "spa_origins": env.get("PORTH_SPA_ORIGINS_RAW", ""),
         "platform_tenant_id": "platform",
         # PORTH-654: a platform-console login always asks for credentials, so a
