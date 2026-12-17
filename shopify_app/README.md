@@ -46,8 +46,10 @@ An environment whose file has no `client_id` deploys none of this. To give it on
 
    The deploy stops if only the first has it.
 4. Run `porth-install.yml`. It writes the app's settings, which the function and Porth read.
-5. Deploy (`deploy-sample-app.yml`).
-6. Release the configuration as a version of the app in Shopify: in the developer dashboard, or from this folder with `shopify app deploy --config porth-dau`. That command needs the `package.json` here, though there is nothing to install, and it sends Shopify the configuration only. Only a change to `shopify.app.{slot}.toml` needs a new version. The page is served by the function, so a change to it needs only step 5.
+5. Give the deploy a way to release the app in Shopify. In the developer dashboard, open the app's **Settings** and create a service account with the **App development** permission. Put its token in this repository's `sample-app-deploy` environment as `SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU` (or `_PORTH_SAMPLE`).
+6. Deploy (`deploy-sample-app.yml`). Its last step releases `shopify.app.{slot}.toml` and `extensions/` as a new version of the app (`shopify app deploy --allow-updates`), on every deploy to the environment. Without the token it says so and leaves the app as it is. The page is served by the function, so it changes with the deploy whatever Shopify holds.
+
+The release only adds and changes. A change that removes an extension or a setting from the app fails that step, because removing one also removes the store data tied to it. Release that one by hand, from this folder, with `shopify app deploy --config {slot}` (it asks before removing anything). The file may hold only sections Shopify's CLI accepts; `tests/test_deploy.py` lists them.
 
 No address given to Shopify names a tenant, because Shopify takes no wildcards. A new tenant or store changes nothing in the app.
 
@@ -57,7 +59,7 @@ No address given to Shopify names a tenant, because Shopify takes no wildcards. 
 
 The app doesn't have `read_users` yet, so today every store adds people by email address. Shopify refuses a version that asks for it before its Support team has approved the app. Once it has:
 
-1. Add `read_users` to `scopes` in `shopify.app.{slot}.toml`, and release that as a version of the app. Each store is then asked to accept it.
+1. Add `read_users` to `scopes` in `shopify.app.{slot}.toml`; the next deploy releases it. Each store is then asked to accept it.
 2. Nothing else. The page lists the users of each store where Shopify answers, and keeps the box everywhere else. Leave `deploy/porth/shopify-auth.json` alone: sign-in doesn't need the permission.
 
 ## Storefront token test (PORTH-748, porth-dau only)
@@ -78,9 +80,9 @@ In order:
 
 1. Components' `infra/terraform/dev-key-pool` is applied, so Porth's `porth-dev-storefront-token` role may sign with the pool's delegated-mint request key. The pool names the role by condition, so it can go before or after the install.
 2. Porth 0.4.53 or later is installed from this branch (`porth-install.yml`). Besides enabling `shopify-storefront`, the install's delegated step makes tenant `ems-test`'s `storefront-shopper` role on the **Storefront (anonymous)** surface and maps `anonymous` to it. A rerun writes nothing. If `ems-test` is missing from porth-dau, that step fails.
-3. This repository is deployed to porth-dau (`deploy-sample-app.yml`).
-4. Release the app's configuration from this folder: `shopify app deploy --config porth-dau`. It sends the proxy, the new `write_app_proxy` scope and the panel. The CLI may add a `uid` line to `extensions/porth-storefront-test/shopify.extension.toml`; commit it.
-5. On the store, accept the new scope when Shopify asks. A store that installed the app before step 4 gets the proxy then.
+3. `SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU` is in the `sample-app-deploy` environment (step 5 of "Giving an environment its app").
+4. This repository is deployed to porth-dau (`deploy-sample-app.yml`). Its last step releases the app's settings: the proxy, the new `write_app_proxy` scope and the panel.
+5. On the store, accept the new scope when Shopify asks. A store that installed the app before that release gets the proxy then.
 6. Turn the panel on: Online Store > Themes > Customize > App embeds > **Porth storefront test**, and save.
 7. Wait at least five minutes after the install, then open the store and press **Get a token**. Step 1 should answer 200 and step 2 should answer 200 with the tenant, `sample-app:online`, the store and `["storefront.read"]`. Each press is a new visitor.
 

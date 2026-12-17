@@ -2,8 +2,9 @@
 # Shopify. One app does both: Porth reads the roles the page saved, and only the app that
 # saved them can.
 #
-# Each environment has its own file and its own app. `shopify app deploy` (Shopify's CLI)
-# sends this one to Shopify; nothing in EMS's pipelines does.
+# Each environment has its own file and its own app. deploy-sample-app.yml sends this file
+# and extensions/ to Shopify after each deploy to this environment, as a new version of the
+# same app (`shopify app deploy`, with the environment's service account token).
 
 # The app's id in Shopify's developer dashboard; not a secret. The same id is in
 # deploy/porth/shopify-auth.json. Empty = deploy-sample-app.yml deploys no page.
@@ -42,7 +43,6 @@ url = "https://shopify.api.porth-dau.ems.estynsoftware.cloud/porth/storefront/40
 prefix = "apps"
 subpath = "ems-porth"
 
-# Every outside host a store's pages call for this app: each tenant's API host, where
-# the test panel (extensions/porth-storefront-test) calls /storefront/hello with the token.
-[network_access]
-allowed_sources = ["https://*.api.porth-dau.ems.estynsoftware.cloud"]
+# The test panel (extensions/porth-storefront-test) then calls /storefront/hello on the
+# tenant's API host with the token. Shopify needs no list of those hosts: the panel runs in
+# the store's own page, and EMS's storefront API answers CORS for any origin (template.yml).

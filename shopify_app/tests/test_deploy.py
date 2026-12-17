@@ -141,19 +141,47 @@ def test_shopifys_file_is_this_page_and_this_sign_in(path):
         f"https://shopify.api.{slot}.ems.estynsoftware.cloud/porth/auth/callback"]
 
 
+# Every section Shopify's CLI was checked to accept (5.2.7). It refuses the whole release on
+# one it doesn't know ("Unsupported section(s) in app configuration"), and the deploy then
+# fails after everything else went out. A new one is checked against the CLI before it is
+# added here.
+CLI_SECTIONS = {"client_id", "name", "application_url", "embedded", "auth", "access_scopes",
+                "access", "webhooks", "app_proxy"}
+
+
+@pytest.mark.parametrize("path", APP_FILES, ids=lambda p: p.name)
+def test_shopifys_file_has_only_sections_its_cli_accepts(path):
+    assert set(tomllib.loads(path.read_text())) <= CLI_SECTIONS
+
+
+DEPLOY = ROOT / ".github" / "workflows" / "deploy-sample-app.yml"
+
+
+def test_the_deploy_releases_the_app_and_never_removes_from_it():
+    """PORTH-748: the deploy sends Shopify this environment's file and extensions. It may add
+    and change; it never removes, because removing an extension or a setting also removes the
+    store data tied to it. That stays a hand step."""
+    steps = yaml.safe_load(DEPLOY.read_text())["jobs"]["deploy"]["steps"]
+    release = next(s for s in steps if s.get("name", "").startswith("Release the Shopify app"))
+    assert release["working-directory"] == "shopify_app"
+    assert '--config "$ENVIRONMENT_SLOT"' in release["run"]
+    assert "--allow-updates" in release["run"]
+    assert "--allow-deletes" not in DEPLOY.read_text()
+    assert steps.index(release) == len(steps) - 1
+
+
 STOREFRONT_TEST = ROOT / "shopify_app" / "extensions" / "porth-storefront-test"
 
 
 @pytest.mark.parametrize("path", APP_FILES, ids=lambda p: p.name)
 def test_the_storefront_test_reaches_porth_through_this_apps_proxy(path):
     """PORTH-748: Shopify signs with THIS app's secret, so Porth's address names this app;
-    the panel calls the proxy where the app says it is; its second call goes to a tenant
-    API host the app declares; and the store must grant the app a proxy at all."""
+    the panel calls the proxy where the app says it is; and the store must grant the app a
+    proxy at all."""
     slot, app = path.name.split(".")[2], tomllib.loads(path.read_text())
     proxy = app["app_proxy"]
     assert proxy["url"] == f"https://shopify.api.{slot}.ems.estynsoftware.cloud/porth/storefront/{app['client_id']}"
     assert "write_app_proxy" in app["access_scopes"]["scopes"].split(",")
-    assert app["network_access"]["allowed_sources"] == [f"https://*.api.{slot}.ems.estynsoftware.cloud"]
     block = (STOREFRONT_TEST / "blocks" / "porth-storefront-test.liquid").read_text()
     assert f'data-proxy="/{proxy["prefix"]}/{proxy["subpath"]}"' in block
     schema = json.loads(block.split("{% schema %}")[1].split("{% endschema %}")[0])

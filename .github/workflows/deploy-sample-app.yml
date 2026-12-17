@@ -1199,3 +1199,51 @@ jobs:
           aws cloudfront create-invalidation \
             --distribution-id ${{ steps.outputs.outputs.cf_id }} \
             --paths "/*"
+
+      # ── The Shopify app's settings (PORTH-748) ─────────────────────────────────
+      #
+      # shopify_app/shopify.app.{slot}.toml and shopify_app/extensions are what Shopify holds
+      # about this environment's app: its addresses, scopes, app proxy and the storefront
+      # panel. The page itself is ours and went out with the stack above. Shopify takes the
+      # settings only as a new version of the same app, and a version with an extension in it
+      # only from its CLI. Released on every deploy to the environment, so the app always
+      # matches the branch that was deployed last; each run is one more version in the app's
+      # history.
+      #
+      # --allow-updates adds and changes without asking. It never removes: removing an
+      # extension or a setting also removes the store data tied to it, so a change that needs
+      # a removal fails this step and is released by hand.
+      #
+      # Signs in with a Shopify service account (App development permission), its token in
+      # this environment (sample-app-deploy) as SHOPIFY_SERVICE_ACCOUNT_TOKEN_<SLOT>. No
+      # token: a notice, and the app keeps the version it has. Last, so a failure here leaves
+      # everything above deployed. The CLI needs Node 22.12 or later.
+      - name: Set up Node.js 22 for Shopify's CLI
+        if: hashFiles(format('shopify_app/shopify.app.{0}.toml', env.ENVIRONMENT_SLOT)) != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Release the Shopify app's settings (shopify app deploy)
+        if: hashFiles(format('shopify_app/shopify.app.{0}.toml', env.ENVIRONMENT_SLOT)) != ''
+        working-directory: shopify_app
+        env:
+          SHOPIFY_CLI_VERSION: '5.2.7'
+          SHOPIFY_CLI_NO_ANALYTICS: '1'
+          TOKEN_PORTH_DAU: ${{ secrets.SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU }}
+          TOKEN_PORTH_SAMPLE: ${{ secrets.SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_SAMPLE }}
+        run: |
+          set -euo pipefail
+          case "$ENVIRONMENT_SLOT" in
+            porth-dau)    TOKEN="$TOKEN_PORTH_DAU";    NAME=SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU ;;
+            porth-sample) TOKEN="$TOKEN_PORTH_SAMPLE"; NAME=SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_SAMPLE ;;
+            *)            TOKEN="";                    NAME="(none for ${ENVIRONMENT_SLOT})" ;;
+          esac
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::No ${NAME} in sample-app-deploy, so ${ENVIRONMENT_SLOT}'s Shopify app keeps the version it has."
+            exit 0
+          fi
+          SHOPIFY_SERVICE_ACCOUNT_TOKEN="$TOKEN" npx --yes "@shopify/cli@${SHOPIFY_CLI_VERSION}" \
+            app deploy --config "$ENVIRONMENT_SLOT" --allow-updates \
+            --message "EMS ${GITHUB_REF_NAME} ${GITHUB_SHA::7}" \
+            --source-control-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
