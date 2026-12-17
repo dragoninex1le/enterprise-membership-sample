@@ -81,6 +81,11 @@ def test_only_the_linking_tenant_can_unlink(table):
     (dict(permissions="ap.bills.read"), 403),
     (dict(auth_source="exchange"), 403),
     (dict(tenant_id="platform", roles="platform-admin"), 403),
+    # On the platform tenant without the operator flag (the marker in shadow): still
+    # nobody's buyer, and a 403 rather than PersistedContext's refusal as a 500.
+    (dict(tenant_id="platform", roles="r-admin"), 403),
+    # A flagged operator, whatever tenant id the context carries.
+    (dict(_boundary="authorizer", platform_operator="true"), 403),
     (dict(tenant_id=""), 401),
 ])
 def test_who_cannot_link(table, context, status):

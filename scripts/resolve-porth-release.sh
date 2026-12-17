@@ -13,8 +13,18 @@
 # The manifest's version is exact, so pip cannot backtrack to an older one (the
 # reason the pin existed).
 #
+# PORTH-748 — and EMS's own pins must be the release's. EMS's functions pinned
+# porth-common 0.0.28 from 2026-11-22 while Porth shipped 0.0.49, so nothing EMS
+# proved in that time ran the porth-common Porth was releasing. So the manifest's
+# porth-common must satisfy the pin in lambdas/requirements.txt and
+# supplier_portal/requirements.txt, and its porth-install must equal
+# deploy/porth/porth-install-version (what the app deploy runs). With
+# PIN_LAG=fail (porth-install.yml) a lag stops the install; otherwise it is a
+# warning (the workflows that act on the release already installed).
+#
 # Usage: resolve-porth-release.sh <version>
-# Env:   PORTH_RELEASE_BUCKET (default porth-releases-084847995635), AWS_REGION
+# Env:   PORTH_RELEASE_BUCKET (default porth-releases-084847995635), AWS_REGION,
+#        PIN_LAG (fail | warn, default warn)
 set -euo pipefail
 
 VERSION="${1:?usage: resolve-porth-release.sh <version>}"
@@ -35,11 +45,12 @@ if ! ERR="$(aws s3 cp "s3://${BUCKET}/${KEY}" "$MANIFEST" --region "$REGION" --o
   exit 1
 fi
 
-read -r M_VERSION TEMPLATE_URL IMAGE GIT_SHA PORTH_INSTALL < <(python3 - "$MANIFEST" <<'PY'
+read -r M_VERSION TEMPLATE_URL IMAGE GIT_SHA PORTH_INSTALL PORTH_COMMON < <(python3 - "$MANIFEST" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
+c = m.get("components") or {}
 print(m["version"], m["template_url"], m["image"], m["git_sha"],
-      (m.get("components") or {}).get("porth-install") or "-")
+      c.get("porth-install") or "-", c.get("porth-common") or "-")
 PY
 )
 
@@ -57,8 +68,57 @@ if [[ ! "$PORTH_INSTALL" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
+# EMS's pins against the release (PORTH-748).
+root="$(cd "$(dirname "$0")/.." && pwd)"
+if ! LAG="$(python3 - "$root" "$PORTH_COMMON" "$PORTH_INSTALL" <<'PY'
+import operator, pathlib, re, sys
+
+root, common, install = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+semver = re.compile(r"\d+\.\d+\.\d+")
+version = lambda v: tuple(int(p) for p in v.split("."))
+ops = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt,
+       "==": operator.eq, "!=": operator.ne}
+lag = []
+if not semver.fullmatch(common):
+    lag.append("the release manifest names no porth-common version")
+else:
+    for name in ("lambdas/requirements.txt", "supplier_portal/requirements.txt"):
+        pins = [line.strip() for line in (root / name).read_text().splitlines()
+                if re.match(r"porth-common\s*[<>=!]", line.strip())]
+        if len(pins) != 1:
+            lag.append(f"{name} pins porth-common {len(pins)} times, not once")
+            continue
+        clauses = [re.fullmatch(r"\s*(>=|<=|==|!=|>|<)\s*(\d+\.\d+\.\d+)\s*", c)
+                   for c in pins[0][len("porth-common"):].split("#")[0].split(",")]
+        if not all(clauses):
+            lag.append(f"{name}: cannot read the pin {pins[0]!r}")
+        elif not all(ops[c[1]](version(common), version(c[2])) for c in clauses):
+            lag.append(f"{name} pins {pins[0]!r}, which does not admit the release's "
+                       f"porth-common {common}")
+pinned = (root / "deploy/porth/porth-install-version").read_text().strip()
+if pinned != install:
+    lag.append(f"deploy/porth/porth-install-version is {pinned}; the release's "
+               f"porth-install is {install}")
+print("\n".join(lag))
+sys.exit(1 if lag else 0)
+PY
+)"; then
+  level=warning
+  [ "${PIN_LAG:-warn}" = "fail" ] && level=error
+  while IFS= read -r line; do
+    [ -n "$line" ] && echo "::${level}::${line}"
+  done <<< "$LAG"
+  echo "::${level}::EMS must move to the release's porth-common and porth-install in the same"
+  echo "::${level}::work that installs it (requirements, deploy/porth/porth-install-version),"
+  echo "::${level}::deployed to porth-dau and proven there. Nothing proved before that ran this release."
+  [ "$level" = "error" ] && exit 1
+else
+  echo "✅ EMS's pins admit porth-common ${PORTH_COMMON} and name porth-install ${PORTH_INSTALL}"
+fi
+
 echo "✅ Porth ${VERSION}: ${TEMPLATE_URL}"
 echo "   porth-install ${PORTH_INSTALL} (from the release manifest)"
+echo "   porth-common ${PORTH_COMMON} (from the release manifest)"
 echo "   image ${IMAGE}, Components commit ${GIT_SHA}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "template_url=${TEMPLATE_URL}" >> "$GITHUB_OUTPUT"
@@ -72,6 +132,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- **Porth release:** ${VERSION} (\`${TEMPLATE_URL}\`)"
     echo "- **Image:** \`${IMAGE}\`"
     echo "- **porth-install:** ${PORTH_INSTALL} (from the release manifest)"
+    echo "- **porth-common:** ${PORTH_COMMON} (from the release manifest)"
     echo "- **Components commit:** \`${GIT_SHA}\`"
   } >> "$GITHUB_STEP_SUMMARY"
 fi

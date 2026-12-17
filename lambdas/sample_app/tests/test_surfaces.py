@@ -210,6 +210,10 @@ def test_the_install_readies_the_surfaces_before_porth_and_after_the_bootstrap()
 
 
 def test_the_app_registers_with_a_porth_install_that_takes_surfaces():
-    deploy = (ROOT / ".github" / "workflows" / "deploy-sample-app.yml").read_text()
-    pin = re.search(r"PORTH_INSTALL_VERSION: '([\d.]+)'", deploy).group(1)
+    # Every porth-install step in the app deploy runs this one version, which
+    # porth-install.yml checks against the release it installs.
+    pin = (ROOT / "deploy" / "porth" / "porth-install-version").read_text().strip()
     assert tuple(map(int, pin.split("."))) >= (0, 4, 33)
+    deploy = (ROOT / ".github" / "workflows" / "deploy-sample-app.yml").read_text()
+    assert not re.search(r"PORTH_INSTALL(_INFRA)?_VERSION: '", deploy), (
+        "a step pins its own porth-install again, apart from the installed release's")

@@ -205,9 +205,10 @@ Parameters:
     Default: dev
     Description: >
       The Porth install's DEPLOYMENT axis — its stack's `Environment`
-      parameter. Drives the SSM document prefix (/porth/{branch}/services,
-      /porth/{branch}/auth-session-policy/*), the event bus name
-      (porth-events-{branch}) and the context key alias. NOT the data slot.
+      parameter. Drives the event bus name (porth-events-{branch}) and the
+      Porth function names this app calls. NOT the data slot. (Service documents
+      and session templates are settings items since porth-common 0.0.48, not
+      /porth/{branch}/... parameters.)
 
   PorthEventBusName:
     Type: String
@@ -243,9 +244,9 @@ Parameters:
     Type: String
     Default: ''
     Description: >
-      ARN of ffug's RESPONSE-direction signing key (PORTH-623), created by
-      infra/terraform/ems-install-once and published to
-      /porth/{branch}/infra/signing-key-arn/ffug/response.
+      ARN of ffug's RESPONSE-direction signing key (PORTH-623): the key ffug's
+      document (settings item services.ffug) names as its response signer, which
+      the deploy reads. A development key pool key (Components dev-key-pool).
 
       Direction is the point. A service's request authority and its response
       authority are different kinds of authority, so they are different keys,
@@ -261,18 +262,18 @@ Parameters:
     Type: String
     Default: ''
     Description: >
-      ARN of the key a delegated-mint request is signed with (ADR-Z12), published
-      by Porth's install-once module to
-      /porth/{branch}/infra/delegated-mint-request-key-arn. Empty deploys a
-      supplier portal that cannot ask Porth for a session.
+      ARN of the key a delegated-mint request is signed with (ADR-Z12): Porth's
+      settings item infra.delegated_mint_request_key_arn (component porth-infra),
+      which the deploy reads. Empty deploys a supplier portal that cannot ask
+      Porth for a session.
 
   FfugRequestSigningKeyArn:
     Type: String
     Default: ''
     Description: >
-      ARN of ffug's REQUEST-direction signing key (PORTH-623), created by
-      infra/terraform/ems-install-once and published to
-      /porth/{branch}/infra/signing-key-arn/ffug/request.
+      ARN of ffug's REQUEST-direction signing key (PORTH-623): the key ffug's
+      document (settings item services.ffug) names as its request signer, which
+      the deploy reads. A development key pool key (Components dev-key-pool).
 
       Held by the sample app, and that is not a contradiction. The sample app
       is not a service on the internal plane — it is ffug's front half, and
@@ -754,10 +755,15 @@ Resources:
                 Effect: Allow
                 Action: ssm:GetParameter
                 Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ems/${EnvironmentSlot}/suppliers/supplierlink/public-key
-              - Sid: PorthServiceDocuments
+              # porth-common 0.0.48+: service documents (services.{id}) and session
+              # templates (session_templates.{name}) are read from EMS's settings table,
+              # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+              - Sid: ReadSettings
                 Effect: Allow
-                Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
+                Resource:
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
               # The one key Porth names for this install, which may be held in another
               # account (the development key pool), so not selected by a local alias.
               - !If
@@ -785,6 +791,10 @@ Resources:
       Environment:
         Variables:
           BUYER_LINKS_TABLE: !Ref SupplierLinksTable
+          # porth-common reads ffug's document, the session templates and the
+          # platform tenant from here (estyn-settings).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           SUPPLIERLINK_PUBLIC_KEY_PARAMETER: !Sub /ems/${EnvironmentSlot}/suppliers/supplierlink/public-key
           PORTH_BRANCH: !Ref PorthBranch
           CLOUDFRONT_ALIAS: !Ref CloudFrontAlias
@@ -1282,32 +1292,13 @@ Resources:
               # passes vacuously against it — granting it anywhere in this pair
               # would read as tenant-scoped while reaching every tenant.
 
-  # PORTH-621 — the same narrowing, for a caller who arrived on the internal
-  # plane. A DIFFERENT mechanism from SampleAppSessionPolicy below, and the
-  # difference is forced rather than chosen: that one resolves
-  # ${aws:PrincipalTag/porth-tenant}, and the internal plane's assume passes no
-  # tags, so it would narrow to nothing and the session would read nothing at
-  # all. This is a template document rendered with the VERIFIED environment and
-  # tenant and passed inline.
-  #
-  # $env and $tenant are placeholders the configuration provider substitutes.
-  # They are not CloudFormation, which is why the !Sub above them does not touch
-  # them — and why a reviewer should read the two dollar signs differently.
-  SampleAppCallbackSessionPolicy:
-    Type: AWS::SSM::Parameter
-    Properties:
-      # Per ENVIRONMENT, not per branch (PORTH-627). Named only by PorthBranch,
-      # both deployments claim the same parameter: porth-dau's create fails with
-      # AlreadyExists against porth-sample's stack, and even without the clash
-      # the document embeds ${SampleAppTable.Arn} — one environment's table — so
-      # sharing it would narrow the other environment's sessions to the wrong
-      # table. PORTH_SERVICE_DATA_SCOPE is the last path segment of !Ref, so the
-      # suffix reaches the functions with no second spelling.
-      Name: !Sub /porth/${PorthBranch}/auth-session-policy/sample-app-tenant-scoped-${EnvironmentSlot}
-      Type: String
-      Description: "Sample app per-callback tenant narrowing - rendered into an STS session policy (PORTH-621)."
-      Value: !Sub |-
-        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:GetItem","dynamodb:PutItem","dynamodb:Query","dynamodb:UpdateItem","dynamodb:DeleteItem","dynamodb:BatchGetItem","dynamodb:BatchWriteItem","dynamodb:ConditionCheckItem"],"Resource":"${SampleAppTable.Arn}","Condition":{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["ENV#$env#TENANT#$tenant","ENV#$env#TENANT#$tenant#*"]}}}]}
+  # The internal plane's narrowing for the sample app (PORTH-621) is the settings
+  # item session_templates.sample-app-tenant-scoped-{slot}, from
+  # deploy/sample-app/session-templates/ (Parameter Store until porth-common 0.0.48).
+  # It is a template rendered per request with the VERIFIED environment and tenant
+  # and passed inline, unlike SampleAppSessionPolicy below, which resolves session
+  # tags the internal plane's assume does not pass.
+
 
   # The per-request narrowing, passed by the session-policy index as a
   # PolicyArn on the assume. This is the isolating layer.
@@ -1425,6 +1416,10 @@ Resources:
           EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
           SAMPLE_APP_TABLE_NAME: !Ref SampleAppTable
           AWS_ACCOUNT_ID: !Ref AWS::AccountId
+          # porth-common reads ffug's document, the session templates and the
+          # platform tenant from here (estyn-settings).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           CLOUDFRONT_ALIAS: !Ref CloudFrontAlias
           # PORTH-622 — the app configured no level at all, so it inherited
           # Lambda's WARNING default and every log.info it makes was discarded.
@@ -1432,7 +1427,7 @@ Resources:
           # "how loud is this install" is the thing an operator actually wants.
           SAMPLE_APP_LOG_LEVEL: !Ref FfugLogLevel
           # PORTH-599 — this app's identity on Porth's internal plane. It must
-          # name a service registered at /porth/{branch}/services/{id} or the
+          # name a service registered in EMS's settings (services.{id}) or the
           # call is refused.
           #
           # `ffug`, and the app is not misdescribing itself (Richard,
@@ -1463,8 +1458,8 @@ Resources:
           # means this app's level does not reach them.
           PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
           # No signing-key variable (PORTH-623, 2026-08-25). What this function
-          # signs requests with comes from its own trust document at
-          # /porth/{branch}/services/{PORTH_SERVICE_ID}, by direction.
+          # signs requests with comes from its own trust document, the settings
+          # item services.{PORTH_SERVICE_ID}, by direction.
           #
           # The key itself is unchanged — the install key, since the app is not
           # a service in this model — but it is no longer NAMED here as well as
@@ -1566,17 +1561,15 @@ Resources:
             # was missed because it is the same permission on the OTHER end —
             # the sibling-site defect the standing note in the EMS upgrade log
             # is about, in the one shape a single-repo grep does not surface.
-            - Sid: ResolveTheInternalPlane
+            # porth-common 0.0.48+: service documents (services.{id}) and session
+            # templates (session_templates.{name}) are read from EMS's settings table,
+            # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+            - Sid: ReadSettings
               Effect: Allow
-              Action: ssm:GetParameter
+              Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
               Resource:
-                # PORTH-623/625 — one document PER SERVICE at
-                # services/{service_id}, so this is a prefix rather than an
-                # exact name. Verification fetches the document of the service
-                # the token CLAIMS to be from, by name; there is no registry to
-                # load and nothing here about services this call does not
-                # involve.
-                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
       Events:
         ApiProxy:
           Type: HttpApi
@@ -1634,14 +1627,15 @@ Resources:
               - Effect: Allow
                 Action: sts:AssumeRole
                 Resource: !GetAtt SampleAppTenantRole.Arn
-              - Effect: Allow
-                Action: ssm:GetParameter
+              # porth-common 0.0.48+: service documents (services.{id}) and session
+              # templates (session_templates.{name}) are read from EMS's settings table,
+              # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+              - Sid: ReadSettings
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
                 Resource:
-                  # ffug's document, by name, when a token claiming to be from
-                  # ffug arrives. A prefix rather than an exact parameter, since
-                  # PORTH-625 split the trust list one document per service.
-                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
-                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/auth-session-policy/*
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
               # NO KMS. Not an omission and not a narrowing of one — as of
               # porth-common 0.0.11 the trust document carries the public key
               # and verification is a local ECDSA check, so a kms:Verify grant
@@ -1652,8 +1646,9 @@ Resources:
               # ffug's request path holding no Sign, and it is asserted in
               # test_template_isolation.py rather than left to be noticed.
               #
-              # NO DynamoDB. Nothing to fall back to, so a narrowing failure is
-              # an AccessDenied rather than a quiet read of every tenant.
+              # NO DynamoDB on any data table (only the settings read above).
+              # Nothing to fall back to, so a narrowing failure is an
+              # AccessDenied rather than a quiet read of every tenant.
 
   SampleAppCallbackFunction:
     Type: AWS::Serverless::Function
@@ -1685,9 +1680,14 @@ Resources:
           EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
           SAMPLE_APP_TABLE_NAME: !Ref SampleAppTable
           PORTH_SERVICE_DATA_IDENTITY: !GetAtt SampleAppTenantRole.Arn
-          # Derived from the parameter's own name rather than spelled again —
-          # the two cannot disagree about which document is being asked for.
-          PORTH_SERVICE_DATA_SCOPE: !Select [4, !Split ["/", !Ref SampleAppCallbackSessionPolicy]]
+          # The settings item session_templates.{this}, which the deploy writes
+          # from deploy/sample-app/session-templates/ before the stack update.
+          # The file's name, with {{SLOT}} filled, is this name.
+          PORTH_SERVICE_DATA_SCOPE: !Sub sample-app-tenant-scoped-${EnvironmentSlot}
+          # porth-common reads ffug's document, the session templates and the
+          # platform tenant from here (estyn-settings).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           # No signing key, deliberately. This end verifies and never mints.
 
   # ── Sample app EventBridge consumer Lambda ────────────────────────────────
@@ -1770,57 +1770,12 @@ Resources:
 
   # ── ffug's OWN narrowing rule (PORTH-600) ────────────────────────────────
   #
-  # ffug used to point PORTH_SERVICE_DATA_SCOPE at `tenant-scoped-default` —
-  # Porth's template, seeded by Porth's own deploy. It worked, and it was wrong
-  # in three ways worth stating, because "it renders the same policy" is exactly
-  # the argument that keeps a shared document shared:
-  #
-  #   1. Porth's deploy writes that parameter with --overwrite on EVERY release.
-  #      A change to the platform's narrowing silently became a change to this
-  #      service's narrowing, in a repo whose tests would not have run.
-  #   2. Porth's template says Resource "*" ON PURPOSE — it is intersected with
-  #      PorthTenantRole, which supplies the table. Borrowed here, the only
-  #      thing keeping ffug off Porth's tables was FfugTenantRole. That is a
-  #      real fence, but it made the session policy carry none of the isolation
-  #      and the role carry all of it.
-  #   3. The fixture exists to show a SERVICE isolating itself. A service that
-  #      borrows the platform's rule has not demonstrated that.
-  #
-  # This document is ffug's, deployed with ffug, and names ffug's table. Now
-  # each half fences one axis: the session policy pins the tenant (and the
-  # table), the role pins the table (and any tenant), and neither alone is the
-  # whole rule.
-  #
-  # $env and $tenant are NOT CloudFormation — they are the markers
-  # substitute_markers() fills per request from the verified envelope. !Sub
-  # leaves them alone because it only reacts to ${...}.
-  #
-  # Both key shapes, and both are needed: the projection row's key is exactly
-  # ENV#{env}#TENANT#{tenant} with no trailing separator, so the '#*' pattern
-  # alone cannot match it and the salt would be unreadable — a failure that
-  # presents as an unprovisioned tenant (the fault PORTH-593 found in Porth's
-  # own policy). Do NOT collapse to ENV#$env#TENANT#$tenant* — a prefix match,
-  # so 'acme' would reach 'acme-staging'.
-  #
-  # No dynamodb:Scan, here or in the role. Scan names no key, so
-  # dynamodb:LeadingKeys is absent from the request context and ForAllValues
-  # passes VACUOUSLY — a Scan grant under this condition returns every tenant's
-  # rows, not this tenant's. It is the one action no key condition can bind.
-  FfugSessionPolicy:
-    Type: AWS::SSM::Parameter
-    Properties:
-      # The prefix is fixed by the configuration provider, which resolves the
-      # document `auth-session-policy/{name}` under /porth/{branch}. Living in
-      # Porth's namespace is not the same as being Porth's: the name is ours and
-      # nothing else writes it.
-      # Per environment, for the same two reasons as SampleAppCallbackSessionPolicy:
-      # the name would collide across deployments, and ${FfugTable.Arn} below is
-      # this environment's table and no other (PORTH-627).
-      Name: !Sub /porth/${PorthBranch}/auth-session-policy/ffug-tenant-scoped-${EnvironmentSlot}
-      Type: String
-      Description: "ffug per-request tenant narrowing - rendered into an STS session policy (PORTH-600)."
-      Value: !Sub |-
-        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:GetItem","dynamodb:PutItem","dynamodb:Query","dynamodb:UpdateItem","dynamodb:DeleteItem","dynamodb:BatchGetItem","dynamodb:BatchWriteItem","dynamodb:ConditionCheckItem"],"Resource":"${FfugTable.Arn}","Condition":{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["ENV#$env#TENANT#$tenant","ENV#$env#TENANT#$tenant#*"]}}}]}
+  # The settings item session_templates.ffug-tenant-scoped-{slot}, from
+  # deploy/sample-app/session-templates/ (Parameter Store until porth-common
+  # 0.0.48). ffug's own rule, naming ffug's table, not Porth's
+  # tenant-scoped-default: why, and why both key shapes, is in that folder's
+  # README.
+
 
   # The identity ffug narrows FROM (PORTH-550 / PORTH-587). ffug's execution
   # role holds no data access of its own; it assumes this one per request with
@@ -1955,11 +1910,15 @@ Resources:
               - Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt FfugWorkQueue.Arn
-              - Effect: Allow
-                Action: ssm:GetParameter
+              # porth-common 0.0.48+: service documents (services.{id}) and session
+              # templates (session_templates.{name}) are read from EMS's settings table,
+              # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+              - Sid: ReadSettings
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
                 Resource:
-                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
-                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/auth-session-policy/*
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
 
   FfugFunction:
     Type: AWS::Serverless::Function
@@ -1994,13 +1953,16 @@ Resources:
           # rather than skipping the audience check.
           PORTH_SERVICE_ID: ffug
           PORTH_SERVICE_DATA_IDENTITY: !GetAtt FfugTenantRole.Arn
-          # Fetched by name as auth-session-policy/{name}. Derived from the
-          # parameter above rather than spelled again: !Ref on an SSM::Parameter
-          # returns its full name, and the provider wants only the last segment.
-          # Two literals that must agree is the exact shape the standing note in
-          # the EMS upgrade log is about — and the failure mode here is a
-          # NarrowingUnavailableError that reads like an unprovisioned tenant.
-          PORTH_SERVICE_DATA_SCOPE: !Select [4, !Split ["/", !Ref FfugSessionPolicy]]
+          # The settings item session_templates.{this}, written by the deploy
+          # from deploy/sample-app/session-templates/ before the stack update.
+          # A name the table does not hold fails as NarrowingUnavailableError,
+          # which reads like an unprovisioned tenant: test_session_templates.py
+          # keeps this name and the file's in step.
+          PORTH_SERVICE_DATA_SCOPE: !Sub ffug-tenant-scoped-${EnvironmentSlot}
+          # porth-common reads ffug's document, the session templates and the
+          # platform tenant from here (estyn-settings).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           FFUG_TABLE_NAME: !Ref FfugTable
           FFUG_LOG_LEVEL: !Ref FfugLogLevel
           FFUG_WORK_QUEUE_URL: !Ref FfugWorkQueue
@@ -2204,12 +2166,16 @@ Resources:
                   - sqs:DeleteMessage
                   - sqs:GetQueueAttributes
                 Resource: !GetAtt FfugWorkQueue.Arn
-              - Effect: Allow
-                Action: ssm:GetParameter
+              # porth-common 0.0.48+: service documents (services.{id}) and session
+              # templates (session_templates.{name}) are read from EMS's settings table,
+              # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+              - Sid: ReadSettings
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
                 Resource:
-                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
-                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/auth-session-policy/*
-              # No DynamoDB, exactly as on the request path. Nothing to fall
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
+              # No DynamoDB on data, exactly as on the request path. Nothing to fall
               # back to means a narrowing failure is an AccessDenied rather
               # than a quiet read of every tenant.
 
@@ -2233,7 +2199,11 @@ Resources:
           EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
           PORTH_SERVICE_ID: ffug
           PORTH_SERVICE_DATA_IDENTITY: !GetAtt FfugTenantRole.Arn
-          PORTH_SERVICE_DATA_SCOPE: !Select [4, !Split ["/", !Ref FfugSessionPolicy]]
+          PORTH_SERVICE_DATA_SCOPE: !Sub ffug-tenant-scoped-${EnvironmentSlot}
+          # porth-common reads ffug's document, the session templates and the
+          # platform tenant from here (estyn-settings).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           # No signing-key variable (PORTH-623, 2026-08-25). This function signs
           # completions, and WHAT it signs them with now comes from ffug's own
           # trust document, resolved by (branch, service_id, direction).
@@ -2341,9 +2311,15 @@ Resources:
                   Action: [kms:Sign, kms:DescribeKey]
                   Resource: !Ref FfugRequestSigningKeyArn
                 - !Ref AWS::NoValue
-              - Effect: Allow
-                Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/porth/${PorthBranch}/services/*
+              # porth-common 0.0.48+: service documents (services.{id}) and session
+              # templates (session_templates.{name}) are read from EMS's settings table,
+              # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+              - Sid: ReadSettings
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
+                Resource:
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
 
   # ── S3 bucket for React SPA static assets ────────────────────────────────
 

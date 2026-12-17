@@ -20,7 +20,11 @@ import re
 import pytest
 import yaml
 
-TEMPLATE = pathlib.Path(__file__).resolve().parents[3] / "template.yml"
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+TEMPLATE = ROOT / "template.yml"
+# The session-policy templates (settings items session_templates.{name} since
+# porth-common 0.0.48), which deploy-sample-app.yml writes before the stack update.
+SESSION_TEMPLATES = ROOT / "deploy" / "sample-app" / "session-templates"
 
 
 class CfnLoader(yaml.SafeLoader):
@@ -80,6 +84,48 @@ def actions(role):
     return found
 
 
+def _resources_of(statement):
+    resource = statement.get("Resource", [])
+    return resource if isinstance(resource, list) else [resource]
+
+
+def _is_settings_read(statement):
+    """The read of EMS's settings table, where porth-common 0.0.48+ finds service
+    documents and session templates. Configuration, not data: every statement that
+    is one names only that table and its indexes."""
+    resources = _resources_of(statement)
+    return bool(resources) and all(
+        isinstance(r, dict) and "${EstynSettingsTable}" in r.get("Sub", "") for r in resources
+    )
+
+
+def data_actions(role):
+    """What the role may do outside the settings read: the standing access these
+    tests are about."""
+    found = set()
+    for statement in statements(role):
+        if _is_settings_read(statement):
+            continue
+        action = statement["Action"]
+        found.update([action] if isinstance(action, str) else action)
+    return found
+
+
+def session_template(name):
+    """A template's file as committed: {{...}} is filled by the deploy, $env and
+    $tenant by porth-common per request."""
+    return (SESSION_TEMPLATES / f"{name}-{{{{SLOT}}}}.json").read_text()
+
+
+SETTINGS_READERS = (
+    "FfugFunctionRole",
+    "FfugWorkerFunctionRole",
+    "SampleAppCallbackFunctionRole",
+    "SupplierPortalRole",
+    "PorthUatRunnerRole",
+)
+
+
 # --- ffug's execution role holds no data access whatsoever -------------------
 
 
@@ -101,7 +147,7 @@ def test_ffug_can_reach_no_table_without_narrowing_first(resources):
     failure is an AccessDenied. Fail-closed becomes a property of the
     deployment rather than a behaviour some future change could regress.
     """
-    for action in actions(resources["FfugFunctionRole"]):
+    for action in data_actions(resources["FfugFunctionRole"]):
         assert not action.startswith("dynamodb:"), (
             f"FfugFunctionRole grants {action}; ffug must reach data only "
             f"through the credentials it narrows for itself"
@@ -159,7 +205,7 @@ def test_the_narrowing_names_both_an_identity_and_a_rule(resources):
     running wide. Fail-closed, but a failure at runtime is not the same thing
     as one caught on the pull request.
 
-    The scope is a NAME, and it resolves to a document THIS stack deploys
+    The scope is a NAME, and it resolves to a template THIS repository deploys
     (PORTH-600). It used to name Porth's `tenant-scoped-default`, which Porth's
     own pipeline rewrites with --overwrite on every release — a change to the
     platform's narrowing was a change to this service's, in a repo whose tests
@@ -168,29 +214,36 @@ def test_the_narrowing_names_both_an_identity_and_a_rule(resources):
     env = resources["FfugFunction"]["Properties"]["Environment"]["Variables"]
 
     assert env["PORTH_SERVICE_DATA_IDENTITY"] == {"GetAtt": "FfugTenantRole.Arn"}
-    assert env["PORTH_SERVICE_DATA_SCOPE"] == {
-        "Select": [4, {"Split": ["/", {"Ref": "FfugSessionPolicy"}]}]
-    }
+    assert env["PORTH_SERVICE_DATA_SCOPE"] == {"Sub": "ffug-tenant-scoped-${EnvironmentSlot}"}
 
 
-def test_the_scope_name_is_derived_from_the_document_not_spelled_twice(resources):
-    """Guards the Select arithmetic above against the parameter path changing.
+@pytest.mark.parametrize("function, name", [
+    ("FfugFunction", "ffug-tenant-scoped"),
+    ("FfugWorkerFunction", "ffug-tenant-scoped"),
+    ("SampleAppCallbackFunction", "sample-app-tenant-scoped"),
+])
+def test_each_scope_names_a_template_the_deploy_writes(resources, function, name):
+    """The function's scope and the file the deploy writes are two spellings of one
+    name, and a mismatch is a NarrowingUnavailableError that reads like an
+    unprovisioned tenant. Suffixed per slot (PORTH-627): both slots share the
+    settings table, so a name without the slot would be one template for both."""
+    env = resources[function]["Properties"]["Environment"]["Variables"]
 
-    `!Ref` on an SSM::Parameter yields its full name; the provider wants the
-    last segment. Written as two literals that must agree, this is the standing
-    defect shape from the EMS upgrade log — and the symptom would be a
-    NarrowingUnavailableError that reads like an unprovisioned tenant.
-    """
-    name = resources["FfugSessionPolicy"]["Properties"]["Name"]["Sub"]
-    index, _split = (
-        resources["FfugFunction"]["Properties"]["Environment"]["Variables"][
-            "PORTH_SERVICE_DATA_SCOPE"
-        ]["Select"]
-    )
+    assert env["PORTH_SERVICE_DATA_SCOPE"] == {"Sub": f"{name}-${{EnvironmentSlot}}"}
+    assert (SESSION_TEMPLATES / f"{name}-{{{{SLOT}}}}.json").is_file()
+    assert env["ESTYN_SETTINGS_PROVIDER"] == "aws"
+    assert env["ESTYN_SETTINGS_TABLE"] == {"Ref": "EstynSettingsTable"}
 
-    # Suffixed per environment (PORTH-627): two deployments share PorthBranch,
-    # so a branch-only name is one parameter claimed by both stacks.
-    assert name.split("/")[index] == "ffug-tenant-scoped-${EnvironmentSlot}"
+
+def test_the_deploy_writes_the_templates_before_the_stack_update():
+    """The functions read the template on their first narrowing, so it must be in
+    settings before the stack update puts the code that reads it there."""
+    workflow = (ROOT / ".github" / "workflows" / "deploy-sample-app.yml").read_text()
+
+    write = workflow.index("session-templates apply")
+    assert write < workflow.index("- name: SAM deploy (infrastructure)")
+    assert "--dir deploy/sample-app/session-templates" in workflow
+    assert '--component "ems-session-templates-${SLOT}"' in workflow
 
 
 def test_ffug_deploys_its_own_narrowing_rule_and_does_not_borrow_porths(resources):
@@ -202,12 +255,12 @@ def test_ffug_deploys_its_own_narrowing_rule_and_does_not_borrow_porths(resource
     supplies the table — so borrowing it left the session policy carrying none
     of the isolation and the role carrying all of it.
     """
-    document = resources["FfugSessionPolicy"]["Properties"]["Value"]["Sub"]
+    document = session_template("ffug-tenant-scoped")
 
-    assert "${FfugTable.Arn}" in document, "the rule must name ffug's own table"
-    assert '"Resource":"*"' not in document
+    assert "{{FFUG_TABLE_ARN}}" in document, "the rule must name ffug's own table"
 
-    statement = json.loads(document.replace("${FfugTable.Arn}", "arn:table"))["Statement"][0]
+    statement = json.loads(document.replace("{{FFUG_TABLE_ARN}}", "arn:table"))["Statement"][0]
+    assert statement["Resource"] == "arn:table"
     assert "dynamodb:Scan" not in statement["Action"]
 
     keys = statement["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]
@@ -220,31 +273,44 @@ def test_the_session_policy_fits_inside_the_sts_ceiling(resources):
     """STS caps an inline session policy at 2048 characters, and the render only
     grows it. Porth's template stayed simple for this reason; ffug's names a
     table ARN on top, so the headroom is worth asserting rather than assuming."""
-    document = resources["FfugSessionPolicy"]["Properties"]["Value"]["Sub"]
-    rendered = document.replace(
-        "${FfugTable.Arn}", "arn:aws:dynamodb:eu-west-2:000000000000:table/ems-ffug-porth-sample"
-    )
+    for name, placeholder, table in (
+        ("ffug-tenant-scoped", "{{FFUG_TABLE_ARN}}", "ems-ffug-porth-sample"),
+        ("sample-app-tenant-scoped", "{{SAMPLE_APP_TABLE_ARN}}", "ems-sample-app-porth-sample"),
+    ):
+        document = session_template(name).replace(
+            placeholder, f"arn:aws:dynamodb:eu-west-2:000000000000:table/{table}")
+        # As STS receives it: compact JSON, not the file's indentation.
+        rendered = json.dumps(json.loads(document), separators=(",", ":"))
 
-    assert len(rendered) < 2048, len(rendered)
+        assert len(rendered) < 2048, (name, len(rendered))
 
 
-def test_ffug_can_read_the_template_its_narrowing_renders(resources):
-    """The grant that makes the scope above reachable at all.
+@pytest.mark.parametrize("role", SETTINGS_READERS)
+def test_each_reader_can_read_settings_and_only_read_them(resources, role):
+    """The grant that makes the scope above reachable at all, and ffug's document.
 
     Easy to lose, because it is a permission on a different resource than the
-    one being isolated — the rule for reaching DynamoDB is fetched from the
-    parameter store. Without this read the narrowing refuses before it ever
-    reaches STS, and the symptom is a tenant that looks unprovisioned rather
-    than a grant that is missing.
+    one being isolated — the rule for reaching DynamoDB is read from the settings
+    table. Without it the narrowing refuses before it ever reaches STS, and the
+    symptom is a tenant that looks unprovisioned rather than a grant that is
+    missing. Read only: nothing at runtime writes configuration.
     """
-    reads = [
-        s for s in statements(resources["FfugFunctionRole"])
-        if s["Action"] == "ssm:GetParameter"
-    ]
-    assert reads, "ffug cannot fetch its session-policy template"
+    reads = [s for s in statements(resources[role]) if _is_settings_read(s)]
+    assert reads, f"{role} cannot read the settings table"
+    for read in reads:
+        assert sorted(read["Action"]) == [
+            "dynamodb:BatchGetItem", "dynamodb:GetItem", "dynamodb:Query"], read["Action"]
 
-    arns = [a["Sub"] for read in reads for a in read["Resource"]]
-    assert any(arn.endswith("/auth-session-policy/*") for arn in arns), arns
+
+@pytest.mark.parametrize("role", SETTINGS_READERS)
+def test_no_role_reads_porths_documents_from_parameter_store(resources, role):
+    """porth-common 0.0.48+ reads service documents and session templates from
+    settings only. A leftover grant on /porth/{branch}/services/* is access to
+    something nothing should read, and hides the move not having happened."""
+    for statement in statements(resources[role]):
+        for resource in _resources_of(statement):
+            text = resource.get("Sub", "") if isinstance(resource, dict) else str(resource)
+            assert "/services/" not in text and "auth-session-policy" not in text, text
 
 
 # --- the tenant role's ceiling ----------------------------------------------
@@ -556,7 +622,7 @@ def test_the_worker_holds_no_standing_table_access(resources):
     """The same property as the request path, which is why it is asserted the
     same way rather than assumed to follow. The worker reaches data only after
     narrowing per record."""
-    found = actions(resources["FfugWorkerFunctionRole"])
+    found = data_actions(resources["FfugWorkerFunctionRole"])
 
     assert not [a for a in found if a.startswith("dynamodb:")], found
 
@@ -599,7 +665,7 @@ def test_the_callback_ingress_can_never_mint_context(resources):
 def test_the_callback_ingress_holds_no_standing_table_access(resources):
     """It has a verified envelope, so it has a choice, and narrowing is only a
     boundary while there is nothing underneath it."""
-    found = actions(resources["SampleAppCallbackFunctionRole"])
+    found = data_actions(resources["SampleAppCallbackFunctionRole"])
 
     assert not [a for a in found if a.startswith("dynamodb:")], found
     assert "sts:AssumeRole" in found, "it cannot narrow at all"
@@ -636,7 +702,7 @@ def test_the_internal_planes_narrowing_does_not_depend_on_session_tags(resources
     at that policy would narrow to nothing, refuse everything, and read exactly
     like a broken IAM grant.
     """
-    document = resources["SampleAppCallbackSessionPolicy"]["Properties"]["Value"]["Sub"]
+    document = session_template("sample-app-tenant-scoped")
 
     assert "PrincipalTag" not in document
     assert "ENV#$env#TENANT#$tenant" in document

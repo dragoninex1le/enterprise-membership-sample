@@ -245,8 +245,14 @@ jobs:
       # released", and AccessDenied means porth-install-role lacks s3:GetObject on
       # arn:aws:s3:::porth-releases-084847995635/porth/* — escalate either to the Porth team
       # rather than debugging a confusing change-set failure later.
+      #
+      # PORTH-748: and EMS's pins must be the release's (porth-common in both
+      # requirements files, deploy/porth/porth-install-version), or the install
+      # stops here: what EMS then proves would not be running this release.
       - name: Resolve the Porth release
         id: release
+        env:
+          PIN_LAG: fail
         run: scripts/resolve-porth-release.sh "${{ env.EFF_PORTH_VERSION }}"
 
       - name: Validate inputs and resolve domain parameters

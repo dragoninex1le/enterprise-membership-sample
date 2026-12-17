@@ -218,16 +218,26 @@ jobs:
       # (`settings apply --values deploy/porth/settings.json`). Until then they were
       # /porth/{branch}/infra/* parameters. Read here, once, for the steps below.
       # Absent is not fatal here: each step below says what it loses without one.
-      - name: Read Porth's key and certificate addresses (porth-install settings get)
+      #
+      # ffug's two signing keys come from ffug's own document (settings item
+      # services.ffug), the one the internal plane verifies against, so the grant to
+      # sign and the key the document names cannot differ. Until porth-common 0.0.48
+      # they were /porth/{branch}/infra/signing-key-arn/ffug/* parameters.
+      #
+      # Every porth-install step in this deploy runs the porth-install of the Porth
+      # release installed in EMS: deploy/porth/porth-install-version, which
+      # porth-install.yml checks against the release it installs.
+      - name: Read Porth's key and certificate addresses, and ffug's keys (porth-install settings get)
         env:
-          # Porth 0.4.50's porth-install: the first with component porth-infra.
-          PORTH_INSTALL_INFRA_VERSION: '0.4.39'
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
         run: |
           set -euo pipefail
+          PORTH_INSTALL_VERSION=$(tr -d '[:space:]' < deploy/porth/porth-install-version)
+          echo "PORTH_INSTALL_VERSION=$PORTH_INSTALL_VERSION" >> "$GITHUB_ENV"
+          echo "porth-install $PORTH_INSTALL_VERSION (deploy/porth/porth-install-version)"
           python -m venv .venv-porth-infra
           ( . .venv-porth-infra/bin/activate && \
-            CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_INFRA_VERSION" )
+            CA_OWNER=084847995635 scripts/porth-install-pip.sh "$PORTH_INSTALL_VERSION" )
           PI=.venv-porth-infra/bin/porth-install
           SLOT="${{ env.ENVIRONMENT_SLOT }}"
           # `settings get` prints the value, or says on stderr that there is none.
@@ -245,6 +255,23 @@ jobs:
           echo "context key: ${CONTEXT_KEY:-(none)}"
           echo "delegated-mint request key: ${MINT_KEY:-(none)}"
           echo "tenant-host certificate for ${SLOT}: ${TENANT_HOST_CERT:-(none)}"
+
+          # The current signer in each direction is the entry with an alias (an
+          # entry without one is an older key that still verifies).
+          FFUG_DOC=$("$PI" settings get --table "$ESTYN_SETTINGS_TABLE" \
+            --component porth-service-ffug --item services.ffug || true)
+          signer() {
+            [ -n "$FFUG_DOC" ] || return 0
+            jq -r --arg d "$1" '[.keys[]? | select(.direction == $d and (.alias // "") != "") | .alias][0] // empty' <<< "$FFUG_DOC"
+          }
+          FFUG_REQUEST_KEY_ARN=$(signer request)
+          FFUG_RESPONSE_KEY_ARN=$(signer response)
+          {
+            echo "FFUG_REQUEST_KEY_ARN=$FFUG_REQUEST_KEY_ARN"
+            echo "FFUG_RESPONSE_KEY_ARN=$FFUG_RESPONSE_KEY_ARN"
+          } >> "$GITHUB_ENV"
+          echo "ffug request key: ${FFUG_REQUEST_KEY_ARN:-(none)}"
+          echo "ffug response key: ${FFUG_RESPONSE_KEY_ARN:-(none)}"
 
       - name: Resolve the ACM certificate for this environment
         env:
@@ -483,20 +510,13 @@ jobs:
           # Absent is a real state, not an error. The template's condition omits
           # the grant and the callback leg is refused at the boundary rather
           # than sent unsigned.
-          FFUG_RESPONSE_KEY_ARN=$(aws ssm get-parameter \
-            --name "/porth/${PORTH_BRANCH}/infra/signing-key-arn/ffug/response" \
-            --query Parameter.Value --output text 2>/dev/null || echo "")
-          if [ -z "$FFUG_RESPONSE_KEY_ARN" ] || [ "$FFUG_RESPONSE_KEY_ARN" == "None" ]; then
-            FFUG_RESPONSE_KEY_ARN=""
-            echo "::warning::No response signing key for ffug at"
-            echo "::warning::/porth/${PORTH_BRANCH}/infra/signing-key-arn/ffug/response."
-            echo "::warning::Apply infra/terraform/ems-install-once, then merge"
-            echo "::warning::its binding into /porth/${PORTH_BRANCH}/signing-keys."
-            echo "::warning::Either alone leaves the callback leg unable to sign."
+          # From ffug's document in settings, read above.
+          if [ -z "${FFUG_RESPONSE_KEY_ARN:-}" ]; then
+            echo "::warning::ffug's document (settings item services.ffug) names no"
+            echo "::warning::response signing key, so the callback leg cannot sign."
           else
             echo "✅ ffug response signing key resolved"
           fi
-          echo "FFUG_RESPONSE_KEY_ARN=$FFUG_RESPONSE_KEY_ARN" >> $GITHUB_ENV
 
           # ffug's REQUEST key — what the sample app signs with (PORTH-623).
           #
@@ -509,20 +529,13 @@ jobs:
           # Absent is a real state here too: the grant is conditional, so an
           # install whose Terraform has not been applied deploys and refuses to
           # originate rather than deploying a role that can sign nothing.
-          FFUG_REQUEST_KEY_ARN=$(aws ssm get-parameter \
-            --name "/porth/${PORTH_BRANCH}/infra/signing-key-arn/ffug/request" \
-            --query Parameter.Value --output text 2>/dev/null || echo "")
-          if [ -z "$FFUG_REQUEST_KEY_ARN" ] || [ "$FFUG_REQUEST_KEY_ARN" == "None" ]; then
-            FFUG_REQUEST_KEY_ARN=""
-            echo "::warning::No request signing key for ffug at"
-            echo "::warning::/porth/${PORTH_BRANCH}/infra/signing-key-arn/ffug/request."
-            echo "::warning::Apply infra/terraform/ems-install-once. Without it the"
-            echo "::warning::app cannot mint context and every approval goes"
-            echo "::warning::un-fingerprinted."
+          if [ -z "${FFUG_REQUEST_KEY_ARN:-}" ]; then
+            echo "::warning::ffug's document (settings item services.ffug) names no"
+            echo "::warning::request signing key. Without it the app cannot mint"
+            echo "::warning::context and every approval goes un-fingerprinted."
           else
             echo "✅ ffug request signing key resolved"
           fi
-          echo "FFUG_REQUEST_KEY_ARN=$FFUG_REQUEST_KEY_ARN" >> $GITHUB_ENV
 
           # The key the supplier portal signs its mint requests with. Which key
           # that is belongs to Porth's install, so it is read on every deploy: from
@@ -577,7 +590,8 @@ jobs:
           # refuses a file that has them.
           # 0.4.36 (Porth 0.4.46): takes a surface's minimum and its mcp_sign_in mark
           # (PORTH-717). 0.4.35 refuses a file that has them.
-          PORTH_INSTALL_VERSION: '0.4.36'
+          # Now the installed release's (PORTH_INSTALL_VERSION, set above from
+          # deploy/porth/porth-install-version), as porth-install.yml runs it.
           ENVIRONMENT_SLOT: ${{ env.ENVIRONMENT_SLOT }}
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
@@ -643,10 +657,10 @@ jobs:
       # the file porth-install seeds the whole index from, so the two never differ.
       - name: Cover the app's prefixes in Porth's policy index
         env:
-          # The porth-install of the addresses step above (its own venv, so
-          # register-permissions stays on its own pin). 0.4.39 (Porth 0.4.50)
-          # edits the documents in the settings table only, where the authorizers
-          # read them; 0.4.27 to 0.4.38 wrote Parameter Store as well.
+          # The porth-install of the addresses step above, in its own venv.
+          # From 0.4.39 (Porth 0.4.50) it edits the documents in the settings table
+          # only, where the authorizers read them; 0.4.27 to 0.4.38 wrote
+          # Parameter Store as well.
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           # Every top-level prefix the authorizers see for this app: the browser
           # API's routes and the bearer APIs' mapping keys. A template test keeps
@@ -691,6 +705,38 @@ jobs:
           echo "── live auth-policy index ──"
           "$PI" settings get --table "$ESTYN_SETTINGS_TABLE" --component porth-policies \
             --item policies.auth_index | jq -S .
+
+      # porth-common 0.0.48+ reads a service's session-policy templates from the
+      # settings table (session_templates.{name}), not Parameter Store, so this
+      # deploy writes ffug's and the sample app's before the functions that narrow
+      # with them are updated. Every file in deploy/sample-app/session-templates/,
+      # into this slot's own component: `apply` writes a component whole and
+      # removes what it does not name, and both slots share the table.
+      #
+      # The table ARNs are this slot's tables (template.yml names them
+      # ems-sample-app-{slot} and ems-ffug-{slot}), so they are known before the
+      # stack update creates them.
+      - name: Write the app's session templates to settings
+        env:
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
+        run: |
+          set -euo pipefail
+          PI=.venv-porth-infra/bin/porth-install
+          SLOT="${{ env.ENVIRONMENT_SLOT }}"
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          TABLES="arn:aws:dynamodb:${AWS_REGION}:${ACCOUNT}:table"
+          ARGS=(
+            --dir deploy/sample-app/session-templates
+            --component "ems-session-templates-${SLOT}"
+            --settings-table "$ESTYN_SETTINGS_TABLE"
+            --set "SLOT=${SLOT}"
+            --set "SAMPLE_APP_TABLE_ARN=${TABLES}/ems-sample-app-${SLOT}"
+            --set "FFUG_TABLE_ARN=${TABLES}/ems-ffug-${SLOT}"
+          )
+          echo "── plan ──"
+          "$PI" session-templates apply "${ARGS[@]}" --dry-run
+          echo "── apply ──"
+          "$PI" session-templates apply "${ARGS[@]}"
 
       - name: Resolve sample app stack outputs
         run: |
@@ -1163,7 +1209,7 @@ jobs:
       # just added or moved the app's mappings (sample API, tenant API hosts).
       - name: Refresh Porth's API mapping map (porth-install routes refresh)
         env:
-          PORTH_INSTALL_VERSION: '0.4.27'
+          # porth-install: the installed release's (PORTH_INSTALL_VERSION, above).
           EFF_PORTH_VERSION: '0.4.36'
           ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
           CA_OWNER: '084847995635'
