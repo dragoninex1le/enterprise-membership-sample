@@ -46,7 +46,13 @@ An environment whose file has no `client_id` deploys none of this. To give it on
 
    The deploy stops if only the first has it.
 4. Run `porth-install.yml`. It writes the app's settings, which the function and Porth read.
-5. Give the deploy a way to release the app in Shopify. In the developer dashboard, open the app's **Settings** and create a service account with the **App development** permission. Put its token in this repository's `sample-app-deploy` environment as `SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU` (or `_PORTH_SAMPLE`).
+5. Give the deploy a way to release the app in Shopify, with a service account:
+   - In the Dev Dashboard (dev.shopify.com/dashboard), open the app, then **Settings**. In the **App CLI automation token** section, click **Manage**. (The same list is in the Shopify admin under **Settings > Users > Security**, as **Organization service accounts**.)
+   - Click **Add service account**. Give it a name, pick an expiry under **Access token** (30, 90 or 180 days), and under **Permissions** tick **App development** and choose this app. A permission can't be changed afterwards.
+   - Copy the token from the service account's page straight away: Shopify shows it only once.
+   - Put it in this repository's `sample-app-deploy` environment as `SHOPIFY_SERVICE_ACCOUNT_TOKEN_PORTH_DAU` (or `_PORTH_SAMPLE`).
+
+   Creating one needs the **App developer** role (or owner) in the organization. The token expires; after that the release step fails until a new token replaces the secret (the account can hold two tokens at once, so make the new one first).
 6. Deploy (`deploy-sample-app.yml`). Its last step releases `shopify.app.{slot}.toml` and `extensions/` as a new version of the app (`shopify app deploy --allow-updates`), on every deploy to the environment. Without the token it says so and leaves the app as it is. The page is served by the function, so it changes with the deploy whatever Shopify holds.
 
 The release only adds and changes. A change that removes an extension or a setting from the app fails that step, because removing one also removes the store data tied to it. Release that one by hand, from this folder, with `shopify app deploy --config {slot}` (it asks before removing anything). The file may hold only sections Shopify's CLI accepts; `tests/test_deploy.py` lists them.

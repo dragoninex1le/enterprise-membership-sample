@@ -1215,7 +1215,9 @@ jobs:
       # a removal fails this step and is released by hand.
       #
       # Signs in with a Shopify service account (App development permission), its token in
-      # this environment (sample-app-deploy) as SHOPIFY_SERVICE_ACCOUNT_TOKEN_<SLOT>. No
+      # this environment (sample-app-deploy) as SHOPIFY_SERVICE_ACCOUNT_TOKEN_<SLOT>. The
+      # token expires (30, 90 or 180 days, chosen when it is made); an expired one fails this
+      # step until the secret holds a new one (shopify_app/README.md, step 5). No
       # token: a notice, and the app keeps the version it has. Last, so a failure here leaves
       # everything above deployed. The CLI needs Node 22.12 or later.
       - name: Set up Node.js 22 for Shopify's CLI
