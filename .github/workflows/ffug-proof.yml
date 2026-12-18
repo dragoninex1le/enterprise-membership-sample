@@ -135,12 +135,12 @@ jobs:
       # Under the deploy role, because the UAT runner has no CodeArtifact grant.
       # The login writes a 12-hour token into pip's config, so the install
       # survives the role switch below.
+      # Both indexes: porth-common from porth-py, and estyn-settings (which
+      # porth-common 0.0.48+ reads its settings through) from estyn-platform-py.
       - name: Configure pip for CodeArtifact and install porth-common
         run: |
           set -euo pipefail
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
+          scripts/pip-codeartifact.sh
           python -m pip install --quiet -r lambdas/requirements.txt
 
       # The identity that actually runs the proof. This is the one holding
@@ -165,6 +165,11 @@ jobs:
         #
         # An evidence workflow that can report green while proving nothing is
         # worse than no evidence workflow, because someone will cite it.
+        env:
+          # porth-common 0.0.48+ reads ffug's document and the platform tenant
+          # from EMS's settings table (PorthUatRunnerRole may read it).
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: ${{ vars.ESTYN_SETTINGS_TABLE || 'ems-settings' }}
         run: |
           set -o pipefail
           # PORTH-656: the declared environments, from main.

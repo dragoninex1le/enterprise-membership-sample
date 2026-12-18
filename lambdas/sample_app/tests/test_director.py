@@ -240,33 +240,33 @@ def test_the_request_serving_function_holds_no_standing_table_grant():
     granted = set(
         re.findall(r"(?m)^\s*(?:Action:\s*|-\s+)([a-z0-9]+:[A-Za-z]+)\s*$", yaml_only)
     )
+    # And the flow form, `Action: [a, b]`, which the line form cannot see: the
+    # settings read is written that way, and a scraper blind to it would pass
+    # any table grant spelled the same way.
+    for flow in re.findall(r"(?m)^\s*Action:\s*\[([^\]]*)\]", yaml_only):
+        granted.update(a.strip() for a in flow.split(",") if a.strip())
     assert granted, "the grant scraper matched nothing — it has stopped seeing its subject"
     assert granted == {
         "kms:Sign",
         "kms:DescribeKey",
         "lambda:InvokeFunction",
-        "ssm:GetParameter",
+        "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
     }, (
         f"SampleAppFunction's standing grants changed: {sorted(granted)}. Only "
-        f"minting context, invoking ffug, and reading the two documents that "
-        f"resolve the internal plane are allowed here — everything else a "
-        f"request needs comes from the credentials the authorizer minted for "
-        f"it, and a grant underneath those makes the narrowing advisory."
+        f"minting context, invoking ffug, and reading the settings that resolve "
+        f"the internal plane are allowed here — everything else a request needs "
+        f"comes from the credentials the authorizer minted for it, and a grant "
+        f"underneath those makes the narrowing advisory."
     )
-    # PORTH-623 — ONE prefix, where there were three reads.
-    #
-    # A service's status, its address and its signing keys are one document now
-    # (`services/{service_id}`), so the D3 registry read, the D7.4 endpoint-map
-    # read and the per-service key read collapse into a single prefix. That is
-    # the contract's shape rather than laziness: a verifier fetches the document
-    # of whichever service the token claims to be from, and the set of services
-    # is not something the template can enumerate.
-    #
-    # Still a prefix under `services/` and not `/porth/{branch}/*`, which would
-    # be a standing read over every parameter the install has — session-policy
-    # templates included.
-    reads = re.findall(r"parameter/porth/\$\{PorthBranch\}/([^\s]+)", yaml_only)
-    assert sorted(reads) == ["services/*"], reads
+    # The DynamoDB actions above are configuration, never data: every table
+    # this function's own grants name is EMS's settings table, where
+    # porth-common 0.0.48+ reads the service documents (services.{id}). Until
+    # then it was one Parameter Store prefix, /porth/{branch}/services/*.
+    tables = re.findall(r"table/(\S+)", yaml_only)
+    assert tables and {t.split("/")[0] for t in tables} == {"${EstynSettingsTable}"}, tables
+    assert "parameter/porth/" not in yaml_only, "a Parameter Store read of Porth's documents is back"
 
     assert "kms:Verify" not in yaml_only, (
         "SampleAppFunction holds kms:Verify. It is the CALLER on the internal "
@@ -331,7 +331,7 @@ def test_the_handler_scopes_by_the_directors_tenant(client, mock_dynamodb):
     )
 
 
-def test_a_director_without_an_environment_cannot_build_a_repository():
+def test_a_director_without_an_environment_cannot_build_a_repository(monkeypatch):
     """PORTH-594's fail-closed half, asserted rather than assumed.
 
     An empty environment composes ENV##TENANT#{tenant}: a key that writes
@@ -339,6 +339,9 @@ def test_a_director_without_an_environment_cannot_build_a_repository():
     would be "the invoice I just created is not in the list", several layers from
     the cause — so the repository refuses to exist instead.
     """
+    # The client is built before the repository refuses, and porth-common 0.0.49
+    # has no default region (Lambda always sets one).
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     from sample_app.repository import ScopeMissingError
 
     director = _director(tenant_id="t-1", environment="")

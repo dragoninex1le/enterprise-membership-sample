@@ -116,13 +116,20 @@ def tenant_admin(request: Request) -> Any:
         raise HTTPException(401, "No Porth context on this request.")
     raw = getattr(who, "_raw_context", None) or {}
     can_manage = who.can_perform(MANAGE)
+    # The platform tenant is nobody's buyer. porth-common 0.0.49's is_platform_admin
+    # means only "flagged a platform operator", which the authorizer does not flag
+    # while the operator marker is in shadow, so the tenant is asked as well: the
+    # same rule PersistedContext.from_director refuses by, said here as a 403
+    # before it would be a 500.
+    from porth_common import settings
+
+    platform = who.is_platform_operator or who.tenant_id == settings.platform_tenant_id()
     trace.event("link.who", tenant=who.tenant_id, user=who.porth_user_id or who.user_id,
-                auth_source=raw.get("auth_source"), platform_admin=who.is_platform_admin,
-                can_manage=can_manage)
+                auth_source=raw.get("auth_source"), platform=platform, can_manage=can_manage)
     if raw.get("auth_source") == "exchange":
         trace.event("link.refused", reason="delegated_principal")
         raise HTTPException(403, "delegated_principal_refused")
-    if who.is_platform_admin:
+    if platform:
         trace.event("link.refused", reason="platform_admin")
         raise HTTPException(403, "A buyer link belongs to one tenant. Sign in to that tenant to link it.")
     if not can_manage:

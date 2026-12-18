@@ -77,7 +77,12 @@ def test_the_portal_role_is_named_and_holds_its_half_of_the_mint_grant(res):
     assert sign["Sid"] == "SignMintRequests"
     assert sign["Resource"] == {"Ref": "DelegatedMintRequestKeyArn"}
     assert by_sid["CallPorthMint"]["Resource"]["Sub"].endswith("function:porth-${PorthBranch}-delegated-mint")
-    assert by_sid["PorthServiceDocuments"]["Resource"]["Sub"].endswith("/services/*")
+    # The mint's document (services.porth-delegated-mint) is read from EMS's settings
+    # table since porth-common 0.0.48, not /porth/{branch}/services/*.
+    read = by_sid["ReadSettings"]
+    assert sorted(read["Action"]) == ["dynamodb:BatchGetItem", "dynamodb:GetItem", "dynamodb:Query"]
+    assert all("${EstynSettingsTable}" in r["Sub"] for r in read["Resource"])
+    assert "PorthServiceDocuments" not in by_sid
 
 
 def test_the_deploy_passes_the_mint_key_porth_publishes():

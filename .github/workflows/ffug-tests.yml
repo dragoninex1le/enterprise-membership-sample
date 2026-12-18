@@ -73,17 +73,14 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # `login --tool pip` sets a global index-url, so everything resolves
-      # through porth-py — which proxies PyPI, so pytest and pyyaml come through
-      # it too. Without this the install fails on
+      # porth-py as the index (porth-common, and PyPI, which it proxies, so
+      # pytest and pyyaml come through it too) and estyn-platform-py as the extra
+      # one (estyn-settings, which porth-common 0.0.48+ reads settings through).
+      # Without the first the install fails on
       #   ERROR: Could not find a version that satisfies the requirement porth-common
       # which reads as a bad version pin rather than an unconfigured index.
-      - name: Configure pip for CodeArtifact (porth-common)
-        run: |
-          set -euo pipefail
-          aws codeartifact login --tool pip \
-            --domain porth --domain-owner 084847995635 \
-            --repository porth-py --region "$AWS_REGION"
+      - name: Configure pip for CodeArtifact (porth-common, estyn-settings)
+        run: scripts/pip-codeartifact.sh
 
       - name: Install test dependencies
         working-directory: lambdas
