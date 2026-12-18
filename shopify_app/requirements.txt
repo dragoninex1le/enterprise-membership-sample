@@ -5,7 +5,10 @@
 #
 # It and estyn-settings are in CodeArtifact's estyn-platform-py, not porth-py:
 # scripts/pip-codeartifact.sh gives pip both.
-estyn-shopify-auth==0.1.1
+#
+# The same version as the oauth-proxy extra of the porth-common EMS pins (porth-common
+# 0.0.49 pins 0.1.3), so this page and Porth's sign-in run one estyn-shopify-auth.
+estyn-shopify-auth==0.1.3
 estyn-settings==0.1.0
 fastapi==0.111.0
 mangum==0.17.0
