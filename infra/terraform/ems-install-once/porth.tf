@@ -37,10 +37,14 @@ provider "aws" {
 module "porth_install_once" {
   providers = { aws = aws.porth_install_once }
 
-  # porth-v0.4.47: can use the development key pool instead of keys of its own
-  # (shared_key_arns). The tag exists once Porth 0.4.47 is released; apply after the
-  # release.
-  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.4.47"
+  # The Porth release EMS installs (deploy/porth/porth-install-version pairs with it).
+  # porth-v0.4.47 added the development key pool (shared_key_arns). Since 0.4.50 Porth
+  # reads settings, and the module no longer writes /porth/dev/infra/session-kms-key-arn,
+  # context-signing-key-arn, delegated-mint-request-key-arn, tenant-host-certificate-arn/*
+  # or /porth/dev/services/porth-delegated-mint: an apply from 0.4.47 removes those five,
+  # which nothing in EMS reads. It keeps infra/tenant-settings-key-arn (prawf's adapter).
+  # The tag exists once Porth 0.5.0 is released; apply after the release.
+  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.0"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A
   # mismatch deploys cleanly and then cannot find its tables.

@@ -18,7 +18,10 @@
 # proved in that time ran the porth-common Porth was releasing. So the manifest's
 # porth-common must satisfy the pin in lambdas/requirements.txt and
 # supplier_portal/requirements.txt, and its porth-install must equal
-# deploy/porth/porth-install-version (what the app deploy runs). With
+# deploy/porth/porth-install-version (what the app deploy runs). Where the
+# manifest names them, every estyn-settings and estyn-shopify-auth pin in EMS's
+# requirements must equal the release's (the versions Porth runs), and
+# frontend/package.json must pin the release's @estyn/porth-admin exactly. With
 # PIN_LAG=fail (porth-install.yml) a lag stops the install; otherwise it is a
 # warning (the workflows that act on the release already installed).
 #
@@ -70,10 +73,11 @@ fi
 
 # EMS's pins against the release (PORTH-748).
 root="$(cd "$(dirname "$0")/.." && pwd)"
-if ! LAG="$(python3 - "$root" "$PORTH_COMMON" "$PORTH_INSTALL" <<'PY'
-import operator, pathlib, re, sys
+if ! LAG="$(python3 - "$root" "$PORTH_COMMON" "$PORTH_INSTALL" "$MANIFEST" <<'PY'
+import json, operator, pathlib, re, sys
 
 root, common, install = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+components = json.load(open(sys.argv[4])).get("components") or {}
 semver = re.compile(r"\d+\.\d+\.\d+")
 version = lambda v: tuple(int(p) for p in v.split("."))
 ops = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt,
@@ -99,6 +103,28 @@ pinned = (root / "deploy/porth/porth-install-version").read_text().strip()
 if pinned != install:
     lag.append(f"deploy/porth/porth-install-version is {pinned}; the release's "
                f"porth-install is {install}")
+# The packages Porth runs beside porth-common: every EMS pin equals the release.
+# (No apostrophe in a comment here: bash 3.2 reads it as a quote inside $(...).)
+# A release cut before the manifest named one is not checked for it.
+for package in ("estyn-settings", "estyn-shopify-auth"):
+    want = components.get(package)
+    if not want:
+        continue
+    for req in sorted(root.glob("*/requirements.txt")):
+        for line in req.read_text().splitlines():
+            line = line.split("#")[0].strip()
+            if not re.match(rf"{package}\s*[<>=!~]", line):
+                continue
+            if line.replace(" ", "") != f"{package}=={want}":
+                lag.append(f"{req.relative_to(root)} pins {line!r}; Porth runs "
+                           f"{package}=={want}")
+admin = components.get("@estyn/porth-admin")
+if admin:
+    have = (json.load(open(root / "frontend/package.json")).get("dependencies") or {}
+            ).get("@estyn/porth-admin")
+    if have != admin:
+        lag.append(f"frontend/package.json pins @estyn/porth-admin {have!r}; the "
+                   f"release pins {admin}, exactly")
 print("\n".join(lag))
 sys.exit(1 if lag else 0)
 PY
@@ -108,12 +134,12 @@ PY
   while IFS= read -r line; do
     [ -n "$line" ] && echo "::${level}::${line}"
   done <<< "$LAG"
-  echo "::${level}::EMS must move to the release's porth-common and porth-install in the same"
-  echo "::${level}::work that installs it (requirements, deploy/porth/porth-install-version),"
+  echo "::${level}::EMS must move to the release's versions in the same work that installs it"
+  echo "::${level}::(requirements, frontend/package.json, deploy/porth/porth-install-version),"
   echo "::${level}::deployed to porth-dau and proven there. Nothing proved before that ran this release."
   [ "$level" = "error" ] && exit 1
 else
-  echo "✅ EMS's pins admit porth-common ${PORTH_COMMON} and name porth-install ${PORTH_INSTALL}"
+  echo "✅ EMS's pins admit porth-common ${PORTH_COMMON}, name porth-install ${PORTH_INSTALL}, and match the release's other packages"
 fi
 
 echo "✅ Porth ${VERSION}: ${TEMPLATE_URL}"

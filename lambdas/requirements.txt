@@ -47,7 +47,7 @@ fastapi==0.111.0
 # a porth-common change ships into EMS with it. porth-install.yml refuses to
 # install a release whose porth-common this pin does not admit
 # (scripts/resolve-porth-release.sh).
-porth-common>=0.0.50,<0.0.51
+porth-common==0.0.50
 # porth-common reads settings through estyn-settings, which it imports lazily and
 # does not require. CodeArtifact's estyn-platform-py, like shopify_app's.
 estyn-settings==0.1.0

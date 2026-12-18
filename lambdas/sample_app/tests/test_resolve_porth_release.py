@@ -67,3 +67,54 @@ def test_no_porth_install_pin_is_left_in_the_install_workflows():
             if stripped.startswith("#"):
                 continue
             assert not stripped.startswith(("PORTH_INSTALL_VERSION:", "PORTH_INSTALL_CHECK_VERSION: '")), (name, line)
+
+
+# PORTH-722 — every package Porth runs beside porth-common is pinned to the release's.
+
+def _pins():
+    """A manifest whose porth-common and porth-install are this repo's own pins."""
+    req = (REPO / "lambdas" / "requirements.txt").read_text()
+    common = next(l.split("==")[1].strip() for l in req.splitlines()
+                  if l.startswith("porth-common=="))
+    install = (REPO / "deploy" / "porth" / "porth-install-version").read_text().strip()
+    admin = json.loads((REPO / "frontend" / "package.json").read_text())[
+        "dependencies"]["@estyn/porth-admin"]
+    shopify = next(l.split("==")[1].strip() for l in
+                   (REPO / "shopify_app" / "requirements.txt").read_text().splitlines()
+                   if l.startswith("estyn-shopify-auth=="))
+    settings = next(l.split("==")[1].strip() for l in req.splitlines()
+                    if l.startswith("estyn-settings=="))
+    return {"porth-common": common, "porth-install": install, "@estyn/porth-admin": admin,
+            "estyn-shopify-auth": shopify, "estyn-settings": settings}
+
+
+def _run_failing_on_lag(tmp_path, monkeypatch, components):
+    m = _manifest()
+    m["components"] = components
+    monkeypatch.setenv("PIN_LAG", "fail")
+    return _run(tmp_path, m)
+
+
+def test_the_pins_are_exact_and_match_a_release_that_names_them(tmp_path, monkeypatch):
+    proc, out, _ = _run_failing_on_lag(tmp_path, monkeypatch, _pins())
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "match the release" in proc.stdout
+
+
+@pytest.mark.parametrize("package, version, where", [
+    ("@estyn/porth-admin", "9.9.9", "frontend/package.json"),
+    ("estyn-shopify-auth", "9.9.9", "shopify_app/requirements.txt"),
+    ("estyn-settings", "9.9.9", "lambdas/requirements.txt"),
+])
+def test_a_lagging_pin_stops_the_install(tmp_path, monkeypatch, package, version, where):
+    proc, out, _ = _run_failing_on_lag(tmp_path, monkeypatch, {**_pins(), package: version})
+    assert proc.returncode != 0
+    assert where in proc.stdout and version in proc.stdout, proc.stdout
+
+
+def test_a_release_that_names_none_of_them_checks_only_porth_common_and_install(
+        tmp_path, monkeypatch):
+    pins = _pins()
+    proc, out, _ = _run_failing_on_lag(
+        tmp_path, monkeypatch, {"porth-common": pins["porth-common"], "porth-install": pins["porth-install"]})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
