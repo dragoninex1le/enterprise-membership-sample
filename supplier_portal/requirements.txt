@@ -6,9 +6,10 @@
 # (Porth 0.4.26): every ServiceClient in a process shares one Lambda client, so the
 # mint goes out on the connection the warm call opened. 0.0.49 (Porth 0.4.53): the
 # mint's document (services.porth-delegated-mint) and the platform tenant are read
-# from EMS's settings table, hence estyn-settings. The pin equals the installed
-# release's porth-common, as lambdas/requirements.txt says.
-porth-common>=0.0.49,<0.0.50
+# from EMS's settings table, hence estyn-settings. 0.0.50 (Porth 0.5.0): repositories;
+# the portal uses none, but the pin equals the installed release's porth-common, as
+# lambdas/requirements.txt says.
+porth-common>=0.0.50,<0.0.51
 estyn-settings==0.1.0
 fastapi==0.111.0
 mangum==0.17.0

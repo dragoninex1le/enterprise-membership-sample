@@ -275,6 +275,34 @@ def test_the_request_serving_function_holds_no_standing_table_grant():
     )
 
 
+def test_the_sharing_function_reads_settings_and_nothing_else():
+    """The sharing API's function (Porth repositories) works on the sharing role's
+    credentials, which the authorizer hands it per request, so it holds no data grant.
+    It does read EMS's settings: on porth-common 0.0.49+ the keys that verify the
+    signed context it is handed are settings items. Written without that, every
+    /shared request failed before reaching the code."""
+    import pathlib
+    import re
+
+    template = (pathlib.Path(__file__).resolve().parents[3] / "template.yml").read_text()
+    block = re.search(r"\n  SampleAppSharingFunction:\n(.*?)(?=\n  \S)", template, re.S)
+    assert block, "SampleAppSharingFunction not found in template.yml"
+    yaml_only = "\n".join(
+        line for line in block.group(1).splitlines() if not line.strip().startswith("#")
+    )
+    assert "ESTYN_SETTINGS_PROVIDER: aws" in yaml_only
+    assert "ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable" in yaml_only
+    granted = set(
+        re.findall(r"(?m)^\s*(?:Action:\s*|-\s+)([a-z0-9]+:[A-Za-z]+)\s*$", yaml_only)
+    )
+    for flow in re.findall(r"(?m)^\s*Action:\s*\[([^\]]*)\]", yaml_only):
+        granted.update(a.strip() for a in flow.split(",") if a.strip())
+    assert granted == {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"}, granted
+    tables = re.findall(r"table/(\S+)", yaml_only)
+    assert tables and {t.split("/")[0] for t in tables} == {"${EstynSettingsTable}"}, tables
+    assert "parameter/porth/" not in yaml_only
+
+
 # --------------------------------------------------------------------------
 # the chain, end to end
 # --------------------------------------------------------------------------

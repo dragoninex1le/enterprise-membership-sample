@@ -1790,7 +1790,9 @@ Resources:
   # Porth repositories: the sharing API. Its own function and its own HTTP API, mapped
   # under `shared` on the tenant API hosts, behind Porth's sharing authorizer only.
   # No data grant of its own: it works on the sharing role's credentials, which the
-  # authorizer hands it per request.
+  # authorizer hands it per request. It reads EMS's settings, as every function behind
+  # a Porth authorizer does on porth-common 0.0.49+: the keys that verify the signed
+  # context it is handed, and the platform tenant, are settings items.
   SampleAppSharingFunction:
     Type: AWS::Serverless::Function
     Condition: HasSharingApi
@@ -1809,9 +1811,21 @@ Resources:
           PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
           PORTH_SERVICE_ID: ffug
           PORTH_BRANCH: !Ref PorthBranch
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           SHARED_CONTENT_TABLE: !Ref SharedContentTable
           SHARED_CONTENT_PICTURES_BUCKET: !Ref SharedContentPicturesBucket
           GLOSSARY_STEWARD_TENANT: !Ref GlossarySteward
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            # Read only, and nothing in it is sealed, so no secret.
+            - Sid: ReadSettings
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
+              Resource:
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/*
 
   SampleAppSharingApi:
     Type: AWS::ApiGatewayV2::Api
