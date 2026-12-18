@@ -92,11 +92,6 @@ jobs:
       # names the stack serverlessrepo-<app-name>. Override by setting the
       # PORTH_STACK_NAME variable in the sample-app-deploy environment.
       PORTH_STACK_NAME: ${{ vars.PORTH_STACK_NAME || 'serverlessrepo-porth-components' }}
-      # Porth repositories: the tenant whose user appoints the glossary's first
-      # guardian. Read here, inside the job, like every other variable: the
-      # workflow-level env cannot see the sample-app-deploy environment's
-      # variables, and read there it was always empty (deploy runs 188, 189).
-      GLOSSARY_STEWARD: ${{ vars.GLOSSARY_STEWARD }}
 
     steps:
       - uses: actions/checkout@v4
@@ -1037,7 +1032,6 @@ jobs:
           EMPTY='""'
           OPTIONAL+=("PorthSharingAuthorizerFunctionArn=${PORTH_SHARING_AUTHORIZER_ARN:-$EMPTY}")
           OPTIONAL+=("PorthSharingAuthorizerFunctionRoleArn=${PORTH_SHARING_AUTHORIZER_ROLE_ARN:-$EMPTY}")
-          OPTIONAL+=("GlossarySteward=${GLOSSARY_STEWARD:-$EMPTY}")
           # PORTH-698: this environment's Shopify app. Nothing until it has one.
           SHOPIFY_APP_CLIENT_ID=$(python3 scripts/shopify_app_client_id.py "$ENVIRONMENT_SLOT")
           if [ -n "$SHOPIFY_APP_CLIENT_ID" ]; then

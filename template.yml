@@ -352,12 +352,6 @@ Parameters:
     Description: >-
       The Porth stack's SharingAuthorizerFunctionRoleArn: the one principal
       SampleAppSharingRole trusts.
-  GlossarySteward:
-    Type: String
-    Default: ''
-    Description: >-
-      The tenant whose user appoints the glossary's first guardian (once, while it
-      has none). Empty: nobody can, and the shared glossary has no guardians.
 
   ShopifyAppClientId:
     Type: String
@@ -1815,7 +1809,6 @@ Resources:
           ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           SHARED_CONTENT_TABLE: !Ref SharedContentTable
           SHARED_CONTENT_PICTURES_BUCKET: !Ref SharedContentPicturesBucket
-          GLOSSARY_STEWARD_TENANT: !Ref GlossarySteward
       Policies:
         - Version: "2012-10-17"
           Statement:

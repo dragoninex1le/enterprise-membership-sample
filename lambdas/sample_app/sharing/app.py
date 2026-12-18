@@ -214,6 +214,13 @@ def _guard(caller: Caller) -> None:
         raise HTTPException(status_code=403, detail="permission_denied")
 
 
+def _for_own_tenant(caller: Caller, tenant_id: str) -> bool:
+    """A tenant admin (glossary.guard, which Porth grants to every tenant's admin role)
+    appoints and removes their own tenant's guardians: EMS does that for them, as the
+    application (PORTH-722, Richard 2026-12-18). Anyone else's, only a guardian does."""
+    return tenant_id == caller.tenant_id
+
+
 @glossary.get("/guardians/all")
 def guardians(ctx=Depends(context)) -> list[dict]:
     store, caller, _ = ctx
@@ -223,20 +230,19 @@ def guardians(ctx=Depends(context)) -> list[dict]:
 
 @glossary.post("/guardians", status_code=201)
 def appoint(body: GuardianBody, ctx=Depends(context)) -> dict:
-    """A guardian appoints another. The first one is appointed by a user of the
-    steward tenant (GLOSSARY_STEWARD_TENANT), once, while the glossary has none."""
+    """A tenant admin appoints someone from their own tenant, the first guardian
+    included; a guardian appoints anyone."""
     store, caller, _ = ctx
     _guard(caller)
     a = asg.Assignment(G_REPO, sc.ROOT, GUARDIAN, body.tenant_id, body.user_id)
-    steward = os.environ.get("GLOSSARY_STEWARD_TENANT", "")
-    first = not store.holders(G_REPO, sc.ROOT, GUARDIAN) and steward and caller.tenant_id == steward
+    admin = _for_own_tenant(caller, body.tenant_id)
     try:
         asg.appoint(_Assignments(store), sc.repository(G_REPO), a,
-                    appointer=(caller.tenant_id, caller.user_id), by_application=bool(first))
+                    appointer=(caller.tenant_id, caller.user_id), by_application=admin)
     except asg.AssignmentRefused as exc:
         raise sc.refused(exc) from exc
     store.append(tr.record("appoint", sc.ref(G_REPO, G_TYPE, f"{sc.ROOT}:guardians"), caller,
-                           rule="first-guardian" if first else "allowed"))
+                           rule="tenant-admin" if admin else "allowed"))
     return asdict(a)
 
 
@@ -245,16 +251,19 @@ def appoint(body: GuardianBody, ctx=Depends(context)) -> dict:
 @glossary.delete("/guardians/{tenant_id}/{user_id}", status_code=204, response_model=None,
                  response_class=Response)
 def end_assignment(tenant_id: str, user_id: str, ctx=Depends(context)) -> None:
+    """A tenant admin removes their own tenant's guardian; a guardian removes anyone's.
+    The glossary keeps its last guardian either way."""
     store, caller, _ = ctx
     _guard(caller)
     a = asg.Assignment(G_REPO, sc.ROOT, GUARDIAN, tenant_id, user_id)
+    admin = _for_own_tenant(caller, tenant_id)
     try:
         asg.end(_Assignments(store), sc.repository(G_REPO), a,
-                appointer=(caller.tenant_id, caller.user_id))
+                appointer=(caller.tenant_id, caller.user_id), by_application=admin)
     except asg.AssignmentRefused as exc:
         raise sc.refused(exc) from exc
     store.append(tr.record("end-assignment", sc.ref(G_REPO, G_TYPE, f"{sc.ROOT}:guardians"),
-                           caller, rule="allowed"))
+                           caller, rule="tenant-admin" if admin else "allowed"))
 
 
 class _Assignments:

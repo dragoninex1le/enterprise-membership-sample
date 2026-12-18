@@ -167,13 +167,36 @@ def test_the_two_sides_refuse_each_others_requests():
         SharingDirector(event(_event("acme", "u1")))
 
 
-def test_a_proposed_term_promoted_by_a_guardian(apis, monkeypatch):
-    monkeypatch.setenv("GLOSSARY_STEWARD_TENANT", "hq")
+def test_a_tenant_admin_appoints_and_removes_their_own_tenants_guardians(apis):
+    """PORTH-722 (Richard 2026-12-18): a tenant admin, not a deploy-time steward."""
+    hq_admin = apis("hq", "admin", sharing=True)
+    acme_admin = apis("acme", "admin", sharing=True)
+    # someone without glossary.guard appoints nobody
+    clerk = apis("hq", "clerk", sharing=True, perms=ALL - {"glossary.guard"})
+    assert clerk.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "clerk"}).status_code == 403
+    # an admin appoints the first guardian, from their own tenant
+    assert hq_admin.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"}).status_code == 201
+    # another tenant's admin appoints their own people too, without being a guardian...
+    assert acme_admin.post("/shared/glossary/guardians", json={"tenant_id": "acme", "user_id": "g2"}).status_code == 201
+    # ...but not someone from another tenant
+    refused = acme_admin.post("/shared/glossary/guardians", json={"tenant_id": "globex", "user_id": "u9"})
+    assert refused.status_code == 409 and "appointer_not_a_holder" in refused.text
+    # a guardian appoints anyone
+    g1 = apis("hq", "g1", sharing=True)
+    assert g1.post("/shared/glossary/guardians", json={"tenant_id": "globex", "user_id": "u9"}).status_code == 201
+    # an admin removes their own tenant's guardian, not another tenant's
+    assert acme_admin.delete("/shared/glossary/guardians/hq/g1").status_code == 409
+    assert acme_admin.delete("/shared/glossary/guardians/acme/g2").status_code == 204
+    assert g1.delete("/shared/glossary/guardians/globex/u9").status_code == 204
+    # the glossary keeps its last guardian, whoever asks
+    last = hq_admin.delete("/shared/glossary/guardians/hq/g1")
+    assert last.status_code == 409 and "last_holder" in last.text
+    assert [(g["tenant_id"], g["user_id"]) for g in hq_admin.get("/shared/glossary/guardians/all").json()] == [("hq", "g1")]
+
+
+def test_a_proposed_term_promoted_by_a_guardian(apis):
     hq = apis("hq", "g1", sharing=True)
     assert hq.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"}).status_code == 201
-    # the first guardian is appointed once
-    assert apis("acme", "u1", sharing=True).post(
-        "/shared/glossary/guardians", json={"tenant_id": "acme", "user_id": "u1"}).status_code == 409
 
     acme = apis("acme", "u1")
     term = acme.post("/sample/glossary/mine", json={"title": "Remittance advice", "body": "A note..."}).json()
@@ -197,9 +220,8 @@ def test_a_proposed_term_promoted_by_a_guardian(apis, monkeypatch):
     assert edited["body"] == "Better" and edited["history"][0]["body"] == "A note..."
 
 
-def test_a_guardian_cannot_reach_a_private_term(apis, monkeypatch):
+def test_a_guardian_cannot_reach_a_private_term(apis):
     """Security review 2026-12-16: the guardian role reached every object by id."""
-    monkeypatch.setenv("GLOSSARY_STEWARD_TENANT", "hq")
     hq = apis("hq", "g1", sharing=True)
     hq.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"})
     term = apis("acme", "u1").post("/sample/glossary/mine", json={"title": "Private", "body": "x"}).json()

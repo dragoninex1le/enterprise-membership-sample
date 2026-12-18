@@ -73,6 +73,7 @@ export default function GlossaryPage() {
     sharingApiClient.get<{ tenant_id: string; user_id: string; roles: string[] }>('/shared/glossary/me')
       .then(r => {
         setMe(r.data)
+        setAppoint(a => (a.tenant_id ? a : { ...a, tenant_id: r.data.tenant_id }))
         const g = r.data.roles.includes('guardian')
         setIsGuardian(g)
         if (g) {
@@ -203,10 +204,10 @@ export default function GlossaryPage() {
               {guardians.map(g => (
                 <li key={`${g.tenant_id}/${g.user_id}`} className="flex justify-between py-1">
                   <span>{g.tenant_id} / {g.user_id}</span>
-                  {isGuardian && <button className={btn} onClick={() => act(sharingApiClient.delete(`/shared/glossary/guardians/${g.tenant_id}/${g.user_id}`))}>Remove</button>}
+                  {(isGuardian || g.tenant_id === me?.tenant_id) && <button className={btn} onClick={() => act(sharingApiClient.delete(`/shared/glossary/guardians/${g.tenant_id}/${g.user_id}`))}>Remove</button>}
                 </li>
               ))}
-              {guardians.length === 0 && <li className="text-gray-500">No guardians yet. The steward tenant appoints the first.</li>}
+              {guardians.length === 0 && <li className="text-gray-500">No guardians yet. Appoint the first from your own tenant.</li>}
             </ul>
             <form className="mt-2 flex gap-2" onSubmit={e => { e.preventDefault(); act(sharingApiClient.post('/shared/glossary/guardians', appoint)) }}>
               <input placeholder="Tenant" value={appoint.tenant_id} onChange={e => setAppoint({ ...appoint, tenant_id: e.target.value })} className="rounded-md border-gray-300 text-sm" />
