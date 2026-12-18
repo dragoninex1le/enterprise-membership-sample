@@ -74,8 +74,6 @@ env:
   #
   # `ENVIRONMENT: dev` used to sit here and was read by nothing.
   ENVIRONMENT_SLOT: ${{ inputs.slot || (github.ref == 'refs/heads/main' && 'porth-sample' || 'porth-dau') }}
-  # Porth repositories: the tenant whose user appoints the glossary's first guardian.
-  GLOSSARY_STEWARD: ${{ vars.GLOSSARY_STEWARD }}
   # PORTH-656: WHICH environments exist, and whether each serves tenant API
   # hosts, is declared once in deploy/porth/environments.json and read from
   # main (scripts/environments.py). ENVIRONMENT_SLOT above stays an expression
@@ -94,6 +92,11 @@ jobs:
       # names the stack serverlessrepo-<app-name>. Override by setting the
       # PORTH_STACK_NAME variable in the sample-app-deploy environment.
       PORTH_STACK_NAME: ${{ vars.PORTH_STACK_NAME || 'serverlessrepo-porth-components' }}
+      # Porth repositories: the tenant whose user appoints the glossary's first
+      # guardian. Read here, inside the job, like every other variable: the
+      # workflow-level env cannot see the sample-app-deploy environment's
+      # variables, and read there it was always empty (deploy runs 188, 189).
+      GLOSSARY_STEWARD: ${{ vars.GLOSSARY_STEWARD }}
 
     steps:
       - uses: actions/checkout@v4
