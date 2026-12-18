@@ -344,7 +344,7 @@ Parameters:
     Default: ''
     Description: >-
       Porth repositories (0.5): the Porth stack's SharingAuthorizerFunctionArn. It
-      guards SampleAppSharingApi (/shared on the tenant API hosts) and nothing else.
+      guards SampleAppSharingApi (/shared on the tenant and platform API hosts) and nothing else.
       Empty: no sharing API, and the templates and glossary stay tenant-only.
   PorthSharingAuthorizerFunctionRoleArn:
     Type: String
@@ -1785,7 +1785,7 @@ Resources:
   # envelope justifies.
 
   # Porth repositories: the sharing API. Its own function and its own HTTP API, mapped
-  # under `shared` on the tenant API hosts, behind Porth's sharing authorizer only.
+  # under `shared` on the tenant and platform API hosts, behind Porth's sharing authorizer only.
   # No data grant of its own: it works on the sharing role's credentials, which the
   # authorizer hands it per request. It reads EMS's settings, as every function behind
   # a Porth authorizer does on porth-common 0.0.49+: the keys that verify the signed
@@ -1899,6 +1899,18 @@ Resources:
     Properties:
       ApiId: !Ref SampleAppSharingApi
       DomainName: !Ref TenantApiDomain
+      Stage: $default
+      ApiMappingKey: shared
+
+  # The platform host too: a platform admin appoints the glossary's organisation and
+  # every-tenant approvers from the platform tenant (api.{slot}).
+  PlatformApiSharedMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasSharingApi
+    DependsOn: SampleAppSharingStage
+    Properties:
+      ApiId: !Ref SampleAppSharingApi
+      DomainName: !Ref PlatformApiDomain
       Stage: $default
       ApiMappingKey: shared
 
