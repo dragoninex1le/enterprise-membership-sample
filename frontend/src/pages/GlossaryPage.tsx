@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { sampleApiClient } from '../api/sampleApp'
 import { errorText, sharingApiClient, sharingAvailable } from '../api/shared'
+import { usersApi } from '../api/users'
+import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
 
@@ -27,6 +29,11 @@ interface Guardian { tenant_id: string; user_id: string }
 
 const btn = 'rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-40'
 const EMPTY = { title: '', body: '', see_also: [] as string[] }
+
+/** A person's name as the picker shows it: display name, else first and last, else email. */
+function nameOf(u: User): string {
+  return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
+}
 
 /** Body text with [[Other term]] links that open that term. */
 function WikiText({ text, open }: { text: string; open: (title: string) => void }) {
@@ -55,6 +62,8 @@ export default function GlossaryPage() {
   const [guardians, setGuardians] = useState<Guardian[]>([])
   const [isGuardian, setIsGuardian] = useState(false)
   const [me, setMe] = useState<{ tenant_id: string; user_id: string } | null>(null)
+  // Your own tenant's people, for the guardian picker (null: not loaded, or not readable).
+  const [people, setPeople] = useState<User[] | null>(null)
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState<Term | null>(null)
   const [form, setForm] = useState(EMPTY)
@@ -83,7 +92,25 @@ export default function GlossaryPage() {
           sharingApiClient.get<Guardian[]>('/shared/glossary/guardians/all').then(p => setGuardians(p.data)).catch(() => setGuardians([]))
         }
       }).catch(fail)
+    const self = currentUser?.porthUser
+    if (mayGuard && self) {
+      usersApi.listByTenant(self.organization_id, self.tenant_id)
+        .then(us => setPeople(us.filter(u => u.status === 'active').sort((a, b) => nameOf(a).localeCompare(nameOf(b)))))
+        .catch(() => setPeople(null))
+    }
   }
+
+  /** A guardian as the list shows them: name and email for your own tenant's, the id otherwise. */
+  function guardianLabel(g: Guardian): string {
+    const u = g.tenant_id === me?.tenant_id ? people?.find(p => p.id === g.user_id) : undefined
+    return u ? `${nameOf(u)} (${u.email})` : g.user_id
+  }
+  // The picker lists your own tenant's people who are not guardians yet. Another tenant's
+  // person (only a guardian may appoint one) is typed by id: their users are not yours to list.
+  const picking = people !== null && appoint.tenant_id === me?.tenant_id
+  const choices = (people ?? []).filter(
+    u => !guardians.some(g => g.tenant_id === appoint.tenant_id && g.user_id === u.id),
+  )
 
   useEffect(() => { if (currentUser) load() }, [currentUser])
 
@@ -203,17 +230,27 @@ export default function GlossaryPage() {
             <ul className="mt-2 text-sm">
               {guardians.map(g => (
                 <li key={`${g.tenant_id}/${g.user_id}`} className="flex justify-between py-1">
-                  <span>{g.tenant_id} / {g.user_id}</span>
+                  <span>{g.tenant_id} / {guardianLabel(g)}</span>
                   {(isGuardian || g.tenant_id === me?.tenant_id) && <button className={btn} onClick={() => act(sharingApiClient.delete(`/shared/glossary/guardians/${g.tenant_id}/${g.user_id}`))}>Remove</button>}
                 </li>
               ))}
               {guardians.length === 0 && <li className="text-gray-500">No guardians yet. Appoint the first from your own tenant.</li>}
             </ul>
-            <form className="mt-2 flex gap-2" onSubmit={e => { e.preventDefault(); act(sharingApiClient.post('/shared/glossary/guardians', appoint)) }}>
-              <input placeholder="Tenant" value={appoint.tenant_id} onChange={e => setAppoint({ ...appoint, tenant_id: e.target.value })} className="rounded-md border-gray-300 text-sm" />
-              <input placeholder="User id" value={appoint.user_id} onChange={e => setAppoint({ ...appoint, user_id: e.target.value })} className="rounded-md border-gray-300 text-sm" />
-              {me && <button type="button" className={btn} onClick={() => setAppoint({ tenant_id: me.tenant_id, user_id: me.user_id })}>Me</button>}
-              <button type="submit" className={btn}>Appoint</button>
+            <form className="mt-2 flex gap-2" onSubmit={e => {
+              e.preventDefault()
+              act(sharingApiClient.post('/shared/glossary/guardians', appoint).then(() => setAppoint(a => ({ ...a, user_id: '' }))))
+            }}>
+              <input placeholder="Tenant" value={appoint.tenant_id} onChange={e => setAppoint({ tenant_id: e.target.value, user_id: '' })} className="rounded-md border-gray-300 text-sm" />
+              {picking
+                ? (
+                  <select aria-label="Person" value={appoint.user_id} onChange={e => setAppoint({ ...appoint, user_id: e.target.value })} className="rounded-md border-gray-300 text-sm">
+                    <option value="">{choices.length ? 'Choose someone…' : 'Everyone here is a guardian'}</option>
+                    {choices.map(u => <option key={u.id} value={u.id}>{nameOf(u)} ({u.email}){u.id === me?.user_id ? ' — you' : ''}</option>)}
+                  </select>
+                )
+                : <input placeholder="User id" value={appoint.user_id} onChange={e => setAppoint({ ...appoint, user_id: e.target.value })} className="rounded-md border-gray-300 text-sm" />}
+              {!picking && me && <button type="button" className={btn} onClick={() => setAppoint({ tenant_id: me.tenant_id, user_id: me.user_id })}>Me</button>}
+              <button type="submit" className={btn} disabled={!appoint.tenant_id || !appoint.user_id}>Appoint</button>
             </form>
           </section>
         )}
