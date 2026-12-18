@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
 from porth_common.shared_content import layout, moves
@@ -115,7 +115,11 @@ def withdraw(object_id: str, director: SampleAppDirector = Depends(porth)) -> di
     return sc.describe(REPO, store.put(REPO, TYPE, {**item, "access_number": number}))
 
 
-@router.delete("/mine/{object_id}", status_code=204,
+# response_model=None and an empty Response: with `from __future__ import
+# annotations`, FastAPI 0.111 (the version the Lambda pins) reads `-> None` as a
+# NoneType response model and refuses a 204 at import, taking the whole app down.
+@router.delete("/mine/{object_id}", status_code=204, response_model=None,
+               response_class=Response,
                dependencies=[Depends(require_permission("glossary.write"))])
 def delete_term(object_id: str, director: SampleAppDirector = Depends(porth)) -> None:
     store, caller = _ctx(director)

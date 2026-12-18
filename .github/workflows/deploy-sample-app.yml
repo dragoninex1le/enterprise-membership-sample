@@ -854,7 +854,9 @@ jobs:
           # dependency; this way the tests run against the same set the Lambda
           # will. porth-common is in it, which is why the CodeArtifact login now
           # comes first (PORTH-614).
-          python -m pip install --quiet -r requirements.txt pytest pyyaml
+          # moto is test-only, like pytest and pyyaml: test_shared_content.py runs the
+          # repositories store on a stand-in DynamoDB table (PORTH-722).
+          python -m pip install --quiet -r requirements.txt pytest pyyaml "moto[dynamodb]"
           # PORTH-621 — sample_app_callback/tests as well. That ingress is the
           # only place the correlation check runs, and it is a package no other
           # path collects: a test directory nothing invokes is a test directory

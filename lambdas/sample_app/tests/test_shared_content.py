@@ -208,3 +208,20 @@ def test_a_guardian_cannot_reach_a_private_term(apis, monkeypatch):
     assert hq.put(f"/shared/glossary/{oid}", json={"title": "y"}).status_code == 404
     assert hq.delete(f"/shared/glossary/{oid}").status_code == 404
     assert hq.post(f"/shared/glossary/{oid}/promote").status_code == 404
+
+
+def test_every_204_route_answers_with_an_empty_response():
+    """FastAPI 0.111, which the Lambda pins, refuses at import a 204 route with a
+    response model, and `-> None` under `from __future__ import annotations` is one
+    (NoneType). Newer FastAPI allows it, so the tests passed locally while the Lambda
+    could not start (PORTH-722, deploy run 183). A 204 route names response_model=None
+    and response_class=Response; the class is visible on every FastAPI version."""
+    from fastapi.routing import APIRoute
+    from starlette.responses import Response
+
+    from sample_app import handler
+
+    no_content = [r for r in handler.app.routes if isinstance(r, APIRoute) and r.status_code == 204]
+    assert no_content, "the deletes no longer answer 204; update this test"
+    wrong = [r.path for r in no_content if r.response_model or r.response_class is not Response]
+    assert not wrong, f"204 routes without response_model=None, response_class=Response: {wrong}"
