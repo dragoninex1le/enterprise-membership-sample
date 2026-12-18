@@ -43,8 +43,8 @@ module "porth_install_once" {
   # context-signing-key-arn, delegated-mint-request-key-arn, tenant-host-certificate-arn/*
   # or /porth/dev/services/porth-delegated-mint: an apply from 0.4.47 removes those five,
   # which nothing in EMS reads. It keeps infra/tenant-settings-key-arn (prawf's adapter).
-  # The tag exists once Porth 0.5.0 is released; apply after the release.
-  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.0"
+  # porth-v0.5.1: 0.5.0 with the sharing authorizer fixed; the module is unchanged.
+  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.1"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A
   # mismatch deploys cleanly and then cannot find its tables.
