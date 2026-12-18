@@ -1028,10 +1028,13 @@ jobs:
             OPTIONAL+=("PorthBearerAuthorizerFunctionRoleArn=${PORTH_BEARER_AUTHORIZER_ROLE_ARN}")
           fi
           # Porth repositories: the sharing API. Always passed, so a Porth without
-          # the sharing authorizer takes the API away again.
-          OPTIONAL+=("PorthSharingAuthorizerFunctionArn=${PORTH_SHARING_AUTHORIZER_ARN:-}")
-          OPTIONAL+=("PorthSharingAuthorizerFunctionRoleArn=${PORTH_SHARING_AUTHORIZER_ROLE_ARN:-}")
-          OPTIONAL+=("GlossarySteward=${GLOSSARY_STEWARD:-}")
+          # the sharing authorizer takes the API away again. An empty value goes
+          # as Key="" (EMPTY): SAM CLI refuses a bare `Key=` outright, which is
+          # how deploy run 185 failed on a Porth from before 0.5.
+          EMPTY='""'
+          OPTIONAL+=("PorthSharingAuthorizerFunctionArn=${PORTH_SHARING_AUTHORIZER_ARN:-$EMPTY}")
+          OPTIONAL+=("PorthSharingAuthorizerFunctionRoleArn=${PORTH_SHARING_AUTHORIZER_ROLE_ARN:-$EMPTY}")
+          OPTIONAL+=("GlossarySteward=${GLOSSARY_STEWARD:-$EMPTY}")
           # PORTH-698: this environment's Shopify app. Nothing until it has one.
           SHOPIFY_APP_CLIENT_ID=$(python3 scripts/shopify_app_client_id.py "$ENVIRONMENT_SLOT")
           if [ -n "$SHOPIFY_APP_CLIENT_ID" ]; then
