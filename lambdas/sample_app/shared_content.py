@@ -4,8 +4,12 @@ Two repositories, declared in deploy/sample-app/permissions.json:
 
 * **invoice-templates**: each tenant owns its templates and may share one with its
   organisation or with every tenant; a reader may take up a copy when the owner allows.
-* **glossary**: one shared root every tenant reads, like a small wiki. A tenant keeps
-  its own additions, may propose one, and a guardian promotes it into the root.
+* **glossary**: one shared root every tenant reads, like a small wiki (ElegansPedia's
+  shape). A term is added from its writer's tenant through three approval points:
+  the tenant, its organisation, then every tenant (PORTH-722, Richard 2026-12-18).
+  It stays one row, owned by its writer's tenant, and each approval widens how far
+  it reaches. A change to a term reached anywhere is a suggestion, approved at the
+  term's widest point.
 
 This is a *facts* store: it reads one row and hands Porth's check the facts. It never
 decides who may do what; :func:`porth_common.shared_content.storage.authorize` does.
@@ -26,7 +30,9 @@ ordinary tenant role reads and writes its own objects and nothing else. Object i
 carry their owner (``{owner}:{uuid}``, ``root:{uuid}``) so the sharing API can address
 another tenant's object without a lookup. An object in a tributary also carries the
 ``by-audience`` index key, which is how a reader finds what is shared with it; every
-object found that way is checked again before it is returned.
+object found that way is checked again before it is returned. An object waiting at an
+approval point, or carrying a suggested change, is indexed under ``pending`` instead,
+so the people who decide find it; readers look there too, and the check decides.
 """
 
 from __future__ import annotations
@@ -119,19 +125,23 @@ class SharedContentStore:
     def sort_key(object_type: str, object_id: str) -> str:
         return f"OBJ#{object_type}#{object_id}"
 
-    def audience_key(self, repo: str, number: int, owner_org: str | None) -> str | None:
-        """The index key a reader queries to find this object, from its sharing field.
-        The widest tributary wins; the check decides the rest."""
+    def audience_key(self, repo: str, number: int, owner_org: str | None,
+                     waiting: bool = False) -> str | None:
+        """The index key a reader queries to find this object. Anything waiting for a
+        decision (at an approval point, or *waiting*: a suggested change) is under
+        ``pending``, where the people who decide look; otherwise the widest tributary
+        it is shared to. A ``tenant`` tributary needs no key: its readers are the owner
+        tenant, which reads its own partition. The check decides the rest."""
         definition = repository(repo)
         sharing = layout.read(number, layout.SHARING.name)
         pending = layout.read(number, layout.PENDING.name)
+        if waiting or any(layout.has(pending, t.bit) for t in definition.tributaries):
+            return f"ENV#{self.env}#AUD#{repo}#pending"
         audiences = {t.audience for t in definition.tributaries if layout.has(sharing, t.bit)}
         if "public" in audiences or "each-tenant" in audiences:
             return f"ENV#{self.env}#AUD#{repo}#public"
         if "organisation" in audiences and owner_org:
             return f"ENV#{self.env}#AUD#{repo}#org#{owner_org}"
-        if any(layout.has(pending, t.bit) for t in definition.tributaries):
-            return f"ENV#{self.env}#AUD#{repo}#pending"
         return None
 
     # ---- objects ----------------------------------------------------------------------
@@ -162,7 +172,8 @@ class SharedContentStore:
         }
         row.pop("apk", None)
         row.pop("ask", None)
-        audience = self.audience_key(repo, number, item.get("owner_organization_id"))
+        audience = self.audience_key(repo, number, item.get("owner_organization_id"),
+                                     waiting=bool(item.get("suggestions")))
         if audience:
             row["apk"] = audience
             row["ask"] = f"{object_type}#{object_id}"
@@ -185,6 +196,17 @@ class SharedContentStore:
             if "LastEvaluatedKey" not in page:
                 return [_public(i) for i in items]
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def list_candidates(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
+        """Every object *caller* might reach, once each: the shared root's, their own
+        tenant's, and what the index holds for everyone, for their organisation and
+        waiting for a decision. Not yet checked: the caller checks each."""
+        found = {i["object_id"]: i for i in self.list_owned(repo, object_type, None)}
+        found.update((i["object_id"], i) for i in self.list_owned(repo, object_type, caller.tenant_id))
+        for item in (self.list_shared_with(repo, object_type, caller)
+                     + self.list_shared_with(repo, object_type, caller, pending=True)):
+            found.setdefault(item["object_id"], item)
+        return list(found.values())
 
     def list_shared_with(self, repo: str, object_type: str, caller: Caller,
                          *, pending: bool = False) -> list[dict]:
@@ -223,6 +245,7 @@ class SharedContentStore:
             owner_tenant_id=item.get("owner_tenant_id"),
             owner_organization_id=item.get("owner_organization_id"),
             assigned_roles=frozenset(self.roles_held(repository, caller)),
+            writer_user_id=item.get("writer_user_id"),
         )
 
     # ---- assignments (AssignmentStore) on a shared root ---------------------------------
@@ -245,10 +268,31 @@ class SharedContentStore:
         return [Assignment(repository, root, role, i["tenant_id"], i["user_id"])
                 for i in page.get("Items", [])]
 
-    def put_assignment(self, a: Assignment) -> None:
-        self.table.put_item(Item={"pk": self.partition(a.repository, None),
-                                  "sk": self._assignment_sk(a), "tenant_id": a.tenant_id,
-                                  "user_id": a.user_id, "role": a.role, "at": now()})
+    def put_assignment(self, a: Assignment, organization_id: str | None = None) -> None:
+        """Record an assignment. The appointee's organisation is kept for the screens
+        (who approves where); the check never reads it."""
+        row = {"pk": self.partition(a.repository, None), "sk": self._assignment_sk(a),
+               "tenant_id": a.tenant_id, "user_id": a.user_id, "role": a.role, "at": now()}
+        if organization_id:
+            row["organization_id"] = organization_id
+        self.table.put_item(Item=row)
+
+    def assignment(self, a: Assignment) -> dict | None:
+        item = self.table.get_item(Key={"pk": self.partition(a.repository, None),
+                                        "sk": self._assignment_sk(a)}).get("Item")
+        return _plain(item) if item else None
+
+    def assignments(self, repo: str) -> list[dict]:
+        """Every assignment on *repo*'s root: role, tenant, user, organisation, when."""
+        rows: list[dict] = []
+        kwargs = {"KeyConditionExpression": Key("pk").eq(self.partition(repo, None))
+                  & Key("sk").begins_with("ASSIGN#")}
+        while True:
+            page = self.table.query(**kwargs)
+            rows += [_public(_plain(i)) for i in page.get("Items", [])]
+            if "LastEvaluatedKey" not in page:
+                return rows
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     def delete_assignment(self, a: Assignment) -> None:
         self.table.delete_item(Key={"pk": self.partition(a.repository, None),
@@ -313,6 +357,7 @@ def caller_of(director: Any) -> Caller:
         organization_id=ctx.get("organization_id") or None,
         surface=ctx.get("surface") or None,
         hatch=ctx.get("hatch") or None,
+        platform_operator=bool(getattr(director, "is_platform_operator", False)),
     )
 
 

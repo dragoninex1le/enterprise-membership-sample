@@ -20,7 +20,13 @@ export const PERMISSIONS = {
   TEMPLATES_ADOPT: 'templates.adopt',
   GLOSSARY_READ: 'glossary.read',
   GLOSSARY_WRITE: 'glossary.write',
-  GLOSSARY_GUARD: 'glossary.guard',
+  // Approving at each point of the glossary's path, and appointing who approves there.
+  GLOSSARY_APPROVE_TENANT: 'glossary.approve.tenant',
+  GLOSSARY_APPROVE_ORGANISATION: 'glossary.approve.organisation',
+  GLOSSARY_APPROVE_EVERYONE: 'glossary.approve.everyone',
+  GLOSSARY_APPOINT_TENANT: 'glossary.appoint.tenant',
+  GLOSSARY_APPOINT_ORGANISATION: 'glossary.appoint.organisation',
+  GLOSSARY_APPOINT_EVERYONE: 'glossary.appoint.everyone',
 } as const
 
 export const SAMPLE_ROLES = {

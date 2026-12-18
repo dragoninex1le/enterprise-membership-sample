@@ -1,36 +1,25 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { sampleApiClient } from '../api/sampleApp'
-import { errorText, sharingApiClient, sharingAvailable } from '../api/shared'
+import { errorText, sharingAvailable } from '../api/shared'
+import {
+  glossaryApi, nextPoint, POINT_LABEL,
+  type Appointment, type DeskEntry, type GlossaryMe, type Point, type Term, type TermBody,
+} from '../api/glossary'
 import { usersApi } from '../api/users'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
 
-// The glossary (Porth repositories, shared root): a small wiki. Shared terms every
-// tenant reads, this tenant's own private terms beside them, and a guardian desk
-// where proposed terms are promoted into the shared glossary.
-
-interface Revision { title: string; body: string; edited_by?: string; at?: string }
-
-interface Term {
-  object_id: string
-  title: string
-  slug: string
-  body: string
-  see_also: string[]
-  owner_tenant_id: string | null
-  contributed_by_tenant?: string
-  history?: Revision[]
-  tributaries: { shared: string[]; pending: string[] }
-  updated_at?: string
-}
-
-interface Guardian { tenant_id: string; user_id: string }
+// The glossary (Porth repositories, shared root, PORTH-722). A small wiki every tenant
+// reads. A term is written in its writer's tenant and added through three approval
+// points: the tenant, the organisation, every tenant. Each needs an approver appointed
+// there; each approval widens who reads it. Once others read a term it changes by
+// suggestion, decided by an approver where it reaches furthest.
 
 const btn = 'rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-40'
-const EMPTY = { title: '', body: '', see_also: [] as string[] }
+const primary = 'rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40'
+const EMPTY: TermBody = { title: '', body: '', see_also: [] }
 
-/** A person's name as the picker shows it: display name, else first and last, else email. */
+/** A person's name as the screens show it: display name, else first and last, else email. */
 function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
 }
@@ -50,94 +39,196 @@ function WikiText({ text, open }: { text: string; open: (title: string) => void 
   )
 }
 
+/** Where a term stands, in words. */
+function standing(t: Term): string {
+  const s = t.status
+  if (t.owner_tenant_id === null) return 'Shared glossary (every tenant)'
+  if (s.waiting_at.length) return `Waiting for approval for ${POINT_LABEL[s.waiting_at[0]]}`
+  if (s.approved_to) return `Read by ${POINT_LABEL[s.approved_to]}`
+  if (s.sent_back) return `Sent back from ${POINT_LABEL[s.sent_back.point]}`
+  return 'Only you see it'
+}
+
+function tag(t: Term): string {
+  if (t.owner_tenant_id === null || t.status.approved_to === 'everyone') return 'everyone'
+  if (t.status.waiting_at.length) return 'waiting'
+  if (t.status.approved_to) return t.status.approved_to
+  if (t.status.sent_back) return 'sent back'
+  return 'private'
+}
+
+/** The three points, with this term's place on the path. */
+function Path({ t }: { t: Term }) {
+  const points: Point[] = ['tenant', 'organisation', 'everyone']
+  return (
+    <ol className="mt-2 flex gap-1 text-xs">
+      {points.map(p => {
+        const done = t.owner_tenant_id === null || t.status.approved.includes(p)
+        const waiting = t.status.waiting_at.includes(p)
+        const cls = done ? 'bg-green-100 text-green-800' : waiting ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-500'
+        return <li key={p} className={`rounded px-2 py-0.5 ${cls}`}>{POINT_LABEL[p]}{done ? ' ✓' : waiting ? ' …' : ''}</li>
+      })}
+    </ol>
+  )
+}
+
+/** Old and new text side by side, for a suggested change. */
+function Change({ before, after }: { before: TermBody; after: TermBody }) {
+  return (
+    <div className="mt-2 grid grid-cols-2 gap-3 text-xs">
+      <div><p className="font-medium text-gray-500">Now</p>
+        <p className="font-medium">{before.title}</p><pre className="whitespace-pre-wrap text-gray-600">{before.body}</pre></div>
+      <div><p className="font-medium text-gray-500">Suggested</p>
+        <p className={before.title !== after.title ? 'font-medium text-indigo-700' : 'font-medium'}>{after.title}</p>
+        <pre className="whitespace-pre-wrap text-indigo-800">{after.body}</pre></div>
+    </div>
+  )
+}
+
+function TermForm({ initial, heading, onSave, onCancel }: {
+  initial: TermBody; heading: string; onSave: (b: TermBody) => void; onCancel?: () => void
+}) {
+  const [form, setForm] = useState(initial)
+  useEffect(() => setForm(initial), [initial])
+  return (
+    <form onSubmit={e => { e.preventDefault(); onSave(form) }} className="space-y-2 rounded-lg border border-gray-200 bg-white p-4">
+      <h3 className="font-medium">{heading}</h3>
+      <input required placeholder="Title" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full rounded-md border-gray-300 text-sm" />
+      <textarea rows={8} placeholder="What it means. Link another term with [[Its title]]." value={form.body} onChange={e => setForm({ ...form, body: e.target.value })} className="w-full rounded-md border-gray-300 text-sm" />
+      <input placeholder="See also (comma separated titles)" value={form.see_also.join(', ')} onChange={e => setForm({ ...form, see_also: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })} className="w-full rounded-md border-gray-300 text-sm" />
+      <div className="flex justify-end gap-2">
+        {onCancel && <button type="button" className={btn} onClick={onCancel}>Cancel</button>}
+        <button type="submit" className={primary}>Save</button>
+      </div>
+    </form>
+  )
+}
+
+/** Approve, or send back with a reason. */
+function Decide({ onApprove, onSendBack }: { onApprove: () => void; onSendBack: (reason: string) => void }) {
+  const [reason, setReason] = useState('')
+  const [sending, setSending] = useState(false)
+  return sending ? (
+    <div className="mt-2 space-y-1">
+      <textarea rows={2} placeholder="Why it is sent back (the writer reads this)" value={reason} onChange={e => setReason(e.target.value)} className="w-full rounded-md border-gray-300 text-xs" />
+      <div className="flex gap-2">
+        <button className={btn} disabled={!reason.trim()} onClick={() => onSendBack(reason.trim())}>Send back</button>
+        <button className={btn} onClick={() => setSending(false)}>Cancel</button>
+      </div>
+    </div>
+  ) : (
+    <div className="mt-2 flex gap-2">
+      <button className={btn} onClick={onApprove}>Approve</button>
+      <button className={btn} onClick={() => setSending(true)}>Send back…</button>
+    </div>
+  )
+}
+
 export default function GlossaryPage() {
   const { currentUser } = usePorthContext()
   const perms = currentUser?.permissions ?? []
+  const self = currentUser?.porthUser
   const canWrite = perms.includes(PERMISSIONS.GLOSSARY_WRITE)
-  const mayGuard = perms.includes(PERMISSIONS.GLOSSARY_GUARD)
+  const sharing = sharingAvailable()
 
-  const [shared, setShared] = useState<Term[]>([])
+  const [reading, setReading] = useState<Term[]>([])
   const [mine, setMine] = useState<Term[]>([])
-  const [pending, setPending] = useState<Term[]>([])
-  const [guardians, setGuardians] = useState<Guardian[]>([])
-  const [isGuardian, setIsGuardian] = useState(false)
-  const [me, setMe] = useState<{ tenant_id: string; user_id: string } | null>(null)
-  // Your own tenant's people, for the guardian picker (null: not loaded, or not readable).
-  const [people, setPeople] = useState<User[] | null>(null)
+  const [me, setMe] = useState<GlossaryMe | null>(null)
+  const [desk, setDesk] = useState<DeskEntry[]>([])
+  const [appointed, setAppointed] = useState<Appointment[]>([])
+  // Your own tenant's people: names for the desk and appointments, and the picker.
+  const [people, setPeople] = useState<User[]>([])
   const [query, setQuery] = useState('')
-  const [open, setOpen] = useState<Term | null>(null)
-  const [form, setForm] = useState(EMPTY)
-  const [editing, setEditing] = useState<Term | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [mode, setMode] = useState<'read' | 'new' | 'edit' | 'suggest'>('read')
   const [showHistory, setShowHistory] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [appoint, setAppoint] = useState({ tenant_id: '', user_id: '' })
+  const [pick, setPick] = useState('')
 
   const fail = (err: unknown) => setError(errorText(err))
 
   function load() {
     setError(null)
-    sampleApiClient.get<Term[]>('/sample/glossary/mine').then(r => setMine(r.data)).catch(fail)
-    if (!sharingAvailable()) return
-    sharingApiClient.get<Term[]>('/shared/glossary').then(r => setShared(r.data)).catch(fail)
-    sharingApiClient.get<{ tenant_id: string; user_id: string; roles: string[] }>('/shared/glossary/me')
-      .then(r => {
-        setMe(r.data)
-        setAppoint(a => (a.tenant_id ? a : { ...a, tenant_id: r.data.tenant_id }))
-        const g = r.data.roles.includes('guardian')
-        setIsGuardian(g)
-        if (g) {
-          sharingApiClient.get<Term[]>('/shared/glossary/pending').then(p => setPending(p.data)).catch(fail)
-        }
-        if (mayGuard) {
-          sharingApiClient.get<Guardian[]>('/shared/glossary/guardians/all').then(p => setGuardians(p.data)).catch(() => setGuardians([]))
-        }
-      }).catch(fail)
-    const self = currentUser?.porthUser
-    if (mayGuard && self) {
-      usersApi.listByTenant(self.organization_id, self.tenant_id)
-        .then(us => setPeople(us.filter(u => u.status === 'active').sort((a, b) => nameOf(a).localeCompare(nameOf(b)))))
-        .catch(() => setPeople(null))
-    }
+    glossaryApi.mine().then(setMine).catch(fail)
+    if (!sharing) return
+    glossaryApi.read().then(setReading).catch(fail)
+    glossaryApi.me().then(m => {
+      setMe(m)
+      if (m.approves.length) glossaryApi.desk().then(setDesk).catch(fail)
+      else setDesk([])
+      if (m.appoints.length) glossaryApi.appointments().then(setAppointed).catch(fail)
+    }).catch(fail)
   }
-
-  /** A guardian as the list shows them: name and email for your own tenant's, the id otherwise. */
-  function guardianLabel(g: Guardian): string {
-    const u = g.tenant_id === me?.tenant_id ? people?.find(p => p.id === g.user_id) : undefined
-    return u ? `${nameOf(u)} (${u.email})` : g.user_id
-  }
-  // The picker lists your own tenant's people who are not guardians yet. Another tenant's
-  // person (only a guardian may appoint one) is typed by id: their users are not yours to list.
-  const picking = people !== null && appoint.tenant_id === me?.tenant_id
-  const choices = (people ?? []).filter(
-    u => !guardians.some(g => g.tenant_id === appoint.tenant_id && g.user_id === u.id),
-  )
 
   useEffect(() => { if (currentUser) load() }, [currentUser])
+  useEffect(() => {
+    if (!self) return
+    usersApi.listByTenant(self.organization_id, self.tenant_id)
+      .then(us => setPeople(us.filter(u => u.status === 'active').sort((a, b) => nameOf(a).localeCompare(nameOf(b)))))
+      .catch(() => setPeople([]))
+  }, [self?.tenant_id])
 
-  const all = useMemo(() => [...shared, ...mine], [shared, mine])
-  const visible = all
-    .filter(t => !query || t.title.toLowerCase().includes(query.toLowerCase()) || t.body.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => a.title.localeCompare(b.title))
+  /** A person by id: their name if they are in your tenant, else the id. */
+  const who = (userId: string | undefined, tenantId?: string | null) => {
+    const u = (!tenantId || tenantId === self?.tenant_id) ? people.find(p => p.id === userId) : undefined
+    return u ? nameOf(u) : `${userId ?? 'someone'}${tenantId && tenantId !== self?.tenant_id ? ` (${tenantId})` : ''}`
+  }
+
+  // Every term this person can open: what has reached them, and what they wrote.
+  const all = useMemo(() => {
+    const byId = new Map<string, Term>()
+    for (const t of reading) byId.set(t.object_id, t)
+    for (const t of mine) byId.set(t.object_id, { ...byId.get(t.object_id), ...t })
+    return [...byId.values()].sort((a, b) => a.title.localeCompare(b.title))
+  }, [reading, mine])
+  const visible = all.filter(t => !query || `${t.title} ${t.body}`.toLowerCase().includes(query.toLowerCase()))
+  const open = all.find(t => t.object_id === openId) ?? null
+  const isMine = (t: Term) => mine.some(m => m.object_id === t.object_id)
 
   function openTitle(title: string) {
     const found = all.find(t => t.title.toLowerCase() === title.toLowerCase())
-    if (found) { setOpen(found); setShowHistory(false) } else { setError(`No term called “${title}” yet.`) }
+    if (found) { setOpenId(found.object_id); setMode('read'); setShowHistory(false) } else { setError(`No term called “${title}” yet.`) }
   }
 
-  function act(p: Promise<unknown>) { p.then(() => { setOpen(null); load() }).catch(fail) }
-
-  function save(e: React.FormEvent) {
-    e.preventDefault()
-    const body = { title: form.title, body: form.body, see_also: form.see_also }
-    let req: Promise<unknown>
-    if (!editing) req = sampleApiClient.post('/sample/glossary/mine', body)
-    else if (editing.owner_tenant_id === null) req = sharingApiClient.put(`/shared/glossary/${editing.object_id}`, body)
-    else req = sampleApiClient.put(`/sample/glossary/mine/${editing.object_id}`, body)
-    act(req.then(() => { setForm(EMPTY); setEditing(null) }))
+  function act(p: Promise<unknown>, after?: () => void) {
+    setError(null)
+    p.then(() => { after?.(); load() }).catch(fail)
   }
 
-  const isShared = (t: Term) => t.owner_tenant_id === null
-  const isProposed = (t: Term) => t.tributaries.pending.length > 0
+  /** What this person may do with the open term. */
+  function actions(t: Term) {
+    const out: JSX.Element[] = []
+    const s = t.status
+    const written = isMine(t)
+    const reached = s.approved.length > 0 || t.owner_tenant_id === null
+    if (written && !reached && canWrite) {
+      out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>Edit</button>)
+      out.push(<button key="del" className={btn} onClick={() => act(glossaryApi.remove(t.object_id), () => setOpenId(null))}>Delete</button>)
+    }
+    const next = nextPoint(s.approved_to)
+    if (written && next && !s.waiting_at.length && t.owner_tenant_id !== null) {
+      out.push(<button key="propose" className={btn} onClick={() => act(glossaryApi.proposeMine(t.object_id, next))}>
+        Propose for {POINT_LABEL[next]}</button>)
+    }
+    if (written && s.waiting_at.length) {
+      out.push(<button key="withdraw" className={btn} onClick={() => act(glossaryApi.withdraw(t.object_id, s.waiting_at[0]))}>Withdraw</button>)
+    }
+    // An approver of the point the term has reached offers it on to the next.
+    if (!written && next && s.approved_to && me?.approves.includes(s.approved_to) && !s.waiting_at.length) {
+      out.push(<button key="onward" className={btn} onClick={() => act(glossaryApi.propose(t.object_id, next))}>Propose for {POINT_LABEL[next]}</button>)
+    }
+    if (reached && sharing && reading.some(r => r.object_id === t.object_id)) {
+      out.push(<button key="suggest" className={btn} onClick={() => setMode('suggest')}>Suggest a change</button>)
+    }
+    if (t.owner_tenant_id === null && me?.approves.includes('everyone')) {
+      out.push(<button key="rm" className={btn} onClick={() => act(glossaryApi.removeRootTerm(t.object_id), () => setOpenId(null))}>Delete</button>)
+    }
+    out.push(<button key="hist" className={btn} onClick={() => setShowHistory(!showHistory)}>History ({t.history?.length ?? 0})</button>)
+    return out
+  }
+
+  const tenantPoint = me?.appoints.includes('tenant') && !me.platform_operator
+  const ownAppointees = appointed.filter(a => a.point === 'tenant' && a.tenant_id === self?.tenant_id)
 
   return (
     <div className="grid grid-cols-[18rem_1fr] gap-8">
@@ -147,110 +238,136 @@ export default function GlossaryPage() {
         <ul className="divide-y divide-gray-100 text-sm">
           {visible.map(t => (
             <li key={t.object_id}>
-              <button className="flex w-full items-center justify-between py-1.5 text-left hover:text-indigo-600" onClick={() => { setOpen(t); setShowHistory(false) }}>
+              <button className="flex w-full items-center justify-between py-1.5 text-left hover:text-indigo-600" onClick={() => { setOpenId(t.object_id); setMode('read'); setShowHistory(false) }}>
                 <span>{t.title}</span>
-                <span className="text-xs text-gray-400">{isShared(t) ? 'shared' : isProposed(t) ? 'proposed' : 'ours'}</span>
+                <span className="text-xs text-gray-400">{tag(t)}</span>
               </button>
             </li>
           ))}
           {visible.length === 0 && <li className="py-3 text-gray-400">No terms.</li>}
         </ul>
-        {canWrite && <button className={btn} onClick={() => { setEditing(null); setForm(EMPTY); setOpen(null) }}>New term</button>}
+        {canWrite && <button className={btn} onClick={() => { setOpenId(null); setMode('new') }}>New term</button>}
       </aside>
 
       <main className="space-y-6">
         {error && <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{error}</div>}
-        {!sharingAvailable() && <p className="text-sm text-gray-400">The shared glossary needs the tenant API hosts; this environment shows your own terms only.</p>}
+        {!sharing && <p className="text-sm text-gray-400">The shared glossary needs the tenant API hosts; this environment shows your own terms only.</p>}
 
-        {open ? (
+        {mode === 'new' && (
+          <TermForm initial={EMPTY} heading="New term (only you and your tenant's approvers see it until it is approved)"
+            onSave={b => act(glossaryApi.write(b).then(t => setOpenId(t.object_id)), () => setMode('read'))}
+            onCancel={() => setMode('read')} />
+        )}
+
+        {open && mode === 'edit' && (
+          <TermForm initial={{ title: open.title, body: open.body, see_also: open.see_also ?? [] }} heading={`Edit “${open.title}”`}
+            onSave={b => act(glossaryApi.edit(open.object_id, b), () => setMode('read'))} onCancel={() => setMode('read')} />
+        )}
+
+        {open && mode === 'suggest' && (
+          <TermForm initial={{ title: open.title, body: open.body, see_also: open.see_also ?? [] }}
+            heading={`Suggest a change to “${open.title}” (everyone keeps reading the current text until an approver accepts it)`}
+            onSave={b => act(glossaryApi.suggest(open.object_id, b), () => setMode('read'))} onCancel={() => setMode('read')} />
+        )}
+
+        {open && mode === 'read' && (
           <article className="rounded-lg border border-gray-200 bg-white p-6">
-            <div className="flex items-start justify-between">
+            <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-xl font-semibold">{open.title}</h2>
                 <p className="text-xs text-gray-400">
-                  {isShared(open) ? `Shared glossary${open.contributed_by_tenant ? ` · contributed by ${open.contributed_by_tenant}` : ''}` : isProposed(open) ? 'Your term · proposed for the shared glossary' : 'Your term · only your tenant sees it'}
+                  {standing(open)}
+                  {open.owner_tenant_id && open.owner_tenant_id !== self?.tenant_id && ` · written in ${open.owner_tenant_id}`}
+                  {open.contributed_by_tenant && ` · contributed by ${open.contributed_by_tenant}`}
                 </p>
+                <Path t={open} />
               </div>
-              <div className="space-x-1">
-                {((!isShared(open) && canWrite) || (isShared(open) && isGuardian)) &&
-                  <button className={btn} onClick={() => { setEditing(open); setForm({ title: open.title, body: open.body, see_also: open.see_also ?? [] }) }}>Edit</button>}
-                {!isShared(open) && canWrite && !isProposed(open) && <button className={btn} onClick={() => act(sampleApiClient.post(`/sample/glossary/mine/${open.object_id}/propose`))}>Propose for shared glossary</button>}
-                {!isShared(open) && canWrite && isProposed(open) && <button className={btn} onClick={() => act(sampleApiClient.post(`/sample/glossary/mine/${open.object_id}/withdraw`))}>Withdraw proposal</button>}
-                {!isShared(open) && canWrite && <button className={btn} onClick={() => act(sampleApiClient.delete(`/sample/glossary/mine/${open.object_id}`))}>Delete</button>}
-                {isShared(open) && isGuardian && <button className={btn} onClick={() => act(sharingApiClient.delete(`/shared/glossary/${open.object_id}`))}>Delete</button>}
-                <button className={btn} onClick={() => setShowHistory(!showHistory)}>History ({open.history?.length ?? 0})</button>
-              </div>
+              <div className="flex flex-wrap justify-end gap-1">{actions(open)}</div>
             </div>
+            {open.status.sent_back && isMine(open) && (
+              <div className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
+                Sent back from {POINT_LABEL[open.status.sent_back.point]} by {who(open.status.sent_back.by_user, open.status.sent_back.by_tenant)}:
+                <span className="italic"> “{open.status.sent_back.reason}”</span>
+              </div>
+            )}
             <div className="mt-4"><WikiText text={open.body} open={openTitle} /></div>
             {open.see_also?.length > 0 && (
               <p className="mt-4 text-sm text-gray-500">See also: {open.see_also.map((s, i) => <Fragment key={s}>{i > 0 && ', '}<button className="text-indigo-600 underline" onClick={() => openTitle(s)}>{s}</button></Fragment>)}</p>
             )}
+            {(open.my_suggestions?.length ?? 0) > 0 && (
+              <p className="mt-4 text-xs text-gray-500">Your suggested change is waiting for an approver.</p>
+            )}
+            {open.my_returned?.map(r => (
+              <div key={r.id} className="mt-3 rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+                Your suggested change was sent back by {who(r.declined_by, r.declined_by_tenant)}: <span className="italic">“{r.reason}”</span>
+              </div>
+            ))}
             {showHistory && (
               <ol className="mt-4 space-y-2 border-t pt-3 text-xs text-gray-600">
                 {[...(open.history ?? [])].reverse().map((h, i) => (
-                  <li key={i}><span className="font-medium">{h.at?.slice(0, 19).replace('T', ' ')}</span> {h.edited_by && `by ${h.edited_by}`}<pre className="mt-1 whitespace-pre-wrap text-gray-500">{h.body}</pre></li>
+                  <li key={i}><span className="font-medium">{h.at?.slice(0, 19).replace('T', ' ')}</span> {h.edited_by && `by ${who(h.edited_by)}`}<pre className="mt-1 whitespace-pre-wrap text-gray-500">{h.body}</pre></li>
                 ))}
               </ol>
             )}
           </article>
-        ) : canWrite || editing ? null : <p className="text-sm text-gray-400">Pick a term.</p>}
-
-        {(editing || (!open && canWrite)) && (
-          <form onSubmit={save} className="space-y-2 rounded-lg border border-gray-200 bg-white p-4">
-            <h3 className="font-medium">{editing ? `Edit “${editing.title}”` : 'New term (only your tenant sees it until a guardian promotes it)'}</h3>
-            <input required placeholder="Title" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full rounded-md border-gray-300 text-sm" />
-            <textarea rows={8} placeholder="What it means. Link another term with [[Its title]]." value={form.body} onChange={e => setForm({ ...form, body: e.target.value })} className="w-full rounded-md border-gray-300 text-sm" />
-            <input placeholder="See also (comma separated titles)" value={form.see_also.join(', ')} onChange={e => setForm({ ...form, see_also: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })} className="w-full rounded-md border-gray-300 text-sm" />
-            <div className="flex justify-end gap-2">
-              {editing && <button type="button" className={btn} onClick={() => { setEditing(null); setForm(EMPTY) }}>Cancel</button>}
-              <button type="submit" className="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white">Save</button>
-            </div>
-          </form>
         )}
+        {!open && mode === 'read' && <p className="text-sm text-gray-400">Pick a term.</p>}
 
-        {isGuardian && (
+        {me && me.approves.length > 0 && (
           <section className="rounded-lg border border-amber-200 bg-amber-50 p-4">
-            <h3 className="font-medium">Guardian desk: proposed terms</h3>
+            <h3 className="font-medium">For you to approve</h3>
+            <p className="text-xs text-gray-600">You approve for {me.approves.map(p => POINT_LABEL[p]).join(', ')}.</p>
             <ul className="mt-2 divide-y divide-amber-100 text-sm">
-              {pending.map(t => (
-                <li key={t.object_id} className="py-2">
-                  <div className="flex justify-between"><span className="font-medium">{t.title} <span className="text-xs text-gray-500">from {t.owner_tenant_id}</span></span>
-                    <button className={btn} onClick={() => act(sharingApiClient.post(`/shared/glossary/${t.object_id}/promote`))}>Promote</button></div>
-                  <p className="mt-1 text-xs text-gray-600">{t.body.slice(0, 300)}</p>
+              {desk.map(e => (
+                <li key={`${e.kind}-${e.term.object_id}-${e.suggestion?.id ?? e.point}`} className="py-3">
+                  <p>
+                    <span className="font-medium">{e.term.title}</span>{' '}
+                    <span className="text-xs text-gray-500">
+                      {e.kind === 'proposal'
+                        ? `proposed for ${POINT_LABEL[e.point]} · written by ${who(e.term.writer_user_id, e.term.owner_tenant_id)} in ${e.term.owner_tenant_id}`
+                        : `change suggested by ${who(e.suggestion?.by_user, e.suggestion?.by_tenant)} · read by ${POINT_LABEL[e.point]}`}
+                    </span>
+                  </p>
+                  {e.kind === 'proposal'
+                    ? <pre className="mt-1 whitespace-pre-wrap text-xs text-gray-700">{e.term.body}</pre>
+                    : e.suggestion && <Change before={e.term} after={e.suggestion} />}
+                  <Decide
+                    onApprove={() => act(e.kind === 'proposal'
+                      ? glossaryApi.approve(e.term.object_id, e.point)
+                      : glossaryApi.acceptChange(e.term.object_id, e.suggestion!.id))}
+                    onSendBack={reason => act(e.kind === 'proposal'
+                      ? glossaryApi.sendBack(e.term.object_id, e.point, reason)
+                      : glossaryApi.sendBackChange(e.term.object_id, e.suggestion!.id, reason))} />
                 </li>
               ))}
-              {pending.length === 0 && <li className="py-2 text-gray-500">Nothing is waiting.</li>}
+              {desk.length === 0 && <li className="py-2 text-gray-500">Nothing is waiting for you.</li>}
             </ul>
           </section>
         )}
 
-        {mayGuard && sharingAvailable() && (
+        {tenantPoint && sharing && (
           <section className="rounded-lg border border-gray-200 p-4">
-            <h3 className="font-medium">Guardians</h3>
+            <h3 className="font-medium">Who approves for your tenant</h3>
+            <p className="text-xs text-gray-500">They approve terms written here before the whole tenant reads them. Approvers for the organisation and for every tenant are appointed by a platform admin.</p>
             <ul className="mt-2 text-sm">
-              {guardians.map(g => (
-                <li key={`${g.tenant_id}/${g.user_id}`} className="flex justify-between py-1">
-                  <span>{g.tenant_id} / {guardianLabel(g)}</span>
-                  {(isGuardian || g.tenant_id === me?.tenant_id) && <button className={btn} onClick={() => act(sharingApiClient.delete(`/shared/glossary/guardians/${g.tenant_id}/${g.user_id}`))}>Remove</button>}
+              {ownAppointees.map(a => (
+                <li key={a.user_id} className="flex justify-between py-1">
+                  <span>{who(a.user_id)}</span>
+                  <button className={btn} onClick={() => act(glossaryApi.endAppointment(a))}>Remove</button>
                 </li>
               ))}
-              {guardians.length === 0 && <li className="text-gray-500">No guardians yet. Appoint the first from your own tenant.</li>}
+              {ownAppointees.length === 0 && <li className="text-gray-500">Nobody yet: terms written here wait until you appoint someone.</li>}
             </ul>
             <form className="mt-2 flex gap-2" onSubmit={e => {
               e.preventDefault()
-              act(sharingApiClient.post('/shared/glossary/guardians', appoint).then(() => setAppoint(a => ({ ...a, user_id: '' }))))
+              act(glossaryApi.appoint({ point: 'tenant', tenant_id: self!.tenant_id, user_id: pick, organization_id: self!.organization_id }), () => setPick(''))
             }}>
-              <input placeholder="Tenant" value={appoint.tenant_id} onChange={e => setAppoint({ tenant_id: e.target.value, user_id: '' })} className="rounded-md border-gray-300 text-sm" />
-              {picking
-                ? (
-                  <select aria-label="Person" value={appoint.user_id} onChange={e => setAppoint({ ...appoint, user_id: e.target.value })} className="rounded-md border-gray-300 text-sm">
-                    <option value="">{choices.length ? 'Choose someone…' : 'Everyone here is a guardian'}</option>
-                    {choices.map(u => <option key={u.id} value={u.id}>{nameOf(u)} ({u.email}){u.id === me?.user_id ? ' — you' : ''}</option>)}
-                  </select>
-                )
-                : <input placeholder="User id" value={appoint.user_id} onChange={e => setAppoint({ ...appoint, user_id: e.target.value })} className="rounded-md border-gray-300 text-sm" />}
-              {!picking && me && <button type="button" className={btn} onClick={() => setAppoint({ tenant_id: me.tenant_id, user_id: me.user_id })}>Me</button>}
-              <button type="submit" className={btn} disabled={!appoint.tenant_id || !appoint.user_id}>Appoint</button>
+              <select aria-label="Person" value={pick} onChange={e => setPick(e.target.value)} className="rounded-md border-gray-300 text-sm">
+                <option value="">Choose someone…</option>
+                {people.filter(u => !ownAppointees.some(a => a.user_id === u.id)).map(u =>
+                  <option key={u.id} value={u.id}>{nameOf(u)} ({u.email}){u.id === self?.id ? ' — you' : ''}</option>)}
+              </select>
+              <button type="submit" className={btn} disabled={!pick}>Appoint</button>
             </form>
           </section>
         )}

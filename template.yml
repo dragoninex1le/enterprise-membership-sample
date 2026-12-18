@@ -1464,11 +1464,13 @@ Resources:
             Resource: !Sub "${SharedContentPicturesBucket.Arn}/${!aws:PrincipalTag/porth-env}/${!aws:PrincipalTag/porth-tenant}/*"
 
   # Porth repositories (ADR-Z13): the role behind the sharing API. Porth's sharing
-  # authorizer assumes it for a signed-in reader and tags it with the reader's own
-  # tenant. It reads every tenant's shared content (Porth's check decides, per
-  # object, on every request), and writes only the reader's own tenant (a taken-up
-  # copy), the shared roots (promotion, guardians) and the track. It never writes
-  # another tenant's rows.
+  # authorizer assumes it for a signed-in caller and tags it with the caller's own
+  # tenant. A shared service carries no tenant isolation constraint (Richard,
+  # 2026-12-18): it reads and writes repository content for every tenant in its
+  # environment, and Porth's check decides, per object, on every request, who may
+  # do what (an approver approving a term another tenant wrote, in place). This
+  # table holds repository content only, so the role reaches nothing else of any
+  # tenant's. The track is append only.
   SampleAppSharingRole:
     Type: AWS::IAM::Role
     Condition: HasSharingApi
@@ -1496,18 +1498,19 @@ Resources:
                 Condition:
                   StringEquals:
                     aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
-              # The reader's own tenant (a taken-up copy) and the shared roots
-              # (promotion, guardian edits, guardian assignments). The roots'
-              # assignment rows share the root partition, so only the code and the
-              # check fence those: IAM cannot tell them apart.
-              - Sid: WriteOwnTenantAndRoots
+              # Every tenant's repository objects (an approval, a send back, a
+              # suggested change, a taken-up copy) and the shared roots (their
+              # terms and the appointments). The roots' assignment rows share the
+              # root partition, so only the code and the check fence those: IAM
+              # cannot tell them apart.
+              - Sid: WriteRepositoryContent
                 Effect: Allow
                 Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt SharedContentTable.Arn
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys:
-                      - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}#*"
+                      - "ENV#${aws:PrincipalTag/porth-env}#TENANT#*#REPO#*"
                       - "ENV#${aws:PrincipalTag/porth-env}#ROOT#REPO#*"
                   StringEquals:
                     aws:PrincipalTag/porth-env: !Ref EnvironmentSlot

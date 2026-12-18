@@ -2,8 +2,10 @@
 
 The store passes Porth's conformance pack, and the two APIs behave end to end on a
 stand-in table: an owner shares a template, another tenant in the organisation finds
-and copies it, removing access takes effect at once; a tenant proposes a glossary term
-and a guardian promotes it into the root every tenant reads.
+and copies it, removing access takes effect at once; a glossary term travels from its
+writer's tenant through the tenant, organisation and every-tenant approval points, one
+row throughout, with send back, suggested changes and appointments by permission
+(PORTH-722, Richard 2026-12-18).
 """
 from __future__ import annotations
 
@@ -57,12 +59,14 @@ class Target:
             self.table.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
         self.store.ids.clear()
 
-    def put(self, repository, object_type, object_id, *, owner_tenant_id, owner_organization_id, access_number):
+    def put(self, repository, object_type, object_id, *, owner_tenant_id, owner_organization_id,
+            access_number, writer_user_id=None):
         real = f"{owner_tenant_id or sc.ROOT}:{object_id}"
         self.store.ids[object_id] = real
         self.store.inner.put(repository, object_type, {
             "object_id": real, "owner_tenant_id": owner_tenant_id,
-            "owner_organization_id": owner_organization_id, "access_number": access_number})
+            "owner_organization_id": owner_organization_id, "access_number": access_number,
+            "writer_user_id": writer_user_id})
 
     def assign(self, repository, tenant_id, user_id, role):
         from porth_common.shared_content.assignments import Assignment
@@ -86,16 +90,22 @@ def test_ems_store_passes_porths_conformance_pack(case, table, monkeypatch):
 
 # ---- the two APIs, end to end ----------------------------------------------------------
 
-ALL = {"templates.read", "templates.write", "templates.share", "templates.adopt",
-       "glossary.read", "glossary.write", "glossary.guard"}
+APPROVE = {"glossary.approve.tenant", "glossary.approve.organisation", "glossary.approve.everyone"}
+WRITE = {"glossary.read", "glossary.write"}
+ALL = {"templates.read", "templates.write", "templates.share", "templates.adopt", *WRITE, *APPROVE}
+#: What Porth grants a tenant admin, and a platform admin, from the declaration.
+TENANT_ADMIN = ALL | {"glossary.appoint.tenant"}
+PLATFORM_ADMIN = {"glossary.read", "glossary.appoint.organisation", "glossary.appoint.everyone"}
 
 
-def _event(tenant, user, org="org-1", sharing=False, perms=ALL):
+def _event(tenant, user, org="org-1", sharing=False, perms=ALL, operator=False):
     ctx = {"tenant_id": tenant, "environment": "e-test", "user_id": user, "porth_user_id": user,
            "organization_id": org, "permissions": ",".join(sorted(perms)), "route_kind": "session",
            "surface": "sample-app:admin", "hatch": "identity-provider:auth0"}
     if sharing:
         ctx[SHARING_CONTEXT_KEY] = "1"
+    if operator:
+        ctx["platform_operator"] = "true"
     return ctx
 
 
@@ -115,8 +125,9 @@ def apis(table, monkeypatch):
             return asgi
         return TestClient(inject(app), headers={"host": "localhost"})
 
-    def as_(tenant, user, org="org-1", sharing=False, perms=ALL):
-        return client(sharing_app if sharing else owner_app, _event(tenant, user, org, sharing, perms))
+    def as_(tenant, user, org="org-1", sharing=False, perms=ALL, operator=False):
+        return client(sharing_app if sharing else owner_app,
+                      _event(tenant, user, org, sharing, perms, operator))
     return as_
 
 
@@ -167,69 +178,163 @@ def test_the_two_sides_refuse_each_others_requests():
         SharingDirector(event(_event("acme", "u1")))
 
 
-def test_a_tenant_admin_appoints_and_removes_their_own_tenants_guardians(apis):
-    """PORTH-722 (Richard 2026-12-18): a tenant admin, not a deploy-time steward."""
-    hq_admin = apis("hq", "admin", sharing=True)
-    acme_admin = apis("acme", "admin", sharing=True)
-    # someone without glossary.guard appoints nobody
-    clerk = apis("hq", "clerk", sharing=True, perms=ALL - {"glossary.guard"})
-    assert clerk.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "clerk"}).status_code == 403
-    # an admin appoints the first guardian, from their own tenant
-    assert hq_admin.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"}).status_code == 201
-    # another tenant's admin appoints their own people too, without being a guardian...
-    assert acme_admin.post("/shared/glossary/guardians", json={"tenant_id": "acme", "user_id": "g2"}).status_code == 201
-    # ...but not someone from another tenant
-    refused = acme_admin.post("/shared/glossary/guardians", json={"tenant_id": "globex", "user_id": "u9"})
-    assert refused.status_code == 409 and "appointer_not_a_holder" in refused.text
-    # a guardian appoints anyone
-    g1 = apis("hq", "g1", sharing=True)
-    assert g1.post("/shared/glossary/guardians", json={"tenant_id": "globex", "user_id": "u9"}).status_code == 201
-    # an admin removes their own tenant's guardian, not another tenant's
-    assert acme_admin.delete("/shared/glossary/guardians/hq/g1").status_code == 409
-    assert acme_admin.delete("/shared/glossary/guardians/acme/g2").status_code == 204
-    assert g1.delete("/shared/glossary/guardians/globex/u9").status_code == 204
-    # the glossary keeps its last guardian, whoever asks
-    last = hq_admin.delete("/shared/glossary/guardians/hq/g1")
-    assert last.status_code == 409 and "last_holder" in last.text
-    assert [(g["tenant_id"], g["user_id"]) for g in hq_admin.get("/shared/glossary/guardians/all").json()] == [("hq", "g1")]
+# ---- the glossary's approval path -------------------------------------------------------
 
 
-def test_a_proposed_term_promoted_by_a_guardian(apis):
-    hq = apis("hq", "g1", sharing=True)
-    assert hq.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"}).status_code == 201
-
-    acme = apis("acme", "u1")
-    term = acme.post("/sample/glossary/mine", json={"title": "Remittance advice", "body": "A note..."}).json()
-    assert apis("globex", "u2", sharing=True).get("/shared/glossary").json() == []
-    assert apis("globex", "u2").get(f"/sample/glossary/mine/{term['object_id']}").status_code == 404
-
-    acme.post(f"/sample/glossary/mine/{term['object_id']}/propose")
-    assert [t["object_id"] for t in hq.get("/shared/glossary/pending").json()] == [term["object_id"]]
-    assert apis("globex", "u2", sharing=True).get("/shared/glossary/pending").json() == []
-    assert apis("globex", "u2", sharing=True).post(
-        f"/shared/glossary/{term['object_id']}/promote").status_code == 404
-
-    root = hq.post(f"/shared/glossary/{term['object_id']}/promote").json()
-    assert root["source"] == term["object_id"] and root["owner_tenant_id"] is None
-    reader = apis("globex", "u2", sharing=True)
-    assert [t["title"] for t in reader.get("/shared/glossary").json()] == ["Remittance advice"]
-    # a reader cannot edit the root; a guardian can, and the old text is kept
-    assert reader.put(f"/shared/glossary/{root['object_id']}", json={"title": "x"}).status_code == 403
-    edited = hq.put(f"/shared/glossary/{root['object_id']}",
-                    json={"title": "Remittance advice", "body": "Better"}).json()
-    assert edited["body"] == "Better" and edited["history"][0]["body"] == "A note..."
+def _appoint(client, point, tenant, user, org=None):
+    return client.post("/shared/glossary/appointments",
+                       json={"point": point, "tenant_id": tenant, "user_id": user, "organization_id": org})
 
 
-def test_a_guardian_cannot_reach_a_private_term(apis):
-    """Security review 2026-12-16: the guardian role reached every object by id."""
-    hq = apis("hq", "g1", sharing=True)
-    hq.post("/shared/glossary/guardians", json={"tenant_id": "hq", "user_id": "g1"})
-    term = apis("acme", "u1").post("/sample/glossary/mine", json={"title": "Private", "body": "x"}).json()
+@pytest.fixture
+def path(apis):
+    """acme and globex share org-1; initech is in org-2. Approvers: a1 for acme's tenant
+    point (by acme's admin), o1 in globex for org-1, e1 in initech for every tenant (both
+    by a platform admin)."""
+    acme_admin = apis("acme", "admin", sharing=True, perms=TENANT_ADMIN)
+    assert _appoint(acme_admin, "tenant", "acme", "a1").status_code == 201
+    platform = apis("platform", "root", org=None, sharing=True, perms=PLATFORM_ADMIN, operator=True)
+    assert _appoint(platform, "organisation", "globex", "o1", "org-1").status_code == 201
+    assert _appoint(platform, "everyone", "initech", "e1", "org-2").status_code == 201
+    return {
+        "writer": apis("acme", "u1"), "writer_shared": apis("acme", "u1", sharing=True),
+        "colleague": apis("acme", "u2", sharing=True),
+        "a1": apis("acme", "a1", sharing=True),
+        "o1": apis("globex", "o1", sharing=True), "globex": apis("globex", "u3", sharing=True),
+        "e1": apis("initech", "e1", org="org-2", sharing=True),
+        "initech": apis("initech", "u4", org="org-2", sharing=True),
+        "acme_admin": acme_admin, "platform": platform,
+    }
+
+
+def _titles(client):
+    return [t["title"] for t in client.get("/shared/glossary").json()]
+
+
+def _desk(client):
+    return [(e["kind"], e["point"], e["term"]["title"]) for e in client.get("/shared/glossary/desk").json()]
+
+
+def test_a_term_travels_from_its_tenant_to_every_tenant(path):
+    w = path["writer"]
+    term = w.post("/sample/glossary/mine", json={"title": "Remittance advice", "body": "A note"}).json()
     oid = term["object_id"]
-    assert hq.get(f"/shared/glossary/{oid}").status_code == 404
-    assert hq.put(f"/shared/glossary/{oid}", json={"title": "y"}).status_code == 404
-    assert hq.delete(f"/shared/glossary/{oid}").status_code == 404
-    assert hq.post(f"/shared/glossary/{oid}/promote").status_code == 404
+    assert term["status"]["waiting_at"] == ["tenant"] and term["owner_tenant_id"] == "acme"
+    # Waiting: its writer and acme's approver see it; acme's other users do not.
+    assert [t["title"] for t in w.get("/sample/glossary/mine").json()] == ["Remittance advice"]
+    assert _titles(path["colleague"]) == []
+    assert path["colleague"].get(f"/shared/glossary/{oid}").status_code in (403, 404)
+    assert _desk(path["a1"]) == [("proposal", "tenant", "Remittance advice")]
+    assert _desk(path["o1"]) == [] and _desk(path["e1"]) == []
+    # Approved for the tenant: acme reads it, nobody else.
+    assert path["a1"].post(f"/shared/glossary/{oid}/approve", json={"point": "tenant"}).status_code == 200
+    assert _titles(path["colleague"]) == ["Remittance advice"]
+    assert _titles(path["globex"]) == [] and _titles(path["initech"]) == []
+    # Out of order is refused: every tenant before the organisation.
+    refused = w.post(f"/sample/glossary/mine/{oid}/propose", json={"point": "everyone"})
+    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "out_of_order"
+    # The organisation: globex's organisation approver decides; initech's every-tenant
+    # approver is not the organisation's.
+    assert w.post(f"/sample/glossary/mine/{oid}/propose", json={"point": "organisation"}).status_code == 200
+    assert _desk(path["o1"]) == [("proposal", "organisation", "Remittance advice")]
+    assert path["e1"].post(f"/shared/glossary/{oid}/approve", json={"point": "organisation"}).status_code in (403, 404)
+    assert path["o1"].post(f"/shared/glossary/{oid}/approve", json={"point": "organisation"}).status_code == 200
+    assert _titles(path["globex"]) == ["Remittance advice"] and _titles(path["initech"]) == []
+    # Every tenant: the organisation's approver proposes it on, initech's approver decides.
+    assert path["o1"].post(f"/shared/glossary/{oid}/propose", json={"point": "everyone"}).status_code == 200
+    assert _desk(path["e1"]) == [("proposal", "everyone", "Remittance advice")]
+    assert path["e1"].post(f"/shared/glossary/{oid}/approve", json={"point": "everyone"}).status_code == 200
+    assert _titles(path["initech"]) == ["Remittance advice"]
+    # One row throughout, still acme's.
+    final = w.get(f"/sample/glossary/mine/{oid}").json()
+    assert final["owner_tenant_id"] == "acme"
+    assert final["status"]["approved"] == ["tenant", "organisation", "everyone"]
+
+
+def test_a_term_sent_back_carries_its_reason_to_the_writer(path):
+    w = path["writer"]
+    oid = w.post("/sample/glossary/mine", json={"title": "Accrual", "body": "?"}).json()["object_id"]
+    # Only the tenant point's approver may send it back.
+    assert path["o1"].post(f"/shared/glossary/{oid}/decline",
+                           json={"point": "tenant", "reason": "no"}).status_code in (403, 404)
+    sent = path["a1"].post(f"/shared/glossary/{oid}/decline",
+                           json={"point": "tenant", "reason": "Say what it is accrued against"})
+    assert sent.status_code == 200
+    mine = w.get("/sample/glossary/mine").json()[0]
+    assert mine["status"]["waiting_at"] == []
+    assert mine["status"]["sent_back"]["reason"] == "Say what it is accrued against"
+    assert _desk(path["a1"]) == []
+    # The writer edits it and proposes it again.
+    assert w.put(f"/sample/glossary/mine/{oid}",
+                 json={"title": "Accrual", "body": "Accrued against a period"}).status_code == 200
+    again = w.post(f"/sample/glossary/mine/{oid}/propose", json={"point": "tenant"}).json()
+    assert again["status"]["waiting_at"] == ["tenant"] and again["status"]["sent_back"] is None
+
+
+def test_a_change_to_a_term_others_read_waits_for_its_widest_point(path):
+    w = path["writer"]
+    oid = w.post("/sample/glossary/mine", json={"title": "Dunning", "body": "Old"}).json()["object_id"]
+    path["a1"].post(f"/shared/glossary/{oid}/approve", json={"point": "tenant"})
+    # The writer no longer edits it in place: others read it.
+    refused = w.put(f"/sample/glossary/mine/{oid}", json={"title": "Dunning", "body": "New"})
+    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "already_approved"
+    assert w.delete(f"/sample/glossary/mine/{oid}").status_code == 409
+    # Anyone who reads it suggests a change; readers see the current text meanwhile.
+    s = path["colleague"].post(f"/shared/glossary/{oid}/suggestions",
+                               json={"title": "Dunning", "body": "New"}).json()
+    assert [t["body"] for t in path["colleague"].get("/shared/glossary").json()] == ["Old"]
+    assert [x["id"] for x in path["colleague"].get(f"/shared/glossary/{oid}").json()["my_suggestions"]] == [s["id"]]
+    assert _desk(path["a1"]) == [("change", "tenant", "Dunning")]
+    # The term's widest point is the tenant, so organisation approvers do not decide it.
+    assert path["o1"].post(f"/shared/glossary/{oid}/suggestions/{s['id']}/accept").status_code in (403, 404)
+    accepted = path["a1"].post(f"/shared/glossary/{oid}/suggestions/{s['id']}/accept").json()
+    assert accepted["body"] == "New" and accepted["history"][-1]["body"] == "Old"
+    # A second suggestion, sent back: the person who made it reads why.
+    s2 = path["colleague"].post(f"/shared/glossary/{oid}/suggestions",
+                                json={"title": "Dunning", "body": "Worse"}).json()
+    path["a1"].post(f"/shared/glossary/{oid}/suggestions/{s2['id']}/decline", json={"reason": "Too vague"})
+    seen = path["colleague"].get(f"/shared/glossary/{oid}").json()
+    assert seen["my_suggestions"] == [] and seen["my_returned"][0]["reason"] == "Too vague"
+    assert path["writer_shared"].get(f"/shared/glossary/{oid}").json()["my_returned"] == []
+
+
+def test_a_withdrawn_term_is_its_writers_alone(path):
+    w = path["writer"]
+    oid = w.post("/sample/glossary/mine", json={"title": "Private", "body": "x"}).json()["object_id"]
+    assert w.post(f"/sample/glossary/mine/{oid}/withdraw", json={"point": "tenant"}).status_code == 200
+    assert path["a1"].get(f"/shared/glossary/{oid}").status_code in (403, 404)
+    assert path["a1"].post(f"/shared/glossary/{oid}/approve", json={"point": "tenant"}).status_code in (403, 404)
+    assert _desk(path["a1"]) == []
+    # Nothing waits there any more, so it cannot be withdrawn twice.
+    assert w.post(f"/sample/glossary/mine/{oid}/withdraw", json={"point": "tenant"}).status_code == 409
+    assert w.delete(f"/sample/glossary/mine/{oid}").status_code == 204
+
+
+def test_appointments_follow_the_points_permission_and_reach(path):
+    acme_admin, platform = path["acme_admin"], path["platform"]
+    # A tenant admin appoints in their own tenant only, and only at the tenant point.
+    out = _appoint(acme_admin, "tenant", "globex", "u9")
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointee_out_of_reach"
+    out = _appoint(acme_admin, "organisation", "acme", "u9")
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointer_lacks_permission"
+    # Someone holding no appointment permission appoints nobody.
+    out = _appoint(path["colleague"], "tenant", "acme", "u2")
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointer_lacks_permission"
+    # A tenant admin sees their own tenant's appointees; a platform admin sees every point's.
+    mine = acme_admin.get("/shared/glossary/appointments").json()
+    assert [(r["point"], r["tenant_id"], r["user_id"]) for r in mine] == [("tenant", "acme", "a1")]
+    listed = platform.get("/shared/glossary/appointments").json()
+    assert [(r["point"], r["tenant_id"], r.get("organization_id")) for r in listed] == \
+        [("organisation", "globex", "org-1"), ("everyone", "initech", "org-2")]
+    me = path["a1"].get("/shared/glossary/me").json()
+    assert me["approves"] == ["tenant"] and me["appoints"] == []
+    assert acme_admin.get("/shared/glossary/me").json()["appoints"] == ["tenant"]
+    # A point keeps its last approver; with a second one, either may go.
+    last = acme_admin.delete("/shared/glossary/appointments/tenant/acme/a1")
+    assert last.status_code == 409 and "last_holder" in last.text
+    assert _appoint(acme_admin, "tenant", "acme", "a2").status_code == 201
+    assert acme_admin.delete("/shared/glossary/appointments/tenant/acme/a1").status_code == 204
+    assert platform.delete("/shared/glossary/appointments/everyone/initech/e1").status_code == 409
 
 
 def test_every_204_route_answers_with_an_empty_response():

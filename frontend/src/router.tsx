@@ -18,6 +18,7 @@ import APPage from './pages/APPage'
 import ApprovalsPage from './pages/ApprovalsPage'
 import TemplatesPage from './pages/TemplatesPage'
 import GlossaryPage from './pages/GlossaryPage'
+import GlossaryApproversPage from './pages/GlossaryApproversPage'
 import UnauthorizedPage from './pages/UnauthorizedPage'
 import OrganizationsPage from './pages/OrganizationsPage'
 import TenantsPage from './pages/TenantsPage'
@@ -115,6 +116,7 @@ export const router = createBrowserRouter([
             ],
           },
           { path: 'surfaces', element: <SurfacesPage /> },
+          { path: 'glossary-approvers', element: <GlossaryApproversPage /> },
           // legacy redirect
           { path: 'organizations', element: <OrganizationsPage /> },
           { path: 'organizations/:orgId/tenants', element: <Navigate to="/admin/platform/tenants" replace /> },

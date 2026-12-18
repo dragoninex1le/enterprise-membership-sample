@@ -37,7 +37,10 @@
       "templates.read",
       "templates.share",
       "glossary.read",
-      "glossary.write"
+      "glossary.write",
+      "glossary.approve.tenant",
+      "glossary.approve.organisation",
+      "glossary.approve.everyone"
     ],
     "supplier": [
       "supplier.invoices.submit",

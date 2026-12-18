@@ -45,6 +45,10 @@ def _enforced() -> set[str]:
     for repo in _declaration().get("repositories", []):
         for object_type in repo["object_types"]:
             keys |= {a["permission"] for a in object_type["actions"]}
+        # An approval point's appointment permission, by Porth's appointment rule
+        # (porth_common.shared_content.assignments) on every appoint and removal.
+        keys |= {t["appoint_permission"] for t in repo.get("tributaries", [])
+                 if t.get("appoint_permission")}
     return keys
 
 

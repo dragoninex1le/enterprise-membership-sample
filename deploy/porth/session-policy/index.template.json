@@ -47,7 +47,8 @@
     },
     "api-{{ENV_SLOT}}:/shared": {
       "role_types": [
-        "tenant"
+        "tenant",
+        "platform-admin"
       ],
       "surfaces": [
         "sample-app:admin"

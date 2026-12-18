@@ -114,11 +114,52 @@
       "sort_order": 20
     },
     {
-      "key": "glossary.guard",
-      "display_name": "Guard the shared glossary",
+      "key": "glossary.approve.tenant",
+      "display_name": "Approve glossary terms for their own tenant",
       "category": "Glossary",
       "admin_role": "tenant-admin",
-      "sort_order": 30
+      "sort_order": 30,
+      "description": "Approve or send back terms waiting at the tenant point, once appointed there."
+    },
+    {
+      "key": "glossary.approve.organisation",
+      "display_name": "Approve glossary terms for the organisation",
+      "category": "Glossary",
+      "admin_role": "tenant-admin",
+      "sort_order": 31,
+      "description": "Approve or send back terms waiting at the organisation point, once appointed there."
+    },
+    {
+      "key": "glossary.approve.everyone",
+      "display_name": "Approve glossary terms for every tenant",
+      "category": "Glossary",
+      "admin_role": "tenant-admin",
+      "sort_order": 32,
+      "description": "Approve or send back terms waiting at the every-tenant point, once appointed there."
+    },
+    {
+      "key": "glossary.appoint.tenant",
+      "display_name": "Appoint a tenant's glossary approvers",
+      "category": "Glossary",
+      "admin_role": "tenant-admin",
+      "sort_order": 40,
+      "description": "Appoint and remove the people who approve terms at the tenant point, in your own tenant."
+    },
+    {
+      "key": "glossary.appoint.organisation",
+      "display_name": "Appoint organisation glossary approvers",
+      "category": "Glossary",
+      "admin_role": "platform-admin",
+      "sort_order": 41,
+      "description": "Appoint and remove the people who approve terms at the organisation point."
+    },
+    {
+      "key": "glossary.appoint.everyone",
+      "display_name": "Appoint every-tenant glossary approvers",
+      "category": "Glossary",
+      "admin_role": "platform-admin",
+      "sort_order": 42,
+      "description": "Appoint and remove the people who approve terms at the every-tenant point."
     },
     {
       "key": "storefront.read",
@@ -148,7 +189,12 @@
         "templates.adopt",
         "glossary.read",
         "glossary.write",
-        "glossary.guard"
+        "glossary.approve.tenant",
+        "glossary.approve.organisation",
+        "glossary.approve.everyone",
+        "glossary.appoint.tenant",
+        "glossary.appoint.organisation",
+        "glossary.appoint.everyone"
       ],
       "hatches": [
         {
@@ -321,15 +367,37 @@
       "display_name": "Glossary",
       "shape": "shared-root",
       "assigned_roles": [
+        "tenant-guardian",
+        "organisation-guardian",
         "guardian"
       ],
       "tributaries": [
         {
-          "key": "each-tenant",
+          "key": "tenant",
+          "bit": 1,
+          "audience": "tenant",
+          "requires_approval": true,
+          "approved_by": "tenant-guardian",
+          "appoint_permission": "glossary.appoint.tenant"
+        },
+        {
+          "key": "organisation",
+          "bit": 2,
+          "audience": "organisation",
+          "requires_approval": true,
+          "after": "tenant",
+          "approved_by": "organisation-guardian",
+          "appoint_permission": "glossary.appoint.organisation"
+        },
+        {
+          "key": "everyone",
           "bit": 0,
           "audience": "each-tenant",
           "additions": true,
-          "requires_approval": true
+          "requires_approval": true,
+          "after": "organisation",
+          "approved_by": "guardian",
+          "appoint_permission": "glossary.appoint.everyone"
         }
       ],
       "object_types": [
@@ -342,8 +410,10 @@
               "bit": 0,
               "permission": "glossary.read",
               "object_roles": [
-                "owner",
+                "writer",
                 "audience",
+                "tenant-guardian",
+                "organisation-guardian",
                 "guardian"
               ]
             },
@@ -352,34 +422,119 @@
               "bit": 1,
               "permission": "glossary.write",
               "object_roles": [
-                "owner",
-                "guardian"
+                "writer"
               ]
             },
             {
-              "key": "propose",
+              "key": "propose-tenant",
+              "bit": 5,
+              "permission": "glossary.write",
+              "object_roles": [
+                "writer"
+              ],
+              "moves": "share",
+              "tributary": "tenant"
+            },
+            {
+              "key": "propose-organisation",
+              "bit": 7,
+              "permission": "glossary.write",
+              "object_roles": [
+                "writer",
+                "tenant-guardian"
+              ],
+              "moves": "share",
+              "tributary": "organisation"
+            },
+            {
+              "key": "propose-everyone",
               "bit": 2,
               "permission": "glossary.write",
               "object_roles": [
-                "owner"
+                "writer",
+                "organisation-guardian"
               ],
               "moves": "share",
-              "tributary": "each-tenant"
+              "tributary": "everyone"
             },
             {
               "key": "withdraw",
               "bit": 3,
               "permission": "glossary.write",
               "object_roles": [
-                "owner"
+                "writer"
               ],
               "moves": "unshare"
             },
             {
-              "key": "promote",
-              "bit": 4,
-              "permission": "glossary.guard",
+              "key": "approve-tenant",
+              "bit": 8,
+              "permission": "glossary.approve.tenant",
               "object_roles": [
+                "tenant-guardian"
+              ],
+              "moves": "approve",
+              "tributary": "tenant"
+            },
+            {
+              "key": "approve-organisation",
+              "bit": 9,
+              "permission": "glossary.approve.organisation",
+              "object_roles": [
+                "organisation-guardian"
+              ],
+              "moves": "approve",
+              "tributary": "organisation"
+            },
+            {
+              "key": "approve-everyone",
+              "bit": 4,
+              "permission": "glossary.approve.everyone",
+              "object_roles": [
+                "guardian"
+              ],
+              "moves": "approve",
+              "tributary": "everyone"
+            },
+            {
+              "key": "decline-tenant",
+              "bit": 10,
+              "permission": "glossary.approve.tenant",
+              "object_roles": [
+                "tenant-guardian"
+              ],
+              "moves": "decline",
+              "tributary": "tenant"
+            },
+            {
+              "key": "decline-organisation",
+              "bit": 11,
+              "permission": "glossary.approve.organisation",
+              "object_roles": [
+                "organisation-guardian"
+              ],
+              "moves": "decline",
+              "tributary": "organisation"
+            },
+            {
+              "key": "decline-everyone",
+              "bit": 12,
+              "permission": "glossary.approve.everyone",
+              "object_roles": [
+                "guardian"
+              ],
+              "moves": "decline",
+              "tributary": "everyone"
+            },
+            {
+              "key": "suggest",
+              "bit": 13,
+              "permission": "glossary.write",
+              "object_roles": [
+                "writer",
+                "audience",
+                "tenant-guardian",
+                "organisation-guardian",
                 "guardian"
               ]
             },
@@ -388,7 +543,7 @@
               "bit": 6,
               "permission": "glossary.write",
               "object_roles": [
-                "owner",
+                "writer",
                 "guardian"
               ],
               "moves": "delete"
