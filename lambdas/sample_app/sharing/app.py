@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 from pydantic import BaseModel
@@ -194,7 +194,9 @@ def promote(object_id: str, ctx=Depends(context)) -> dict:
     return sc.describe(G_REPO, root)
 
 
-@glossary.delete("/{object_id}", status_code=204)
+# response_model=None, response_class=Response: FastAPI 0.111 (the Lambda's pin) reads
+# `-> None` under `from __future__ import annotations` as a response model and refuses a 204.
+@glossary.delete("/{object_id}", status_code=204, response_model=None, response_class=Response)
 def delete_root_term(object_id: str, ctx=Depends(context)) -> None:
     store, caller, _ = ctx
     sc.require(store, caller, G_REPO, G_TYPE, "delete", object_id)
@@ -238,7 +240,10 @@ def appoint(body: GuardianBody, ctx=Depends(context)) -> dict:
     return asdict(a)
 
 
-@glossary.delete("/guardians/{tenant_id}/{user_id}", status_code=204)
+# response_model=None, response_class=Response: FastAPI 0.111 (the Lambda's pin) reads
+# `-> None` under `from __future__ import annotations` as a response model and refuses a 204.
+@glossary.delete("/guardians/{tenant_id}/{user_id}", status_code=204, response_model=None,
+                 response_class=Response)
 def end_assignment(tenant_id: str, user_id: str, ctx=Depends(context)) -> None:
     store, caller, _ = ctx
     _guard(caller)

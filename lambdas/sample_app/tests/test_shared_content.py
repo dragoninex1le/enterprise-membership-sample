@@ -220,8 +220,10 @@ def test_every_204_route_answers_with_an_empty_response():
     from starlette.responses import Response
 
     from sample_app import handler
+    from sample_app.sharing import app as sharing
 
-    no_content = [r for r in handler.app.routes if isinstance(r, APIRoute) and r.status_code == 204]
-    assert no_content, "the deletes no longer answer 204; update this test"
+    routes = [*handler.app.routes, *sharing.app.routes]
+    no_content = [r for r in routes if isinstance(r, APIRoute) and r.status_code == 204]
+    assert len(no_content) >= 4, "the deletes no longer answer 204; update this test"
     wrong = [r.path for r in no_content if r.response_model or r.response_class is not Response]
     assert not wrong, f"204 routes without response_model=None, response_class=Response: {wrong}"
