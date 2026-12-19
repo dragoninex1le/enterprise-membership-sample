@@ -3,8 +3,10 @@ import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
 import { usersApi } from '../api/users'
 import { errorText, sharingAvailable } from '../api/shared'
-import { glossaryApi, POINT_LABEL, POINTS, type Appointment, type GlossaryMe, type Point } from '../api/glossary'
+import { glossaryApi, POINT_LABEL, POINTS, type Appointment, type Point } from '../api/glossary'
 import type { Organization, Tenant, User } from '../api/types'
+import { usePorthContext } from '../context/PorthContext'
+import { PERMISSIONS } from '../constants'
 
 // The glossary's approvers, for a platform admin (PORTH-722). A term is added to the
 // shared glossary through three approval points: its tenant, its organisation, every
@@ -19,12 +21,25 @@ const EXPLAIN: Record<Point, string> = {
   everyone: 'approves terms for every tenant: the shared glossary',
 }
 
+// The permission that lets someone appoint at each point (permissions.json, the
+// glossary repository's tributaries).
+const APPOINT: Record<Point, string> = {
+  tenant: PERMISSIONS.GLOSSARY_APPOINT_TENANT,
+  organisation: PERMISSIONS.GLOSSARY_APPOINT_ORGANISATION,
+  everyone: PERMISSIONS.GLOSSARY_APPOINT_EVERYONE,
+}
+
 function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
 }
 
 export default function GlossaryApproversPage() {
-  const [me, setMe] = useState<GlossaryMe | null>(null)
+  // Where this person may appoint, from the permissions the app already holds, so
+  // the form shows without waiting on the sharing service (a cold start there costs
+  // seconds). The sharing service still decides every appointment.
+  const { currentUser } = usePorthContext()
+  const perms = currentUser?.permissions ?? []
+  const appoints = POINTS.filter(p => perms.includes(APPOINT[p]))
   const [rows, setRows] = useState<Appointment[]>([])
   const [orgs, setOrgs] = useState<Organization[]>([])
   const [tenants, setTenants] = useState<Tenant[]>([])
@@ -37,7 +52,6 @@ export default function GlossaryApproversPage() {
 
   function load() {
     setError(null)
-    glossaryApi.me().then(setMe).catch(fail)
     glossaryApi.appointments().then(setRows).catch(fail)
   }
 
@@ -70,6 +84,9 @@ export default function GlossaryApproversPage() {
   }
   const tenantName = (id: string) => tenants.find(t => t.tenant_id === id)?.display_name ?? id
   const orgName = (id?: string | null) => orgs.find(o => o.id === id)?.name ?? id ?? ''
+  // Porth keeps an organisation once its last tenant leaves (it has no delete), so
+  // offer only those with an active tenant to appoint from.
+  const orgsWithTenants = orgs.filter(o => tenants.some(t => t.org_id === o.id))
 
   const choices = useMemo(() => (people[form.tenant] ?? []).filter(
     u => !rows.some(r => r.point === form.point && r.tenant_id === form.tenant && r.user_id === u.id),
@@ -101,7 +118,7 @@ export default function GlossaryApproversPage() {
                     <td className="py-1.5 text-gray-500">{tenantName(r.tenant_id)}</td>
                     <td className="py-1.5 text-gray-500">{orgName(r.organization_id)}</td>
                     <td className="py-1.5 text-right">
-                      {me?.appoints.includes(point) && <button className={btn} onClick={() => glossaryApi.endAppointment(r).then(load).catch(fail)}>Remove</button>}
+                      {appoints.includes(point) && <button className={btn} onClick={() => glossaryApi.endAppointment(r).then(load).catch(fail)}>Remove</button>}
                     </td>
                   </tr>
                 ))}
@@ -112,7 +129,7 @@ export default function GlossaryApproversPage() {
         )
       })}
 
-      {me && me.appoints.length > 0 && (
+      {appoints.length > 0 && (
         <form className="space-y-2 rounded-lg border border-gray-200 bg-white p-4" onSubmit={e => {
           e.preventDefault()
           if (!form.point) return
@@ -123,11 +140,11 @@ export default function GlossaryApproversPage() {
           <div className="flex flex-wrap gap-2">
             <select aria-label="Point" value={form.point} onChange={e => setForm({ ...form, point: e.target.value as Point, user: '' })} className="rounded-md border-gray-300 text-sm">
               <option value="">For…</option>
-              {me.appoints.map(p => <option key={p} value={p}>{POINT_LABEL[p]}</option>)}
+              {appoints.map(p => <option key={p} value={p}>{POINT_LABEL[p]}</option>)}
             </select>
             <select aria-label="Organisation" value={form.org} onChange={e => setForm({ ...form, org: e.target.value, tenant: '', user: '' })} className="rounded-md border-gray-300 text-sm">
               <option value="">Organisation…</option>
-              {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+              {orgsWithTenants.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
             </select>
             <select aria-label="Tenant" value={form.tenant} disabled={!form.org} onChange={e => setForm({ ...form, tenant: e.target.value, user: '' })} className="rounded-md border-gray-300 text-sm">
               <option value="">Tenant…</option>

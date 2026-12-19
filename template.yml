@@ -1799,7 +1799,10 @@ Resources:
       Handler: sample_app.sharing.app.handler
       Runtime: python3.12
       Timeout: 30
-      MemorySize: 256
+      # 1 GB for the CPU, not the memory (it uses ~140 MB): only the glossary and
+      # invoice-template pages call this, so most visits meet a cold start, and at
+      # 256 MB that start (~3 s) and the first request (~1.9 s) are CPU-bound.
+      MemorySize: 1024
       Environment:
         Variables:
           EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
