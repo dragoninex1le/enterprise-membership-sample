@@ -97,6 +97,8 @@ catalogue. Permissions are no longer registered under the tenant.
 - The org must exist — seed it as `porth-org` first — and the tenant must not. Nothing is
   overwritten.
 - The same dataset again is `unchanged`; a different one is refused until the first is torn down.
+  For `porth-tenant`, another version of the same dataset updates its tenants in place, moving a
+  tenant to another org included; the dataset stays owned by the run that first seeded it (PRF-22).
 - A ledger in **prawf's own audit table** (`prawf-adapter-audit`, never one of Porth's) records every
   write *before* it is made, so `teardown` — by run id — removes a half-finished seed as surely as a
   finished one. It also records which dataset each entity carries. A test tool's bookkeeping does not

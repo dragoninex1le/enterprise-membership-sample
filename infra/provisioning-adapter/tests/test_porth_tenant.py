@@ -310,8 +310,138 @@ def test_the_same_dataset_again_is_unchanged_and_writes_nothing(porth):
 
 def test_a_different_dataset_on_a_seeded_entity_is_refused(porth):
     call("seed", {"dataset": ems_test()})
-    response = call("seed", {"dataset": ems_test(version="1.1.0")}, run_id="run-seed-2")
+    before = rows()
+    other = signed({**ems_test(), "id": "ems.someone-else"})
+    response = call("seed", {"dataset": other}, run_id="run-seed-2")
     assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
+    assert rows() == before
+
+
+def test_the_same_version_with_other_content_is_refused(porth):
+    call("seed", {"dataset": ems_test()})
+    before = rows()
+    response = call("seed", {"dataset": ems_test(tenant_tier="sandbox")}, run_id="run-seed-2")
+    assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
+    assert rows() == before
+
+
+# ---------------------------------------------------------------- another version (PRF-22)
+
+OTHER_ORG_ID = "5c1f0a9e-2b7d-4e3a-9c61-7d2e8f4b1a30"
+
+
+def other_org(slug="ems-test", name="EMS Test"):
+    """A second org in the slot, as Porth writes one."""
+    boto3.resource("dynamodb").Table(TABLES["tenants"]).put_item(Item={
+        "PK": f"ENV#{SLOT}#ORG#{OTHER_ORG_ID}", "SK": "METADATA", "gsi1pk": f"ENV#{SLOT}#ORG_SLUG#{slug}",
+        "gsi1sk": "METADATA", "id": OTHER_ORG_ID, "name": name, "slug": slug, "status": "active",
+        "created_at": "x", "updated_at": "x"})
+
+
+def two(version="1.0.0", ids=("ems-dau", "ems-tri"), **attributes) -> dict:
+    attrs = {"tenant_tier": "development", "org": "ems", "admin_role_source_key": "tenant-admin", **attributes}
+    return signed({
+        "id": "ems.ems-dau-tri", "version": version, "form": "enumerated",
+        "resources": [{"type": "tenant", "alias": tid, "spec": {"display_name": tid.upper(), "attributes": attrs}}
+                      for tid in ids],
+    })
+
+
+def test_another_version_changes_the_tenant_in_place_and_stays_the_seeding_runs(porth):
+    call("seed", {"dataset": ems_test()})
+    keys = rows()
+    porth["published"]()
+    response = call("seed", {"dataset": ems_test(version="1.1.0", tenant_tier="sandbox")}, run_id="run-seed-2")
+    assert response["outcome"] == "ok", response
+    (handle,) = response["results"]
+    assert (handle["outcome"], handle["labels"]) == ("updated", {"run_id": "run-seed-1"})
+    assert rows() == keys, "the same rows, changed in place"
+    tenants, _, _ = repos()
+    assert tenants.get_by_id("ems-test").tenant_tier == "sandbox"
+    assert {"Tenant.updated", "tenant.updated"} <= set(porth["published"]())
+    again = call("seed", {"dataset": ems_test(version="1.1.0", tenant_tier="sandbox")}, run_id="run-seed-3")
+    assert again["results"][0]["outcome"] == "unchanged"
+
+
+def test_another_version_moves_a_tenant_to_another_org_and_keeps_what_is_under_it(porth):
+    other_org()
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    keys = rows()
+    tenants, roles, _ = repos()
+    role_ids = {r.id for r in roles.list_roles("ems-test")}
+    response = call("seed", {"dataset": ems_test(version="1.1.0", org="ems-test", idp_config_override=IDP)},
+                    run_id="run-seed-2")
+    assert response["outcome"] == "ok", response
+    assert response["results"][0]["outcome"] == "updated"
+    assert any("org EMS -> EMS Test" in m for m in response["diagnostics"]["messages"]), response
+    moved = tenants.get_by_id("ems-test")
+    assert (moved.org_id, moved.org_name) == (OTHER_ORG_ID, "EMS Test")
+    assert [t.tenant_id for t in tenants.list_by_org(OTHER_ORG_ID)] == ["ems-test"]
+    assert "ems-test" not in [t.tenant_id for t in tenants.list_by_org(ORG_ID)]
+    assert rows() == keys, "the same rows: the tenant row recreated, its IdP and roles where they were"
+    assert {r.id for r in roles.list_roles("ems-test")} == role_ids
+    assert moved.idp_config_override is not None
+
+    # Still the seeding run's: its teardown takes the moved tenant with it.
+    call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
+    assert tenants.get_by_id("ems-test") is None
+
+
+def test_a_tenant_whose_row_holds_more_than_create_writes_is_not_moved(porth):
+    other_org()
+    call("seed", {"dataset": ems_test()})
+    boto3.resource("dynamodb").Table(TABLES["tenants"]).update_item(
+        Key={"PK": f"ENV#{SLOT}#TENANT#ems-test", "SK": "METADATA"},
+        UpdateExpression="SET #s = :s", ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":s": "suspended"})
+    before = rows()
+    response = call("seed", {"dataset": ems_test(version="1.1.0", org="ems-test")}, run_id="run-seed-2")
+    assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
+    assert "suspended" in response["diagnostics"]["messages"][0]
+    assert rows() == before
+
+
+def test_another_version_adds_and_removes_tenants_and_teardown_still_takes_all(porth):
+    before = rows()
+    call("seed", {"dataset": two()})
+    response = call("seed", {"dataset": two(version="1.1.0", ids=("ems-dau", "ems-pen"))}, run_id="run-seed-2")
+    assert response["outcome"] == "ok", response
+    assert {h["alias"]: h["outcome"] for h in response["results"]} == {"ems-dau": "unchanged", "ems-pen": "created"}
+    assert all(h["labels"] == {"run_id": "run-seed-1"} for h in response["results"])
+    tenants, _, _ = repos()
+    assert tenants.get_by_id("ems-tri") is None
+    assert not any("TENANT#ems-tri" in str(pk) for _, pk, _ in rows())
+    assert tenants.get_by_id("ems-pen") is not None
+    call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
+    assert rows() == before
+
+
+def test_another_version_never_touches_a_tenant_the_dataset_did_not_write(porth):
+    boto3.resource("dynamodb").Table(TABLES["tenants"]).put_item(Item={
+        "PK": f"ENV#{SLOT}#TENANT#ems-tri", "SK": "METADATA", "tenant_id": "ems-tri", "org_id": ORG_ID,
+        "display_name": "Someone else's", "tenant_tier": "sandbox", "status": "active",
+        "created_at": "x", "updated_at": "x"})
+    call("seed", {"dataset": two(ids=("ems-dau",))})
+    before = rows()
+    response = call("seed", {"dataset": two(version="1.1.0")}, run_id="run-seed-2")
+    assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
+    assert rows() == before
+    tenants, _, _ = repos()
+    assert tenants.get_by_id("ems-tri").display_name == "Someone else's"
+
+
+def test_another_version_as_a_dry_run_writes_nothing_and_says_what_it_would_do(porth):
+    other_org()
+    call("seed", {"dataset": two()})
+    before = rows()
+    porth["published"]()
+    response = call("seed", {"dataset": two(version="1.1.0", org="ems-test")}, run_id="run-seed-2", dry_run=True)
+    assert response["outcome"] == "ok", response
+    assert {h["outcome"] for h in response["results"]} == {"updated"}
+    assert rows() == before
+    assert porth["published"]() == []
+    applied = call("seed", {"dataset": two(version="1.1.0", org="ems-test")}, run_id="run-seed-2")
+    assert {h["outcome"] for h in applied["results"]} == {"updated"}
 
 
 def test_an_existing_tenant_is_never_overwritten(porth):
