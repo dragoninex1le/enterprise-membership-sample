@@ -56,16 +56,20 @@ _KEY = None
 
 def supplierlink_key():
     """SupplierLink's public key, from EMS's settings table (component ems-supplierlink,
-    item supplierlink.public_key, this environment's), read once per container."""
+    item supplierlink.public_key, this environment's), read once per container.
+
+    Loaded by name, never the whole component: the component also holds the simulator's
+    sealed private key, and estyn-settings opens every sealed item it loads, which needs
+    the table's key secret. The portal never holds that (PORTH-755)."""
     global _KEY
     if _KEY is None:
         import estyn_settings
 
-        from supplier_portal.supplierlink_keys import COMPONENT, PUBLIC_KEY
+        from supplier_portal.supplierlink_keys import PUBLIC_KEY
 
         environment = os.environ["ENVIRONMENT_SLOT"]
         handle = estyn_settings.connect_from_env(environments=[environment])
-        handle.load(component=COMPONENT)
+        handle.load(names=[PUBLIC_KEY])
         pem = handle.get_str(PUBLIC_KEY, environment=environment)
         if not pem:
             raise LookupError(f"no {PUBLIC_KEY} for {environment}")

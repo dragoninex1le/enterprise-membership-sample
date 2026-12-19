@@ -72,3 +72,23 @@ def test_environments_come_as_a_list_or_the_installs_json(given, names):
 def test_no_environments_is_refused():
     with pytest.raises(ValueError):
         keys.environments_from(" , ")
+
+
+def test_the_portal_reads_its_public_key_without_the_tables_key(store, monkeypatch):
+    """PORTH-755: the portal holds no key secret, and the component it reads from also
+    holds the simulator's sealed private key. It must still read its public key."""
+    from supplier_portal import web
+
+    _install(store, "porth-dau")
+    no_key = estyn_settings.Keys.memory()  # never given the table's key, like the portal
+    monkeypatch.setenv("ENVIRONMENT_SLOT", "porth-dau")
+    monkeypatch.setattr(estyn_settings, "connect_from_env",
+                        lambda *, environments=None: estyn_settings.Settings.connect(
+                            store, no_key, environments=environments))
+    monkeypatch.setattr(web, "_KEY", None)
+    assert web.supplierlink_key() is not None
+
+    # The whole component is what it must not load: that opens the sealed private key.
+    whole = estyn_settings.Settings.connect(store, no_key, environments=["porth-dau"])
+    with pytest.raises(estyn_settings.SettingsError):
+        whole.load(component=keys.COMPONENT)
