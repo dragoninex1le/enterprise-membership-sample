@@ -1,4 +1,4 @@
-"""`porth-tenant` - seed (PRF-12) and teardown (PRF-15).
+"""`porth-tenant` - seed (PRF-12), teardown (PRF-15), and another version of a seeded dataset (PRF-22).
 
 **What a seeded tenant is.** What Porth writes when a tenant is added to an existing organisation
 (`PUT /tenants/`), using Porth's own code for every write (porth-common 0.0.21, Porth 0.4.10):
@@ -30,6 +30,13 @@ EMS runs shipped; when a Porth change affects what a seed writes, the pin moves 
 **It adds tenants; it never takes one over.** The organisation must already exist - Porth 0.3.1 had
 no way to create one alone - and the tenant must not. An existing tenant was not written by this
 dataset, and overwriting it would destroy someone else's state, so it is refused, not adopted.
+
+**Another version of the same dataset updates in place** (Richard, 2026-12-18). The tenants that
+dataset's run wrote are brought to the new version: name, tier and IdP config through porth-common's
+update; a move to another org - which Porth's update cannot make - by recreating the tenant row
+through porth-common's create, leaving its users, roles and IdPs where they are; tenants added are
+created and tenants dropped are removed. The dataset stays the seeding run's, so tearing that run
+down still removes all of it. A tenant that run did not write is still never touched.
 
 **One bad row stops every login in the slot** (Porth's tenant directory loads them all), so each
 resource is validated with Porth 0.3.1's own request model before anything is written.
@@ -234,11 +241,20 @@ def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[l
     label = f"dataset {dataset['id']} {dataset['version']} ({dataset['digest']})"
     porth = Porth(env_scope, run_id)
 
-    # §8.4: the same dataset again converges; a different one is refused until the entity is reset.
+    # §8.4: the same dataset again converges; another version of it updates in place (Richard,
+    # 2026-12-18); a different dataset is refused until the run that seeded this one is torn down.
     current = ledger.marker(porth.db, env_scope, ENTITY)
     if current:
         if (current["dataset_id"], current["version"], current["digest"]) == (dataset["id"], dataset["version"], dataset["digest"]):
             return [_handle(t["tenant_id"], "unchanged", current["run_id"]) for t in wanted], [f"{label} is already applied"]
+        if current["dataset_id"] == dataset["id"] and current["version"] != dataset["version"]:
+            return _update(porth, env_scope, dry_run, dataset, wanted, label, current)
+        if current["dataset_id"] == dataset["id"]:
+            raise ContractError(
+                "refused", "dataset_conflict",
+                f"{ENTITY} carries dataset {current['dataset_id']} {current['version']} with digest "
+                f"{current['digest']}; the same version with other content is not the fixture it names",
+            )
         raise ContractError(
             "refused", "dataset_conflict",
             f"{ENTITY} already carries dataset {current['dataset_id']} {current['version']} "
@@ -247,13 +263,7 @@ def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[l
 
     orgs = {}
     for t in wanted:
-        org = porth.orgs.get_by_slug(t["org"])
-        if org is None:
-            raise ContractError(
-                "refused", "dataset_conflict",
-                f"tenant {t['tenant_id']!r} names org {t['org']!r}, which does not exist in {env_scope}",
-            )
-        orgs[t["tenant_id"]] = org
+        orgs[t["tenant_id"]] = _org(porth, env_scope, t)
         if porth.tenants.get_by_id(t["tenant_id"]) is not None:
             raise ContractError(
                 "refused", "dataset_conflict",
@@ -264,43 +274,227 @@ def seed(env_scope: str, run_id: str, dry_run: bool, payload: object) -> tuple[l
     if dry_run:
         return [_handle(t["tenant_id"], "created", run_id) for t in wanted], [f"dry run: {label} would be applied; nothing written"]
 
-    tenants_table, _, _ = _tables()
-    from porth_common.tenants.admin_role import ensure_tenant_admin_role
-
     handles = []
     for t in wanted:
-        tid, org = t["tenant_id"], orgs[t["tenant_id"]]
-        ledger.record(porth.db, env_scope, run_id, ENTITY, ledger.item(
-            tenants_table, {"PK": f"ENV#{env_scope}#TENANT#{tid}", "SK": "METADATA"}))
-        porth.tenants.create({
-            "tenant_id": tid, "org_id": org.id, "org_name": org.name,
-            "display_name": t["display_name"], "tenant_tier": t["tenant_tier"],
-            "created_by": f"prawf:{run_id}",
-        })
-        if t["idp_config_override"]:
-            # PATCH /tenants/{id}, Porth 0.3.1: TenantPatch's dump, without unset fields, through update.
-            from porth_common.models.tenant import TenantPatch
-            porth.tenants.update(tid, TenantPatch(idp_config_override=t["idp_config_override"]).model_dump(exclude_none=True))
-        if t["idps"]:
-            # PUT /tenants/{t}/idps/{idp_id}: porth-common's put_idp, the one way Porth writes an IdP. The
-            # override above is the primary; these are not. A client secret is sealed before the row.
-            from porth_common.tenants.idps import put_idp
-            for idp in t["idps"]:
-                put_idp(porth.idps, porth.settings, tid, idp["idp_id"], idp["spec"],
-                        actor=f"prawf:{run_id}", client_secret=idp["client_secret"])
-
-        # The tenant-admin role, the one way Porth provisions it (porth-common 0.0.21, PORTH-643): the
-        # API's PUT /tenants/ and porth-install both call this. Porth's own tenant permissions come from
-        # its static catalogue - tenant.claim_mappings.manage among them - plus what applications
-        # registered in the environment's catalogue. The API's two configuration values are passed as
-        # their defaults: role name `tenant-admin`, no platform overrides.
-        ledger.record(porth.db, env_scope, run_id, ENTITY, ledger.tenant_scope(tid))
-        ensure_tenant_admin_role(role_repo=porth.roles, permission_repo=porth.permissions,
-                                 tenant_id=tid, source_key=t["admin_role_source_key"])
-        handles.append(_handle(tid, "created", run_id))
+        _create(porth, env_scope, run_id, t, orgs[t["tenant_id"]])
+        handles.append(_handle(t["tenant_id"], "created", run_id))
 
     ledger.set_marker(porth.db, env_scope, ENTITY, dataset, run_id, handles)
     return handles, [f"{label} applied"]
+
+
+def _org(porth: Porth, env_scope: str, t: dict):
+    org = porth.orgs.get_by_slug(t["org"])
+    if org is None:
+        raise ContractError(
+            "refused", "dataset_conflict",
+            f"tenant {t['tenant_id']!r} names org {t['org']!r}, which does not exist in {env_scope}",
+        )
+    return org
+
+
+def _metadata_key(env_scope: str, tenant_id: str) -> dict:
+    return {"PK": f"ENV#{env_scope}#TENANT#{tenant_id}", "SK": "METADATA"}
+
+
+def _create(porth: Porth, env_scope: str, owner: str, t: dict, org, created_by: str | None = None) -> None:
+    """One tenant, as Porth writes it when a tenant is added to an org - every write labelled with
+    `owner`, the run whose teardown removes it."""
+    tenants_table, _, _ = _tables()
+    from porth_common.tenants.admin_role import ensure_tenant_admin_role
+
+    tid = t["tenant_id"]
+    ledger.record(porth.db, env_scope, owner, ENTITY, ledger.item(tenants_table, _metadata_key(env_scope, tid)))
+    porth.tenants.create({
+        "tenant_id": tid, "org_id": org.id, "org_name": org.name,
+        "display_name": t["display_name"], "tenant_tier": t["tenant_tier"],
+        "created_by": created_by or f"prawf:{owner}",
+    })
+    if t["idp_config_override"]:
+        _set_override(porth, tid, t["idp_config_override"])
+    _put_idps(porth, owner, t)
+
+    # The tenant-admin role, the one way Porth provisions it (porth-common 0.0.21, PORTH-643): the
+    # API's PUT /tenants/ and porth-install both call this. Porth's own tenant permissions come from
+    # its static catalogue - tenant.claim_mappings.manage among them - plus what applications
+    # registered in the environment's catalogue. The API's two configuration values are passed as
+    # their defaults: role name `tenant-admin`, no platform overrides.
+    ledger.record(porth.db, env_scope, owner, ENTITY, ledger.tenant_scope(tid))
+    ensure_tenant_admin_role(role_repo=porth.roles, permission_repo=porth.permissions,
+                             tenant_id=tid, source_key=t["admin_role_source_key"])
+
+
+def _set_override(porth: Porth, tenant_id: str, config) -> None:
+    # PATCH /tenants/{id}, Porth 0.3.1: TenantPatch's dump, without unset fields, through update.
+    from porth_common.models.tenant import TenantPatch
+    porth.tenants.update(tenant_id, TenantPatch(idp_config_override=config).model_dump(exclude_none=True))
+
+
+def _put_idps(porth: Porth, owner: str, t: dict) -> None:
+    # PUT /tenants/{t}/idps/{idp_id}: porth-common's put_idp, the one way Porth writes an IdP. The
+    # override is the primary; these are not. A client secret is sealed before the row.
+    if not t["idps"]:
+        return
+    from porth_common.tenants.idps import put_idp
+    for idp in t["idps"]:
+        put_idp(porth.idps, porth.settings, t["tenant_id"], idp["idp_id"], idp["spec"],
+                actor=f"prawf:{owner}", client_secret=idp["client_secret"])
+
+
+# ---------------------------------------------------------------- another version of the dataset
+
+#: What porth-common's create writes on a tenant row. A move rebuilds the row through create, so a row
+#: holding anything else - a status Porth changed, a field a later Porth added - is refused, not lost.
+CREATED_FIELDS = {"PK", "SK", "gsi1pk", "gsi1sk", "gsi2pk", "gsi2sk", "tenant_id", "org_id", "org_name",
+                  "display_name", "tenant_tier", "status", "created_at", "updated_at", "created_by",
+                  "idp_config_override"}
+
+
+def _owned(porth: Porth, env_scope: str, owner: str) -> list[str]:
+    """The tenants the dataset's run wrote, in the order it wrote them."""
+    out = []
+    for entry in ledger.writes(porth.db, env_scope, owner, ENTITY) or []:
+        key = entry.get("key") or {}
+        if entry["kind"] == "item" and key.get("SK") == "METADATA" and "#TENANT#" in key.get("PK", ""):
+            tid = key["PK"].split("#TENANT#", 1)[1]
+            if tid not in out:
+                out.append(tid)
+    return out
+
+
+def _config(value) -> dict | None:
+    if not value:
+        return None
+    from porth_common.models.tenant import TenantIdpConfig
+    raw = value.model_dump() if hasattr(value, "model_dump") else value
+    return TenantIdpConfig.model_validate(raw).model_dump(exclude_none=True)
+
+
+def _update(porth: Porth, env_scope: str, dry_run: bool, dataset: dict, wanted: list[dict], label: str,
+            current: dict) -> tuple[list[dict], list[str]]:
+    """Bring the tenants to another version of the dataset they were seeded from (Richard, 2026-12-18).
+
+    The dataset stays the seeding run's: it owns every tenant this writes, so tearing that run down
+    removes the dataset whichever version it is at. Only tenants that run wrote are changed; any other
+    tenant is never overwritten. A changed name, tier or IdP config goes through porth-common's update,
+    as Porth's own edit does. Porth cannot move a tenant to another org - update drops `org_id` - so a
+    move removes the tenant row and creates it again under the new org, both through porth-common; the
+    tenant's users, roles and IdPs, keyed by its id, stay. Tenants the version no longer lists are
+    removed as teardown removes them; tenants it adds are created.
+    """
+    owner = current["run_id"]
+    owned = _owned(porth, env_scope, owner)
+    tenants_table, _, _ = _tables()
+
+    # Everything is checked before anything is written.
+    plans = []
+    for t in wanted:
+        tid = t["tenant_id"]
+        org = _org(porth, env_scope, t)
+        existing = porth.tenants.get_by_id(tid)
+        if existing is None:
+            plans.append((t, org, "create", []))
+            continue
+        if tid not in owned:
+            raise ContractError(
+                "refused", "dataset_conflict",
+                f"tenant {tid!r} already exists in {env_scope} and was not written by this dataset; "
+                "it is never overwritten",
+            )
+        was, now = _config(existing.idp_config_override), _config(t["idp_config_override"])
+        if was and not now:
+            raise ContractError(
+                "refused", "dataset_conflict",
+                f"tenant {tid!r}: this version drops its idp_config_override, which Porth has no way to "
+                f"clear; tear run {owner} down and seed this version instead",
+            )
+        changes = []
+        if existing.org_id != org.id:
+            row = porth.db.get_item(TableName=tenants_table, ConsistentRead=True,
+                                    Key={k: {"S": v} for k, v in _metadata_key(env_scope, tid).items()})["Item"]
+            extra = sorted(set(row) - CREATED_FIELDS)
+            if extra or existing.status != "active":
+                raise ContractError(
+                    "refused", "dataset_conflict",
+                    f"tenant {tid!r} cannot move to org {t['org']!r}: its row holds "
+                    f"{', '.join(extra) or 'status ' + repr(existing.status)}, which recreating it would lose",
+                )
+            changes.append(f"org {existing.org_name or existing.org_id} -> {org.name}")
+        if existing.display_name != t["display_name"]:
+            changes.append(f"display_name {existing.display_name!r} -> {t['display_name']!r}")
+        if existing.tenant_tier != t["tenant_tier"]:
+            changes.append(f"tenant_tier {existing.tenant_tier} -> {t['tenant_tier']}")
+        if was != now:
+            changes.append("idp_config_override")
+        plans.append((t, org, "move" if existing.org_id != org.id else "edit", changes))
+    listed = {t["tenant_id"] for t in wanted}
+    dropped = [tid for tid in owned if tid not in listed and porth.tenants.get_by_id(tid) is not None]
+
+    from porth_common.tenants.admin_role import ensure_tenant_admin_role
+
+    handles, messages = [], []
+    for t, org, action, changes in plans:
+        tid = t["tenant_id"]
+        if action == "create":
+            if not dry_run:
+                _create(porth, env_scope, owner, t, org)
+            handles.append(_handle(tid, "created", owner))
+            messages.append(f"{tid}: created")
+            continue
+        if not dry_run:
+            if action == "move":
+                existing = porth.tenants.get_by_id(tid)
+                porth.db.delete_item(TableName=tenants_table,
+                                     Key={k: {"S": v} for k, v in _metadata_key(env_scope, tid).items()})
+                porth.tenants.create({
+                    "tenant_id": tid, "org_id": org.id, "org_name": org.name,
+                    "display_name": t["display_name"], "tenant_tier": t["tenant_tier"],
+                    "created_by": existing.created_by,
+                })
+                if t["idp_config_override"]:
+                    _set_override(porth, tid, t["idp_config_override"])
+            else:
+                updates = {}
+                if any(c.startswith("display_name") for c in changes):
+                    updates["display_name"] = t["display_name"]
+                if any(c.startswith("tenant_tier") for c in changes):
+                    updates["tenant_tier"] = t["tenant_tier"]
+                if updates:
+                    porth.tenants.update(tid, updates)
+                if "idp_config_override" in changes:
+                    _set_override(porth, tid, t["idp_config_override"])
+            _put_idps(porth, owner, t)
+        role = ensure_tenant_admin_role(role_repo=porth.roles, permission_repo=porth.permissions,
+                                        tenant_id=tid, source_key=t["admin_role_source_key"], dry_run=dry_run)
+        if role.changed:
+            changes.append("tenant-admin role")
+        if t["idps"]:
+            changes.append(f"other IdPs {', '.join(i['idp_id'] for i in t['idps'])} put again")
+        handles.append(_handle(tid, "updated" if changes else "unchanged", owner))
+        messages.append(f"{tid}: {'; '.join(changes) or 'unchanged'}")
+    for tid in dropped:
+        if not dry_run:
+            _remove_tenant(porth, env_scope, tid)
+            ledger.drop_tenant(porth.db, env_scope, owner, ENTITY, tid)
+        messages.append(f"{tid}: removed, as this version no longer lists it")
+
+    if dry_run:
+        return handles, [f"dry run: {current['version']} -> {label} would be applied; nothing written", *messages]
+    ledger.set_marker(porth.db, env_scope, ENTITY, dataset, owner, handles)
+    return handles, [f"{current['version']} -> {label} applied; still owned by run {owner}", *messages]
+
+
+def _remove_tenant(porth: Porth, env_scope: str, tenant_id: str) -> None:
+    """One tenant and everything under it, as teardown removes a run's tenants."""
+    tenants_table, _, _ = _tables()
+    _sweep_tenant(porth, env_scope, tenant_id)
+    _remove_client_secrets(porth, tenant_id)
+    porth.idps.delete_all(tenant_id, actor=porth._actor)
+    porth.db.delete_item(TableName=tenants_table,
+                         Key={k: {"S": v} for k, v in _metadata_key(env_scope, tenant_id).items()})
+    porth.publisher.publish(entity_type="Tenant", action="deleted", entity_id=tenant_id,
+                            metadata={"tenant_id": tenant_id})
+    porth.publisher.publish_tenant_lifecycle(action="deleted", tenant_id=tenant_id)
 
 
 def teardown(env_scope: str, run_id: str, target_run: str) -> tuple[list[dict], list[str]]:

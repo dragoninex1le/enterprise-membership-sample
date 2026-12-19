@@ -12,8 +12,9 @@ One partition per slot and entity, `PK = ENV#{s}#ENTITY#{entity}`:
   Teardown removes what is listed and tolerates what is already gone. An entry is either an exact
   `item` (table and key), or a `tenant` scope - every row under a tenant the run itself created, for
   writes whose keys Porth generates (a role's id) and so cannot be noted in advance.
-* `SK = DATASET` - which dataset the entity carries, so the same id and version seeded again is
-  `unchanged` and a different one is refused (§8.4).
+* `SK = DATASET` - which dataset the entity carries, and the run that owns it, so the same id and
+  version seeded again is `unchanged`, a different one is refused (§8.4) - except that on
+  `porth-tenant` another version of the same dataset updates in place, still owned by that run.
 
 Every partition key starts `ENV#{s}#`, so the one-slot session reaches this slot's rows and no
 other's, here as in Porth's tables.
@@ -99,6 +100,27 @@ def writes(db, env_scope: str, run_id: str, entity: str) -> list[dict] | None:
     if not found:
         return None
     return [json.loads(w["S"]) for w in found.get("writes", {}).get("L", [])]
+
+
+def drop_tenant(db, env_scope: str, run_id: str, entity: str, tenant_id: str) -> None:
+    """Take one tenant's entries out of a run's ledger once its rows are gone - a newer version of
+    the dataset that no longer lists it. The run's other entries stay, in their order."""
+    found = writes(db, env_scope, run_id, entity)
+    if found is None:
+        return
+
+    def under(entry: dict) -> bool:
+        if entry["kind"] == "tenant":
+            return entry["tenant_id"] == tenant_id
+        key = entry.get("key") or {}
+        return (key.get("PK") or key.get("pk") or "").endswith(f"#TENANT#{tenant_id}")
+
+    kept = [e for e in found if not under(e)]
+    db.update_item(
+        TableName=_table(), Key=run_key(env_scope, run_id, entity),
+        UpdateExpression="SET writes = :w",
+        ExpressionAttributeValues={":w": {"L": [{"S": json.dumps(e, sort_keys=True)} for e in kept]}},
+    )
 
 
 def forget(db, env_scope: str, run_id: str, entity: str) -> None:
