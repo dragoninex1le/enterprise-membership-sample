@@ -401,6 +401,21 @@ def test_a_tenant_whose_row_holds_more_than_create_writes_is_not_moved(porth):
     assert rows() == before
 
 
+def test_a_move_drops_the_idp_revision_newer_porth_stamps_on_the_row(porth):
+    """Porth 0.5.x writes idps_revision on the tenant row at each IdP write; a move recreates the row
+    without it, which reads as no IdP write yet - not a reason to refuse."""
+    other_org()
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    boto3.resource("dynamodb").Table(TABLES["tenants"]).update_item(
+        Key={"PK": f"ENV#{SLOT}#TENANT#ems-test", "SK": "METADATA"},
+        UpdateExpression="SET idps_revision = :r", ExpressionAttributeValues={":r": "rev-1"})
+    response = call("seed", {"dataset": ems_test(version="1.1.0", org="ems-test", idp_config_override=IDP)},
+                    run_id="run-seed-2")
+    assert response["outcome"] == "ok", response
+    tenants, _, _ = repos()
+    assert tenants.get_by_id("ems-test").org_id == OTHER_ORG_ID
+
+
 def test_another_version_adds_and_removes_tenants_and_teardown_still_takes_all(porth):
     before = rows()
     call("seed", {"dataset": two()})
