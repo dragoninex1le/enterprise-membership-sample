@@ -3,6 +3,7 @@ import { errorText, sharingAvailable } from '../api/shared'
 import {
   glossaryApi, nextPoint, POINT_LABEL,
   type Appointment, type DeskEntry, type GlossaryMe, type Point, type Term, type TermBody,
+  type TermPermissions,
 } from '../api/glossary'
 import { usersApi } from '../api/users'
 import type { User } from '../api/types'
@@ -141,6 +142,113 @@ function Decide({ onApprove, onSendBack }: { onApprove: () => void; onSendBack: 
   )
 }
 
+const STEP_LABEL: Record<Point, string> = {
+  tenant: 'the tenant step',
+  organisation: 'the organisation step',
+  everyone: 'the every-tenant step',
+}
+
+/** Why the check refused, in words. */
+function refusal(a: TermPermissions['you']['actions'][number]): string {
+  switch (a.reason) {
+    case 'permission_denied': return `Refused: ${a.detail}`
+    case 'object_role_missing': return 'Refused: none of your roles on this term allows it'
+    case 'object_not_reachable': return 'Refused: you hold no role on this term'
+    case 'action_disabled_on_object': return 'Refused: switched off on this term'
+    default: return `Refused: ${a.reason}`
+  }
+}
+
+/** What a term carries and what it allows, by object role, and what Porth's check decides
+ * for you on each action today. */
+function PermissionsPanel({ p, who }: {
+  p: TermPermissions; who: (userId: string | undefined, tenantId?: string | null) => string
+}) {
+  const tenant = p.owner_tenant_id
+  const org = p.owner_organization_id
+  const readers = () => {
+    if (tenant === null || p.approved_at.includes('everyone')) return 'Every tenant'
+    if (p.approved_at.includes('organisation')) return `Every tenant in ${org}`
+    if (p.approved_at.includes('tenant')) return `Everyone in ${tenant}`
+    return 'Nobody yet'
+  }
+  const holder = (role: string, point: Point | null) => {
+    if (role === 'writer') return p.writer_user_id ? who(p.writer_user_id, tenant) : 'Nobody: a shared glossary term'
+    if (role === 'audience') return readers()
+    if (role === 'owner') return tenant ? `Anyone in ${tenant}` : 'Nobody: no tenant owns it'
+    if (!point) return 'People appointed to it'
+    const live = p.waiting_at.includes(point) || p.approved_at.includes(point) || (tenant === null && point === 'everyone')
+    const limit = tenant === null ? '' : point === 'tenant' ? ` (today: only those in ${tenant})`
+      : point === 'organisation' ? ` (today: only those in ${org})` : ''
+    return `People appointed at ${STEP_LABEL[point]}${limit}${live ? '' : ', once the term is waiting there'}`
+  }
+  const on = p.switches.filter(s => s.on).length
+  return (
+    <section className="mt-4 space-y-4 border-t pt-3 text-xs text-gray-700">
+      <div>
+        <h4 className="text-sm font-medium text-gray-900">Stored on the term</h4>
+        <dl className="mt-1 grid grid-cols-[9rem_1fr] gap-x-3 gap-y-0.5">
+          <dt className="text-gray-500">Owner</dt>
+          <dd>{tenant ? `${tenant}, in organisation ${org ?? '(none)'}` : 'No tenant: the shared glossary'}</dd>
+          <dt className="text-gray-500">Writer</dt>
+          <dd>{p.writer_user_id ? who(p.writer_user_id, tenant) : '—'}</dd>
+          <dt className="text-gray-500">Access number</dt>
+          <dd className="font-mono">{p.access_number}</dd>
+          <dt className="text-gray-500">Approved at</dt>
+          <dd>{p.approved_at.length ? p.approved_at.map(x => STEP_LABEL[x]).join(', ') : 'nowhere yet'}</dd>
+          <dt className="text-gray-500">Waiting at</dt>
+          <dd>{p.waiting_at.length ? p.waiting_at.map(x => STEP_LABEL[x]).join(', ') : 'nowhere'}</dd>
+        </dl>
+        <p className="mt-2 text-gray-500">Actions switched on for this term: {on} of {p.switches.length}</p>
+        <ul className="mt-1 flex flex-wrap gap-1">
+          {p.switches.map(s => (
+            <li key={s.action} title={`bit ${s.bit}`}
+              className={`rounded px-1.5 py-0.5 font-mono ${s.on ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-400 line-through'}`}>
+              {s.action}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h4 className="text-sm font-medium text-gray-900">What each role may do on it</h4>
+        <table className="mt-1 w-full">
+          <thead>
+            <tr className="text-left text-gray-500"><th className="py-1 pr-3 font-normal">Role</th><th className="py-1 pr-3 font-normal">Who holds it on this term</th><th className="py-1 font-normal">May</th></tr>
+          </thead>
+          <tbody>
+            {p.roles.map(r => (
+              <tr key={r.role} className="border-t border-gray-100 align-top">
+                <td className="py-1 pr-3 font-mono">{r.role}</td>
+                <td className="py-1 pr-3">{holder(r.role, r.point)}</td>
+                <td className="py-1 font-mono">{r.actions.length ? r.actions.join(', ') : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <h4 className="text-sm font-medium text-gray-900">You</h4>
+        <p>Your roles on this term: <span className="font-mono">{p.you.roles.length ? p.you.roles.join(', ') : 'none'}</span></p>
+        <table className="mt-1 w-full">
+          <tbody>
+            {p.you.actions.map(a => (
+              <tr key={a.action} className="border-t border-gray-100">
+                <td className="py-1 pr-3 font-mono">{a.action}</td>
+                <td className={`py-1 ${a.allowed ? 'text-green-700' : 'text-gray-500'}`}>{a.allowed ? 'Allowed' : refusal(a)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-2 text-gray-500">
+          This is Porth's check alone. The order of the steps and the term's stage are checked again when you act:
+          a term is not proposed to every tenant before its organisation approves it, and nobody suggests a change
+          to it before it is approved somewhere.
+        </p>
+      </div>
+    </section>
+  )
+}
+
 export default function GlossaryPage() {
   const { currentUser } = usePorthContext()
   const perms = currentUser?.permissions ?? []
@@ -159,6 +267,9 @@ export default function GlossaryPage() {
   const [openId, setOpenId] = useState<string | null>(null)
   const [mode, setMode] = useState<'read' | 'new' | 'edit' | 'suggest'>('read')
   const [showHistory, setShowHistory] = useState(false)
+  // The open term's permissions, by object role (behind the sharing authorizer).
+  const [showPerms, setShowPerms] = useState(false)
+  const [termPerms, setPerms] = useState<TermPermissions | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [picks, setPicks] = useState<Record<string, string>>({})
 
@@ -202,6 +313,13 @@ export default function GlossaryPage() {
   const open = all.find(t => t.object_id === openId) ?? null
   const isMine = (t: Term) => mine.some(m => m.object_id === t.object_id)
 
+  // Read again whenever the term, or anything loaded after an action, changes.
+  useEffect(() => {
+    setPerms(null)
+    if (!showPerms || !openId || !sharing) return
+    glossaryApi.permissions(openId).then(setPerms).catch(fail)
+  }, [showPerms, openId, reading, mine])
+
   function openTitle(title: string) {
     const found = all.find(t => t.title.toLowerCase() === title.toLowerCase())
     if (found) { setOpenId(found.object_id); setMode('read'); setShowHistory(false) } else { setError(`No term called “${title}” yet.`) }
@@ -241,6 +359,9 @@ export default function GlossaryPage() {
       out.push(<button key="rm" className={btn} onClick={() => act(glossaryApi.removeRootTerm(t.object_id), () => setOpenId(null))}>Delete</button>)
     }
     out.push(<button key="hist" className={btn} onClick={() => setShowHistory(!showHistory)}>History ({t.history?.length ?? 0})</button>)
+    if (sharing) {
+      out.push(<button key="perms" className={btn} onClick={() => setShowPerms(!showPerms)}>Permissions</button>)
+    }
     return out
   }
 
@@ -274,7 +395,7 @@ export default function GlossaryPage() {
 
         {mode === 'new' && (
           <TermForm initial={EMPTY} heading="New term (only you and your tenant's approvers see it until it is approved)"
-            onSave={b => act(glossaryApi.write(b).then(t => setOpenId(t.object_id)), () => setMode('read'))}
+            onSave={b => act(glossaryApi.write(b).then(t => { setOpenId(t.object_id); setShowPerms(true) }), () => setMode('read'))}
             onCancel={() => setMode('read')} />
         )}
 
@@ -328,6 +449,9 @@ export default function GlossaryPage() {
                 ))}
               </ol>
             )}
+            {showPerms && sharing && (termPerms && termPerms.object_id === open.object_id
+              ? <PermissionsPanel p={termPerms} who={who} />
+              : <p className="mt-4 border-t pt-3 text-xs text-gray-400">Reading the term's permissions…</p>)}
           </article>
         )}
         {!open && mode === 'read' && <p className="text-sm text-gray-400">Pick a term.</p>}

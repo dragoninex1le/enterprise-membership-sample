@@ -311,6 +311,16 @@ def read_term(object_id: str, ctx=Depends(context)) -> dict:
     return _term(sc.require(store, caller, G_REPO, G_TYPE, "view", object_id), caller)
 
 
+@glossary.get("/{object_id}/permissions")
+def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
+    """What the term carries and allows, by object role, and what the check decides for
+    the reader on each action. Whoever may view the term may see this."""
+    store, caller, _ = ctx
+    item = sc.require(store, caller, G_REPO, G_TYPE, "view", object_id)
+    return sc.permissions(G_REPO, G_TYPE, item, caller,
+                          frozenset(store.roles_held(G_REPO, caller)))
+
+
 @glossary.post("/{object_id}/propose")
 def propose(object_id: str, body: gl.PointBody, ctx=Depends(context)) -> dict:
     """Offer a term at the next point: its writer, or the approver of the point before

@@ -253,6 +253,39 @@ def test_a_term_travels_from_its_tenant_to_every_tenant(path):
     assert final["status"]["approved"] == ["tenant", "organisation", "everyone"]
 
 
+def test_a_new_terms_permissions_by_object(path, apis):
+    term = path["writer"].post("/sample/glossary/mine", json={"title": "Credit note"}).json()
+    oid = term["object_id"]
+    shown = path["writer_shared"].get(f"/shared/glossary/{oid}/permissions").json()
+    assert shown["owner_tenant_id"] == "acme" and shown["writer_user_id"] == "u1"
+    assert shown["approved_at"] == [] and shown["waiting_at"] == ["tenant"]
+    assert shown["fields"]["pending"] == 2 and shown["fields"]["sharing"] == 0
+    # Every declared action is switched on for a new term.
+    assert len(shown["switches"]) == 14 and all(s["on"] for s in shown["switches"])
+    roles = {r["role"]: r for r in shown["roles"]}
+    assert roles["tenant-guardian"]["point"] == "tenant"
+    assert roles["tenant-guardian"]["actions"] == [
+        "view", "propose-organisation", "approve-tenant", "decline-tenant", "suggest"]
+    assert roles["owner"]["actions"] == []
+    allowed = lambda s: [a["action"] for a in s["you"]["actions"] if a["allowed"]]
+    assert shown["you"]["roles"] == ["owner", "writer"]
+    assert allowed(shown) == ["view", "edit", "propose-everyone", "withdraw", "propose-tenant",
+                              "delete", "propose-organisation", "suggest"]
+    reasons = {a["action"]: a["reason"] for a in shown["you"]["actions"]}
+    assert reasons["approve-tenant"] == "object_role_missing"
+    # The tenant's approver holds their appointment on it.
+    approver = path["a1"].get(f"/shared/glossary/{oid}/permissions").json()
+    assert approver["you"]["roles"] == ["owner", "tenant-guardian"]
+    assert "approve-tenant" in allowed(approver)
+    # Without glossary.write in the session, Porth's check refuses the writer's own acts
+    # before it looks at the term.
+    reader_only = apis("acme", "u1", sharing=True, perms={"glossary.read"})
+    shown = reader_only.get(f"/shared/glossary/{oid}/permissions").json()
+    assert {a["action"]: a["reason"] for a in shown["you"]["actions"]}["edit"] == "permission_denied"
+    # Whoever cannot view the term cannot see its permissions.
+    assert path["colleague"].get(f"/shared/glossary/{oid}/permissions").status_code in (403, 404)
+
+
 def test_a_term_sent_back_carries_its_reason_to_the_writer(path):
     w = path["writer"]
     oid = w.post("/sample/glossary/mine", json={"title": "Accrual", "body": "?"}).json()["object_id"]

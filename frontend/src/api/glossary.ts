@@ -86,6 +86,25 @@ export interface Appointment {
 
 export interface TermBody { title: string; body: string; see_also: string[] }
 
+/** What one term carries and allows, by object role, and what Porth's check decides for
+ * the reader on each action today (GET /shared/glossary/{id}/permissions). */
+export interface TermPermissions {
+  object_id: string
+  access_number: string
+  fields: Record<string, number>
+  owner_tenant_id: string | null
+  owner_organization_id: string | null
+  writer_user_id: string | null
+  approved_at: Point[]
+  waiting_at: Point[]
+  switches: { action: string; bit: number; on: boolean }[]
+  roles: { role: string; point: Point | null; actions: string[] }[]
+  you: {
+    roles: string[]
+    actions: { action: string; allowed: boolean; reason: string; detail: string }[]
+  }
+}
+
 /** The point after *p* on the path, if any. */
 export function nextPoint(p: Point | null): Point | null {
   if (p === null) return 'tenant'
@@ -108,6 +127,8 @@ export const glossaryApi = {
   // Behind the sharing authorizer.
   read: () => sharingApiClient.get<Term[]>('/shared/glossary').then(r => r.data),
   term: (id: string) => sharingApiClient.get<Term>(`/shared/glossary/${id}`).then(r => r.data),
+  permissions: (id: string) =>
+    sharingApiClient.get<TermPermissions>(`/shared/glossary/${id}/permissions`).then(r => r.data),
   me: () => sharingApiClient.get<GlossaryMe>('/shared/glossary/me').then(r => r.data),
   desk: () => sharingApiClient.get<DeskEntry[]>('/shared/glossary/desk').then(r => r.data),
   /** The approver of the point before offers the term on at *point*. */

@@ -344,6 +344,63 @@ def describe(repo: str, item: dict) -> dict:
     }
 
 
+def permissions(repo: str, object_type: str, item: dict, caller: Caller,
+                assigned: frozenset[str]) -> dict:
+    """What one object carries and what it allows, for a screen to show.
+
+    Read from the object (its access number, owner and writer) and the repository's
+    declaration (which object role may do which action). ``you`` is what Porth's check
+    decides for *caller* on each action today, with its reason; *assigned* is the
+    appointments the store records for them. Nothing here grants anything."""
+    from dataclasses import replace
+
+    from porth_common.shared_content import check, moves
+    from porth_common.shared_content.declarations import AUDIENCE, OWNER, WRITER
+
+    definition = repository(repo)
+    declared = definition.object_type(object_type)
+    number = int(item["access_number"])
+    enabled = layout.read(number, layout.OBJECT_ACCESS.name)
+    by_bit = sorted(declared.actions, key=lambda a: a.bit)
+    on = {a.key: bool(enabled & layout.bit(a.bit)) for a in by_bit}
+    facts = ObjectFacts(
+        access_number=number,
+        owner_tenant_id=item.get("owner_tenant_id"),
+        owner_organization_id=item.get("owner_organization_id"),
+        assigned_roles=assigned,
+        writer_user_id=item.get("writer_user_id"),
+    )
+    roles = []
+    for role in (WRITER, AUDIENCE, *definition.assigned_roles, OWNER):
+        point = definition.approval_point(role)
+        roles.append({"role": role, "point": point.key if point else None,
+                      "actions": [a.key for a in by_bit if role in a.object_roles and on[a.key]]})
+    # The roles the caller holds on the object, whatever Porth permissions they hold.
+    spec = check.prepare(replace(caller, permissions=frozenset(definition.permissions())),
+                         definition, object_type, by_bit[0].key)
+    held = sorted(spec.roles_held(facts)) if isinstance(spec, check.CheckSpec) else []
+    decisions = []
+    for action in by_bit:
+        prepared = check.prepare(caller, definition, object_type, action.key)
+        decision = prepared if isinstance(prepared, check.Decision) else prepared.evaluate(facts)
+        decisions.append({"action": action.key, "allowed": decision.allowed,
+                          "reason": decision.reason, "detail": decision.detail})
+    where = moves.tributaries_of(number, definition)
+    return {
+        "object_id": item.get("object_id"),
+        "access_number": hex(number),
+        "fields": layout.decode(number),
+        "owner_tenant_id": item.get("owner_tenant_id"),
+        "owner_organization_id": item.get("owner_organization_id"),
+        "writer_user_id": item.get("writer_user_id"),
+        "approved_at": where["shared"],
+        "waiting_at": where["pending"],
+        "switches": [{"action": a.key, "bit": a.bit, "on": on[a.key]} for a in by_bit],
+        "roles": roles,
+        "you": {"roles": held, "actions": decisions},
+    }
+
+
 def caller_of(director: Any) -> Caller:
     """The Caller for an owner route, from the ordinary Director."""
     ctx = getattr(director, "_raw_context", None) or {}
