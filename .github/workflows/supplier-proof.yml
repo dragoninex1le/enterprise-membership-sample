@@ -1,12 +1,13 @@
 name: suppliers — prove the supplier portal, live
 
 # The supplier portal end to end against a deployed slot: this workflow plays the
-# supplier network (SupplierLink) with the slot's simulator key, trades assertions
+# supplier network (SupplierLink), the slot's simulator signing for it, trades assertions
 # for Porth delegated sessions, and uses them on the app. Checks S1–S9 are listed
 # in scripts/supplier_proof.py; each failure names its fix.
 #
 # Before it can pass (the proof checks these first):
-#   - ems-install-once applied (SupplierLink's key pair for the slot)
+#   - EMS's install (porth-install.yml) has written SupplierLink's key pair for the slot
+#     to EMS's settings table, and the simulator is deployed (deploy-supplierlink-sim.yml)
 #   - Porth's install Terraform lists ems-supplier-portal-{slot} as a mint caller
 #   - Porth operator: delegated-config put --connector supplierlink --enable --allowed-roles supplier
 #   - the buyer tenant has the supplier role, has linked its SupplierLink buyer

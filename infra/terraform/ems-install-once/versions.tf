@@ -10,7 +10,9 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
-    # SupplierLink's key pair for each slot (suppliers.tf).
+    # Kept for one apply: the state still holds SupplierLink's old key pairs
+    # (suppliers.tf, removed; the keys are in EMS's settings table now), and
+    # Terraform needs this provider to destroy them. Remove after that apply.
     tls = {
       source  = "hashicorp/tls"
       version = "~> 4.0"

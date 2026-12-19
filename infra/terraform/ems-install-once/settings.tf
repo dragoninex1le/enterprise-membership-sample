@@ -200,3 +200,48 @@ resource "aws_iam_role_policy" "deploy_role_settings" {
     ]
   })
 }
+
+# porth-install retire (porth-admin.yml, task retire-old-entries): the settings move's
+# last step. It lists Porth's Parameter Store entries and tenants' data-key secrets,
+# and with apply deletes those whose copy is in settings (the 2026-12-16 review,
+# stage 4). The reads it compares with (the settings and tenant-settings tables) this
+# role already has. Describe and List take no resource.
+resource "aws_iam_role_policy" "porth_install_retire" {
+  count = var.porth_install_role_name == "" ? 0 : 1
+
+  name = "porth-install-retire"
+  role = var.porth_install_role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "FindParameters"
+        Effect   = "Allow"
+        Action   = "ssm:DescribeParameters"
+        Resource = "*"
+      },
+      {
+        Sid    = "RetireParameters"
+        Effect = "Allow"
+        Action = ["ssm:ListTagsForResource", "ssm:DeleteParameter", "ssm:DeleteParameters"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/porth/auth",
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/porth/${var.porth_branch}/*",
+        ]
+      },
+      {
+        Sid      = "FindSecrets"
+        Effect   = "Allow"
+        Action   = "secretsmanager:ListSecrets"
+        Resource = "*"
+      },
+      {
+        Sid      = "RetireTenantDataKeys"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DeleteSecret"]
+        Resource = "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:porth/*/tenant-data-key/*"
+      },
+    ]
+  })
+}

@@ -818,13 +818,11 @@ Resources:
                 Resource:
                   - !GetAtt SupplierLinksTable.Arn
                   - !Sub "${SupplierLinksTable.Arn}/index/by_tenant"
-              - Sid: SupplierLinkPublicKey
-                Effect: Allow
-                Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ems/${EnvironmentSlot}/suppliers/supplierlink/public-key
               # porth-common 0.0.48+: service documents (services.{id}) and session
               # templates (session_templates.{name}) are read from EMS's settings table,
-              # not Parameter Store. Read only, and nothing in it is sealed, so no secret.
+              # not Parameter Store, and so is SupplierLink's public key
+              # (supplierlink.public_key, component ems-supplierlink). Read only, and
+              # nothing it reads is sealed, so no secret.
               - Sid: ReadSettings
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
@@ -862,7 +860,8 @@ Resources:
           # platform tenant from here (estyn-settings).
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
-          SUPPLIERLINK_PUBLIC_KEY_PARAMETER: !Sub /ems/${EnvironmentSlot}/suppliers/supplierlink/public-key
+          # Whose SupplierLink public key (supplierlink.public_key) the portal reads.
+          ENVIRONMENT_SLOT: !Ref EnvironmentSlot
           PORTH_BRANCH: !Ref PorthBranch
           CLOUDFRONT_ALIAS: !Ref CloudFrontAlias
           SUPPLIER_PORTAL_LOG_LEVEL: !Ref SupplierPortalLogLevel
@@ -2575,21 +2574,17 @@ Resources:
                   - !Sub 'repo:${UatRunnerComponentsRepo}:*'
                   - !Sub 'repo:${UatRunnerConsumerRepo}:*'
       Policies:
-        # supplier-proof.yml plays SupplierLink: it signs assertions with the
-        # simulator's private key, and afterwards searches the logs for any token.
+        # supplier-proof.yml plays SupplierLink: the slot's simulator signs its
+        # assertions (a direct invoke; the key is sealed in EMS's settings table and
+        # never reaches this role, which never holds the table's key secret), and
+        # afterwards it searches the logs for any token.
         - PolicyName: supplier-proof
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ems/${EnvironmentSlot}/suppliers/supplierlink/simulator-private-key
-              - Effect: Allow
-                Action: kms:Decrypt
-                Resource: "*"
-                Condition:
-                  StringEquals:
-                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ems-supplierlink-sim-${EnvironmentSlot}
               - Effect: Allow
                 Action: logs:FilterLogEvents
                 Resource:

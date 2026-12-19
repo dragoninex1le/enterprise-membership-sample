@@ -98,3 +98,23 @@ def test_the_lambda_entry_serves_an_http_api_event(monkeypatch):
 def test_the_api_describes_itself():
     assert "/login" in client.get("/openapi.json").json()["paths"]
     assert client.get("/docs").status_code == 200
+
+
+def test_a_direct_sign_returns_the_claims_signed_as_given():
+    """The live proof's assertions, forged and unmapped ones included, come from here."""
+    claims = {"iss": "supplierlink", "aud": "ems-accounts", "sub": "contact-x", "jti": "j1",
+              "iat": 1000, "exp": 1120, "buyer": "b", "supplier": "s", "role": "nobody"}
+    signed = app.handler({"sign": claims}, None)["assertion"]
+    contact = assertion.check(signed, public_key=KEY.public_key(), now=1001)
+    assert (contact.contact, contact.role) == ("contact-x", "nobody")
+
+
+@pytest.mark.parametrize("event", [{"sign": "claims"}, {"sign": {}}, {"sign": None}])
+def test_a_direct_sign_without_claims_is_refused(event):
+    assert "error" in app.handler(event, None)
+
+
+def test_a_sign_with_anything_else_beside_it_is_not_a_sign():
+    """Only an event that is exactly {"sign": ...} signs; anything else is the web app's."""
+    with pytest.raises(Exception):
+        app.handler({"sign": {"sub": "x"}, "rawPath": "/login"}, None)

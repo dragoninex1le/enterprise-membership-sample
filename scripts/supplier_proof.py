@@ -1,8 +1,10 @@
 """Live proof of the supplier portal (supplier-proof.yml).
 
-Plays SupplierLink: signs assertions for two suppliers' contacts with the slot's
-simulator key, trades them for Porth delegated sessions at the portal, and uses those
-sessions against the deployed app. No browser, no person, nothing mocked.
+Plays SupplierLink: has the slot's simulator sign assertions for two suppliers'
+contacts (a direct invoke of ems-supplierlink-sim-{slot}: its key is sealed in EMS's
+settings table and never reaches this role), trades them for Porth delegated sessions at
+the portal, and uses those sessions against the deployed app. No browser, no person,
+nothing mocked.
 
   S1  the session route refuses what it must: no assertion, a forged one, an unlinked buyer
   S2  a contact of supplier A gets a session, sees the buyer and their supplier, submits
@@ -38,16 +40,11 @@ from __future__ import annotations
 
 import json
 import os
-import pathlib
 import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "supplier_portal"))
-from supplier_portal.assertion import issue  # noqa: E402
 
 SLOT, APEX = os.environ["ENVIRONMENT_SLOT"], os.environ["API_APEX"]
 TENANT, BUYER = os.environ["TENANT"], os.environ["BUYER"]
@@ -77,16 +74,19 @@ FIX = {
 }
 
 
-def network_key():
+SIMULATOR = f"ems-supplierlink-sim-{SLOT}"
+
+
+def issue(claims: dict) -> str:
+    """*claims* signed by the slot's SupplierLink simulator, as they are."""
     import boto3
-    from cryptography.hazmat.primitives import serialization
 
-    pem = boto3.client("ssm").get_parameter(
-        Name=f"/ems/{SLOT}/suppliers/supplierlink/simulator-private-key", WithDecryption=True)["Parameter"]["Value"]
-    return serialization.load_pem_private_key(pem.encode(), password=None)
-
-
-KEY = None
+    answer = json.loads(boto3.client("lambda").invoke(
+        FunctionName=SIMULATOR, Payload=json.dumps({"sign": claims}).encode())["Payload"].read())
+    if not isinstance(answer, dict) or "assertion" not in answer:
+        sys.exit(f"the simulator {SIMULATOR} did not sign: {answer!r}. Deploy it "
+                 f"(deploy-supplierlink-sim.yml) after EMS's install has written its key.")
+    return answer["assertion"]
 
 
 def assertion(supplier: str, contact: str, *, covered: bool = True, buyer: str = BUYER) -> str:
@@ -98,8 +98,7 @@ def assertion(supplier: str, contact: str, *, covered: bool = True, buyer: str =
     else:
         says = {"permissions": NETWORK_PERMISSIONS if covered else PARTIAL_PERMISSIONS}
     return issue({"iss": "supplierlink", "aud": "ems-accounts", "sub": contact, "jti": uuid.uuid4().hex,
-                  "iat": now, "exp": now + 180, "buyer": buyer, "supplier": supplier, **says},
-                 private_key=KEY)
+                  "iat": now, "exp": now + 180, "buyer": buyer, "supplier": supplier, **says})
 
 
 def call(method: str, host: str, path: str, *, bearer: str | None = None, body=None):
@@ -136,8 +135,6 @@ def fix_for(answer) -> str:
 
 
 def main() -> None:
-    global KEY
-    KEY = network_key()
     print(f"supplier proof: buyer {BUYER} -> tenant {TENANT} on {HOST} (slot {SLOT}), mapped by {METHOD}\n")
 
     status, granted = session(assertion("proof-sup-a", "contact-a"))

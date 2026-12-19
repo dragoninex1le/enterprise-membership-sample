@@ -12,13 +12,21 @@ Parameters:
   ApiApex:
     Type: String
     Description: EMS's API apex for the slot, e.g. porth-dau.ems.estynsoftware.cloud
+  EstynSettingsTable:
+    Type: String
+    Default: ems-settings
+    Description: EMS's settings table, where the slot's signing key is sealed
+  EstynSettingsSecret:
+    Type: String
+    Default: ems-settings/key
+    Description: The settings table's key secret, which opens the sealed key
 
 Resources:
   SimulatorRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub ems-supplierlink-sim-${EnvironmentSlot}
-      Description: SupplierLink simulator - reads the slot's SupplierLink signing key.
+      Description: SupplierLink simulator - reads the slot's SupplierLink signing key from EMS's settings.
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -32,15 +40,33 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Effect: Allow
-                Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ems/${EnvironmentSlot}/suppliers/supplierlink/simulator-private-key
-              - Effect: Allow
-                Action: kms:Decrypt
-                Resource: '*'
+              # The key secret opens every sealed value in the table, so what this role
+              # may READ is the ems-supplierlink component only: its rows through the
+              # index, and the two kinds of row that say whether they changed. The same
+              # shape as EMS's Shopify app (template.yml, ShopifySettings).
+              - Sid: SupplierLinkSettings
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}/index/by-component
                 Condition:
-                  StringEquals:
-                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [ems-supplierlink]
+                  "Null":
+                    dynamodb:LeadingKeys: "false"
+              - Sid: SupplierLinkSettingsVersions
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem]
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EstynSettingsTable}
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["@table", "@meta#*"]
+                  "Null":
+                    dynamodb:LeadingKeys: "false"
+              - Sid: SettingsKey
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                # Six characters Secrets Manager adds to the name.
+                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EstynSettingsSecret}-??????
 
   # Called from the SupplierLink sign-in page in the EMS frontend (/supplierlink), so it
   # answers CORS. No credentials are sent, so any origin may call it.
@@ -67,6 +93,8 @@ Resources:
         Variables:
           ENVIRONMENT_SLOT: !Ref EnvironmentSlot
           API_APEX: !Ref ApiApex
+          ESTYN_SETTINGS_PROVIDER: aws
+          ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
       Events:
         Login:
           Type: HttpApi
@@ -79,6 +107,9 @@ Resources:
           Properties: { ApiId: !Ref SimulatorApi, Path: /openapi.json, Method: GET }
 
 Outputs:
+  SimulatorFunctionName:
+    Description: Invoked directly by supplier-proof.yml to sign its assertions.
+    Value: !Ref SimulatorFunction
   SimulatorUrl:
     Description: The API base the /supplierlink page calls (POST login); docs at docs.
     Value: !Sub https://${SimulatorApi}.execute-api.${AWS::Region}.amazonaws.com/

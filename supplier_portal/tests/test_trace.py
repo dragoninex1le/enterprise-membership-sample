@@ -34,7 +34,7 @@ def _event(path, method="POST", body=None, headers=None, mapping_key="suppliers"
 
 @pytest.fixture()
 def entry(monkeypatch):
-    monkeypatch.delenv("SUPPLIERLINK_PUBLIC_KEY_PARAMETER", raising=False)
+    monkeypatch.delenv("ENVIRONMENT_SLOT", raising=False)
     monkeypatch.setattr(web, "_KEY", None)
     from supplier_portal import lambda_entry
 

@@ -32,6 +32,7 @@ on:
           - check-session-policy
           - backfill-tenant-index
           - auth-config
+          - retire-old-entries
       environment_name:
         description: 'Table-name suffix (the Environment stack parameter)'
         required: false
@@ -162,6 +163,20 @@ jobs:
               # Read-only; ignores $DRY.
               porth-install check-session-policy \
                 --prefix "/porth/${ENV_NAME}/auth-session-policy"
+              ;;
+            retire-old-entries)
+              # The settings move's last step: every Parameter Store entry and
+              # tenant data-key secret Porth replaced with settings, each with
+              # what happens to it and why. Deletes only with apply, and only
+              # what has its copy in settings; Terraform's and CloudFormation's
+              # own go when those are updated. Ignores env_scope: one install.
+              # A parameter cannot be restored; a secret can, for 30 days.
+              RETIRE_APPLY=""
+              [ "$APPLY" = "true" ] && RETIRE_APPLY="--apply"
+              porth-install retire \
+                --settings-table "$ESTYN_SETTINGS_TABLE" \
+                --environment "$ENV_NAME" \
+                $RETIRE_APPLY
               ;;
             backfill-tenant-index)
               porth-install backfill-tenant-index \

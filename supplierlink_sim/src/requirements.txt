@@ -2,3 +2,6 @@
 fastapi==0.115.6
 mangum==0.17.0
 cryptography>=42
+# The signing key is sealed in EMS's settings table. From CodeArtifact's estyn-platform-py
+# (scripts/pip-codeartifact.sh), the same version as EMS's other functions.
+estyn-settings==0.1.0

@@ -11,6 +11,17 @@ calls this API:
 
   GET  /docs    the API's own page; /openapi.json imports into Postman.
 
+One more call, not on the API: a direct invoke with ``{"sign": {...claims}}`` answers
+``{"assertion": ...}``, the claims signed as they are. The live proof
+(scripts/supplier_proof.py) signs its assertions this way, forged and unmapped ones
+included, so its role needs only to invoke this function, never the table's key secret.
+The HTTP API never sends a top-level "sign", so only a caller IAM lets invoke the
+function can ask.
+
+The key is the slot's ``supplierlink.simulator_private_key``, sealed in EMS's settings
+table (component ems-supplierlink), which EMS's install writes
+(supplier_portal/supplier_portal/supplierlink_keys.py).
+
 A FastAPI app behind Mangum, like EMS's other services. The private key never leaves
 this function. EMS is not changed by it.
 """
@@ -33,7 +44,9 @@ from pydantic import BaseModel
 
 SLOT = os.environ.get("ENVIRONMENT_SLOT", "")
 API_APEX = os.environ.get("API_APEX", "")  # e.g. porth-dau.ems.estynsoftware.cloud
-KEY_PARAMETER = f"/ems/{SLOT}/suppliers/supplierlink/simulator-private-key"
+#: Where the signing key is: EMS's settings table (supplier_portal.supplierlink_keys).
+KEY_COMPONENT = "ems-supplierlink"
+KEY_ITEM = "supplierlink.simulator_private_key"
 ISSUER = "supplierlink"
 AUDIENCE = "ems-accounts"
 LOGIN_LIFETIME_SECONDS = 180
@@ -61,13 +74,29 @@ class SignInResult(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Mangum runs this around every invocation, so the key is read once per container.
-    if not hasattr(app.state, "key"):
-        app.state.key = read_key()
+    key()
     yield
 
 
 app = FastAPI(title="SupplierLink simulator", lifespan=lifespan)
-handler = Mangum(app, lifespan="on")
+_web = Mangum(app, lifespan="on")
+
+
+def handler(event: Any, context: Any) -> Any:
+    """The HTTP API's requests, and the proof's direct ``{"sign": claims}``."""
+    if isinstance(event, dict) and set(event) == {"sign"}:
+        claims = event["sign"]
+        if not isinstance(claims, dict) or not claims:
+            return {"error": "sign takes the claims as a non-empty object"}
+        return {"assertion": sign(claims, key())}
+    return _web(event, context)
+
+
+def key():
+    """The slot's signing key, read once per container."""
+    if not hasattr(app.state, "key"):
+        app.state.key = read_key()
+    return app.state.key
 
 
 @app.post("/login")
@@ -123,11 +152,15 @@ def sign(payload: dict, key) -> str:
 
 
 def read_key():
-    """The slot's SupplierLink signing key, from Parameter Store."""
-    import boto3
+    """The slot's SupplierLink signing key, sealed in EMS's settings table."""
+    import estyn_settings
     from cryptography.hazmat.primitives import serialization
 
-    pem = boto3.client("ssm").get_parameter(Name=KEY_PARAMETER, WithDecryption=True)["Parameter"]["Value"]
+    handle = estyn_settings.connect_from_env(environments=[SLOT])
+    handle.load(component=KEY_COMPONENT)
+    pem = handle.get_str(KEY_ITEM, environment=SLOT)
+    if not pem:
+        raise LookupError(f"no {KEY_ITEM} for {SLOT}: EMS's install writes it")
     return serialization.load_pem_private_key(pem.encode(), password=None)
 
 

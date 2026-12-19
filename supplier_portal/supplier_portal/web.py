@@ -55,12 +55,20 @@ _KEY = None
 
 
 def supplierlink_key():
-    """SupplierLink's public key (PEM, SSM String), read once per container."""
+    """SupplierLink's public key, from EMS's settings table (component ems-supplierlink,
+    item supplierlink.public_key, this environment's), read once per container."""
     global _KEY
     if _KEY is None:
-        import boto3
+        import estyn_settings
 
-        pem = boto3.client("ssm").get_parameter(Name=os.environ["SUPPLIERLINK_PUBLIC_KEY_PARAMETER"])["Parameter"]["Value"]
+        from supplier_portal.supplierlink_keys import COMPONENT, PUBLIC_KEY
+
+        environment = os.environ["ENVIRONMENT_SLOT"]
+        handle = estyn_settings.connect_from_env(environments=[environment])
+        handle.load(component=COMPONENT)
+        pem = handle.get_str(PUBLIC_KEY, environment=environment)
+        if not pem:
+            raise LookupError(f"no {PUBLIC_KEY} for {environment}")
         _KEY = assertion.load_public_key(pem)
     return _KEY
 
@@ -157,8 +165,9 @@ def build() -> FastAPI:
         try:
             key = supplierlink_key()
         except Exception as exc:  # noqa: BLE001 — a missing or unreadable key is configuration, said as such
-            log.error("supplier_session.no_network_key parameter=%s error=%s",
-                      os.environ.get("SUPPLIERLINK_PUBLIC_KEY_PARAMETER"), type(exc).__name__)
+            log.error("supplier_session.no_network_key setting=%s environment=%s error=%s",
+                      "supplierlink.public_key", os.environ.get("ENVIRONMENT_SLOT"),
+                      type(exc).__name__)
             return JSONResponse({"error": "network_key_unavailable"}, status_code=503)
         try:
             contact = assertion.check(body.assertion, public_key=key)

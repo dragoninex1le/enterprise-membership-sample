@@ -149,16 +149,16 @@ def test_neither_the_session_nor_the_assertion_is_logged(make, network_key, capl
 
 
 def test_an_unreadable_network_key_is_named_not_a_500(network_key, monkeypatch, caplog):
-    """Found live: with the key parameter unreadable every request was a bare 500."""
+    """Found live: with the key unreadable every request was a bare 500."""
     monkeypatch.setattr(web, "_KEY", None)
-    monkeypatch.setenv("SUPPLIERLINK_PUBLIC_KEY_PARAMETER", "/ems/test/suppliers/supplierlink/public-key")
+    monkeypatch.setenv("ENVIRONMENT_SLOT", "porth-test")
 
     def no_key():
-        raise RuntimeError("ParameterNotFound")
+        raise LookupError("no supplierlink.public_key for porth-test")
 
     monkeypatch.setattr(web, "supplierlink_key", no_key)
     api = web.build()
     api.dependency_overrides[web.links] = lambda: OneLink(linked())
     r = TestClient(api, base_url=f"https://{HOST}").post("/suppliers/session", json={"assertion": "a.b.c"})
     assert (r.status_code, r.json()) == (503, {"error": "network_key_unavailable"})
-    assert "/ems/test/suppliers/supplierlink/public-key" in caplog.text
+    assert "setting=supplierlink.public_key environment=porth-test" in caplog.text

@@ -590,6 +590,18 @@ jobs:
           SHOPIFY_CLIENT_SECRET_PORTH_SAMPLE: ${{ secrets.SHOPIFY_CLIENT_SECRET_PORTH_SAMPLE }}
         run: scripts/porth-shopify-auth-apply.sh
 
+      # ── SupplierLink's signing keys (EMS's own: component ems-supplierlink) ──
+      # Each declared environment's P-256 pair, in EMS's settings table: made the
+      # first time, kept after (--rotate, run by hand, replaces it). The supplier
+      # portal reads the public key; the SupplierLink simulator, the private one,
+      # sealed. They were Parameter Store entries Terraform wrote (suppliers.tf).
+      - name: Write SupplierLink's signing keys (ems-supplierlink)
+        working-directory: supplier_portal
+        env:
+          ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
+          ENV_SCOPES: ${{ steps.tables.outputs.env_scopes }}
+        run: python -m supplier_portal.supplierlink_keys --table "$ESTYN_SETTINGS_TABLE" --secret "$ESTYN_SETTINGS_SECRET" --environments "$ENV_SCOPES" --apply
+
       # ── Porth's permissions match this release's catalogue ─────────────────
       # PORTH-656. Before the migrations, because the 0.4.1 catalogue migration
       # lets a record already at the new key supersede every per-tenant copy:

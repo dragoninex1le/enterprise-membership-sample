@@ -109,9 +109,24 @@ def test_only_the_portal_writes_buyer_links(res):
 
 
 def test_the_portal_can_read_the_public_key_but_not_the_private_one(res):
-    portal = [resource for name, actions, resource in _statements(res) if name == "SupplierPortalRole"]
-    assert any("supplierlink/public-key" in r for r in portal)
-    assert not any("private-key" in r or "supplierlink/*" in r for r in portal)
+    """Both are in EMS's settings table (component ems-supplierlink); the private key is
+    sealed, and only the table's key secret opens it, which the portal never holds."""
+    portal = [(actions, resource) for name, actions, resource in _statements(res)
+              if name == "SupplierPortalRole"]
+    assert any("EstynSettingsTable" in r and "dynamodb:Query" in a for a, r in portal)
+    assert not any("secretsmanager:GetSecretValue" in a for a, _ in portal)
+
+
+def test_nothing_reads_supplierlinks_keys_from_parameter_store(res):
+    assert not any("supplierlink" in resource and any(a.startswith("ssm:") for a in actions)
+                   for _, actions, resource in _statements(res))
+
+
+def test_the_proof_has_the_simulator_sign_rather_than_hold_its_key(res):
+    proof = [(actions, resource) for name, actions, resource in _statements(res)
+             if name == "PorthUatRunnerRole"]
+    assert any("ems-supplierlink-sim-" in r and "lambda:InvokeFunction" in a for a, r in proof)
+    assert not any("secretsmanager:GetSecretValue" in a for a, _ in proof)
 
 
 def test_suppliers_is_bound_to_the_apps_role():
