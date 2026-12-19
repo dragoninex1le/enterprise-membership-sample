@@ -11,9 +11,11 @@ import { PERMISSIONS } from '../constants'
 // The glossary's approvers, for a platform admin (PORTH-722, PORTH-758). A term is
 // added to the shared glossary through the repository's three tributaries, in order:
 // its tenant, its organisation, every tenant (permissions.json, repository "glossary").
-// Each tributary has its own section, and each section appoints its own approvers:
-// a tenant's approver from that tenant, an organisation's from its tenants, and every
-// tenant's from any tenant.
+// Each tributary has its own section, listing its approvers. A section appoints
+// where this person holds the tributary's appoint permission: a tenant's approver from
+// that tenant, an organisation's from its tenants, and every tenant's from any tenant.
+// A tenant admin appoints the tenant and organisation approvers (both tenant-admin
+// permissions) on their Glossary page; a platform admin the every-tenant ones here.
 
 const btn = 'rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-40'
 const pick = 'rounded-md border-gray-300 text-sm'
@@ -120,6 +122,9 @@ export default function GlossaryApproversPage() {
                 {here.length === 0 && <tr><td className="py-1.5 text-gray-500">Nobody yet: terms stop before this step.</td></tr>}
               </tbody>
             </table>
+            {!canAppoint && (
+              <p className="mt-2 text-xs text-gray-500">Each tenant's admin appoints these, on their Glossary page.</p>
+            )}
             {canAppoint && (
               <AppointHere point={point} orgs={orgs} tenants={tenants} people={people} rows={rows}
                 loadPeople={peopleOf} orgName={orgName}

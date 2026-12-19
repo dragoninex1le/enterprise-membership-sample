@@ -19,6 +19,23 @@ const btn = 'rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ring-g
 const primary = 'rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40'
 const EMPTY: TermBody = { title: '', body: '', see_also: [] }
 
+// Where a tenant admin appoints approvers, from their own tenant's people (PORTH-758):
+// the tenant point, and the organisation point (glossary.appoint.organisation is a
+// tenant admin's permission). A platform admin appoints every tenant's approvers.
+const OWN_POINTS = ['tenant', 'organisation'] as const
+const OWN_TITLE: Record<(typeof OWN_POINTS)[number], string> = {
+  tenant: 'Who approves for your tenant',
+  organisation: 'Who approves for your organisation',
+}
+const OWN_EXPLAIN: Record<(typeof OWN_POINTS)[number], string> = {
+  tenant: 'They approve terms written here before the whole tenant reads them.',
+  organisation: 'They approve terms a tenant\'s approver accepted before every tenant of your organisation reads them. You appoint them from your own tenant; other tenants\' admins appoint from theirs.',
+}
+const OWN_EMPTY: Record<(typeof OWN_POINTS)[number], string> = {
+  tenant: 'Nobody yet: terms written here wait until you appoint someone.',
+  organisation: 'Nobody yet: terms stop at the tenant until someone is appointed here.',
+}
+
 /** A person's name as the screens show it: display name, else first and last, else email. */
 function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
@@ -143,7 +160,7 @@ export default function GlossaryPage() {
   const [mode, setMode] = useState<'read' | 'new' | 'edit' | 'suggest'>('read')
   const [showHistory, setShowHistory] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [pick, setPick] = useState('')
+  const [picks, setPicks] = useState<Record<string, string>>({})
 
   const fail = (err: unknown) => setError(errorText(err))
 
@@ -227,8 +244,10 @@ export default function GlossaryPage() {
     return out
   }
 
-  const tenantPoint = me?.appoints.includes('tenant') && !me.platform_operator
-  const ownAppointees = appointed.filter(a => a.point === 'tenant' && a.tenant_id === self?.tenant_id)
+  const ownPoints = OWN_POINTS.filter(p => me?.appoints.includes(p) && !me.platform_operator)
+  // The service already keeps these to your tenant and your organisation.
+  const appointedAt = (point: Point) =>
+    appointed.filter(a => a.point === point && (point !== 'tenant' || a.tenant_id === self?.tenant_id))
 
   return (
     <div className="grid grid-cols-[18rem_1fr] gap-8">
@@ -345,31 +364,39 @@ export default function GlossaryPage() {
           </section>
         )}
 
-        {tenantPoint && sharing && (
-          <section className="rounded-lg border border-gray-200 p-4">
-            <h3 className="font-medium">Who approves for your tenant</h3>
-            <p className="text-xs text-gray-500">They approve terms written here before the whole tenant reads them. Approvers for the organisation and for every tenant are appointed by a platform admin.</p>
-            <ul className="mt-2 text-sm">
-              {ownAppointees.map(a => (
-                <li key={a.user_id} className="flex justify-between py-1">
-                  <span>{who(a.user_id)}</span>
-                  <button className={btn} onClick={() => act(glossaryApi.endAppointment(a))}>Remove</button>
-                </li>
-              ))}
-              {ownAppointees.length === 0 && <li className="text-gray-500">Nobody yet: terms written here wait until you appoint someone.</li>}
-            </ul>
-            <form className="mt-2 flex gap-2" onSubmit={e => {
-              e.preventDefault()
-              act(glossaryApi.appoint({ point: 'tenant', tenant_id: self!.tenant_id, user_id: pick, organization_id: self!.organization_id }), () => setPick(''))
-            }}>
-              <select aria-label="Person" value={pick} onChange={e => setPick(e.target.value)} className="rounded-md border-gray-300 text-sm">
-                <option value="">Choose someone…</option>
-                {people.filter(u => !ownAppointees.some(a => a.user_id === u.id)).map(u =>
-                  <option key={u.id} value={u.id}>{nameOf(u)} ({u.email}){u.id === self?.id ? ' — you' : ''}</option>)}
-              </select>
-              <button type="submit" className={btn} disabled={!pick}>Appoint</button>
-            </form>
-          </section>
+        {sharing && ownPoints.map(point => {
+          const rows = appointedAt(point)
+          const pick = picks[point] ?? ''
+          return (
+            <section key={point} className="rounded-lg border border-gray-200 p-4">
+              <h3 className="font-medium">{OWN_TITLE[point]}</h3>
+              <p className="text-xs text-gray-500">{OWN_EXPLAIN[point]}</p>
+              <ul className="mt-2 text-sm">
+                {rows.map(a => (
+                  <li key={`${a.tenant_id}/${a.user_id}`} className="flex justify-between py-1">
+                    <span>{who(a.user_id, a.tenant_id)}</span>
+                    <button className={btn} onClick={() => act(glossaryApi.endAppointment(a))}>Remove</button>
+                  </li>
+                ))}
+                {rows.length === 0 && <li className="text-gray-500">{OWN_EMPTY[point]}</li>}
+              </ul>
+              <form className="mt-2 flex gap-2" onSubmit={e => {
+                e.preventDefault()
+                act(glossaryApi.appoint({ point, tenant_id: self!.tenant_id, user_id: pick, organization_id: self!.organization_id }),
+                  () => setPicks(p => ({ ...p, [point]: '' })))
+              }}>
+                <select aria-label="Person" value={pick} onChange={e => setPicks(p => ({ ...p, [point]: e.target.value }))} className="rounded-md border-gray-300 text-sm">
+                  <option value="">Choose someone…</option>
+                  {people.filter(u => !rows.some(a => a.tenant_id === self?.tenant_id && a.user_id === u.id)).map(u =>
+                    <option key={u.id} value={u.id}>{nameOf(u)} ({u.email}){u.id === self?.id ? ' — you' : ''}</option>)}
+                </select>
+                <button type="submit" className={btn} disabled={!pick}>Appoint</button>
+              </form>
+            </section>
+          )
+        })}
+        {sharing && ownPoints.length > 0 && (
+          <p className="text-xs text-gray-500">Approvers for every tenant are appointed by a platform admin.</p>
         )}
       </main>
     </div>

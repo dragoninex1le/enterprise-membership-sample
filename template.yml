@@ -1904,8 +1904,8 @@ Resources:
       Stage: $default
       ApiMappingKey: shared
 
-  # The platform host too: a platform admin appoints the glossary's organisation and
-  # every-tenant approvers from the platform tenant (api.{slot}).
+  # The platform host too: a platform admin sees every point's glossary approvers and
+  # appoints the every-tenant ones from the platform tenant (api.{slot}).
   PlatformApiSharedMapping:
     Type: AWS::ApiGatewayV2::ApiMapping
     Condition: HasSharingApi

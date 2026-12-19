@@ -227,13 +227,16 @@ def desk(ctx=Depends(context)) -> list[dict]:
 @glossary.get("/appointments")
 def appointments(ctx=Depends(context)) -> list[dict]:
     """Everyone appointed at every point that the reader may appoint at, within their
-    reach: a platform admin sees all of them, a tenant admin their own tenant's."""
+    reach: a tenant admin their own tenant's and organisation's. A platform admin sees
+    every point's, including the ones a tenant admin appoints (PORTH-758)."""
     store, caller, _ = ctx
     definition = _definition()
     out = []
     for row in store.assignments(G_REPO):
         point = definition.approval_point(row["role"])
-        if point is None or point.appoint_permission not in caller.permissions:
+        if point is None:
+            continue
+        if not caller.platform_operator and point.appoint_permission not in caller.permissions:
             continue
         if not (caller.platform_operator or point.audience in ("each-tenant", "public")
                 or (point.audience == "tenant" and row["tenant_id"] == caller.tenant_id)

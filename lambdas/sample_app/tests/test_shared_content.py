@@ -94,8 +94,8 @@ APPROVE = {"glossary.approve.tenant", "glossary.approve.organisation", "glossary
 WRITE = {"glossary.read", "glossary.write"}
 ALL = {"templates.read", "templates.write", "templates.share", "templates.adopt", *WRITE, *APPROVE}
 #: What Porth grants a tenant admin, and a platform admin, from the declaration.
-TENANT_ADMIN = ALL | {"glossary.appoint.tenant"}
-PLATFORM_ADMIN = {"glossary.read", "glossary.appoint.organisation", "glossary.appoint.everyone"}
+TENANT_ADMIN = ALL | {"glossary.appoint.tenant", "glossary.appoint.organisation"}
+PLATFORM_ADMIN = {"glossary.read", "glossary.appoint.everyone"}
 
 
 def _event(tenant, user, org="org-1", sharing=False, perms=ALL, operator=False):
@@ -189,12 +189,13 @@ def _appoint(client, point, tenant, user, org=None):
 @pytest.fixture
 def path(apis):
     """acme and globex share org-1; initech is in org-2. Approvers: a1 for acme's tenant
-    point (by acme's admin), o1 in globex for org-1, e1 in initech for every tenant (both
-    by a platform admin)."""
+    point (by acme's admin), o1 in globex for org-1 (by globex's admin), e1 in initech for
+    every tenant (by a platform admin)."""
     acme_admin = apis("acme", "admin", sharing=True, perms=TENANT_ADMIN)
     assert _appoint(acme_admin, "tenant", "acme", "a1").status_code == 201
+    globex_admin = apis("globex", "admin", sharing=True, perms=TENANT_ADMIN)
+    assert _appoint(globex_admin, "organisation", "globex", "o1").status_code == 201
     platform = apis("platform", "root", org=None, sharing=True, perms=PLATFORM_ADMIN, operator=True)
-    assert _appoint(platform, "organisation", "globex", "o1", "org-1").status_code == 201
     assert _appoint(platform, "everyone", "initech", "e1", "org-2").status_code == 201
     return {
         "writer": apis("acme", "u1"), "writer_shared": apis("acme", "u1", sharing=True),
@@ -203,7 +204,8 @@ def path(apis):
         "o1": apis("globex", "o1", sharing=True), "globex": apis("globex", "u3", sharing=True),
         "e1": apis("initech", "e1", org="org-2", sharing=True),
         "initech": apis("initech", "u4", org="org-2", sharing=True),
-        "acme_admin": acme_admin, "platform": platform,
+        "acme_admin": acme_admin, "globex_admin": globex_admin, "platform": platform,
+        "initech_admin": apis("initech", "admin", org="org-2", sharing=True, perms=TENANT_ADMIN),
     }
 
 
@@ -312,23 +314,39 @@ def test_a_withdrawn_term_is_its_writers_alone(path):
 
 def test_appointments_follow_the_points_permission_and_reach(path):
     acme_admin, platform = path["acme_admin"], path["platform"]
-    # A tenant admin appoints in their own tenant only, and only at the tenant point.
+    # A tenant admin appoints at the tenant point in their own tenant only.
     out = _appoint(acme_admin, "tenant", "globex", "u9")
     assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointee_out_of_reach"
-    out = _appoint(acme_admin, "organisation", "acme", "u9")
+    # And at the organisation point, from their own tenant (PORTH-758: a tenant admin's
+    # permission). Another tenant's people are out of reach, in the organisation or not:
+    # EMS cannot look a tenant's organisation up, so it does not trust the screen's word.
+    assert _appoint(acme_admin, "organisation", "acme", "a2").status_code == 201
+    for tenant, org in (("globex", "org-1"), ("initech", "org-2")):
+        out = _appoint(acme_admin, "organisation", tenant, "u9", org)
+        assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointee_out_of_reach"
+    # A platform admin no longer appoints at the organisation point.
+    out = _appoint(platform, "organisation", "globex", "u9", "org-1")
     assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointer_lacks_permission"
     # Someone holding no appointment permission appoints nobody.
     out = _appoint(path["colleague"], "tenant", "acme", "u2")
     assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointer_lacks_permission"
-    # A tenant admin sees their own tenant's appointees; a platform admin sees every point's.
+    # A tenant admin sees their own tenant's appointees and their organisation's, from
+    # any of its tenants; a platform admin sees every point's.
     mine = acme_admin.get("/shared/glossary/appointments").json()
-    assert [(r["point"], r["tenant_id"], r["user_id"]) for r in mine] == [("tenant", "acme", "a1")]
+    assert [(r["point"], r["tenant_id"], r["user_id"]) for r in mine] == \
+        [("tenant", "acme", "a1"), ("organisation", "acme", "a2"), ("organisation", "globex", "o1")]
+    assert path["initech_admin"].get("/shared/glossary/appointments").json() == []
     listed = platform.get("/shared/glossary/appointments").json()
     assert [(r["point"], r["tenant_id"], r.get("organization_id")) for r in listed] == \
-        [("organisation", "globex", "org-1"), ("everyone", "initech", "org-2")]
+        [("tenant", "acme", "org-1"), ("organisation", "acme", "org-1"),
+         ("organisation", "globex", "org-1"), ("everyone", "initech", "org-2")]
     me = path["a1"].get("/shared/glossary/me").json()
     assert me["approves"] == ["tenant"] and me["appoints"] == []
-    assert acme_admin.get("/shared/glossary/me").json()["appoints"] == ["tenant"]
+    assert acme_admin.get("/shared/glossary/me").json()["appoints"] == ["tenant", "organisation"]
+    assert platform.get("/shared/glossary/me").json()["appoints"] == ["everyone"]
+    # A tenant admin removes an organisation approver from another tenant of their
+    # organisation, since reach is the organisation's.
+    assert acme_admin.delete("/shared/glossary/appointments/organisation/globex/o1").status_code == 204
     # A point keeps its last approver; with a second one, either may go.
     last = acme_admin.delete("/shared/glossary/appointments/tenant/acme/a1")
     assert last.status_code == 409 and "last_holder" in last.text

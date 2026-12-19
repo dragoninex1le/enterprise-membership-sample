@@ -149,9 +149,9 @@
       "key": "glossary.appoint.organisation",
       "display_name": "Appoint organisation glossary approvers",
       "category": "Glossary",
-      "admin_role": "platform-admin",
+      "admin_role": "tenant-admin",
       "sort_order": 41,
-      "description": "Appoint and remove the people who approve terms at the organisation point."
+      "description": "Appoint and remove the people who approve terms at the organisation point, in your own organisation."
     },
     {
       "key": "glossary.appoint.everyone",
