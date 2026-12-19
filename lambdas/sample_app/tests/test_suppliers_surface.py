@@ -129,6 +129,16 @@ def test_the_proof_has_the_simulator_sign_rather_than_hold_its_key(res):
     assert not any("secretsmanager:GetSecretValue" in a for a, _ in proof)
 
 
+def test_the_simulators_role_keeps_its_description():
+    """EMS's deploy role (sample-app-deploy-role) may not change a role's description,
+    and CloudFormation calls iam:UpdateRoleDescription for any change to it, on the
+    update and again on its rollback. Changing it wedged the porth-dau simulator stack
+    in UPDATE_ROLLBACK_FAILED on 2026-12-19."""
+    text = (ROOT / "supplierlink_sim" / "template.yml").read_text()
+    assert ("Description: SupplierLink simulator - reads the slot's SupplierLink "
+            "signing key.\n") in text
+
+
 def test_suppliers_is_bound_to_the_apps_role():
     bindings = json.loads((ROOT / "deploy" / "porth" / "session-policy" / "index.template.json").read_text())["bindings"]
     # The same role and policies as /sample. Not the same surfaces (PORTH-715):
