@@ -348,6 +348,10 @@ def _put_idps(porth: Porth, owner: str, t: dict) -> None:
 CREATED_FIELDS = {"PK", "SK", "gsi1pk", "gsi1sk", "gsi2pk", "gsi2sk", "tenant_id", "org_id", "org_name",
                   "display_name", "tenant_tier", "status", "created_at", "updated_at", "created_by",
                   "idp_config_override"}
+#: Safe to lose on a move: newer porth-common (Porth 0.5.x, PORTH-711) stamps `idps_revision` on the
+#: tenant row at each IdP write, as a concurrency check - the next write reads it, conditions on it and
+#: sets a new one, and a row without one reads as "no IdP write yet". Recreating the row only resets it.
+REBUILT_ON_MOVE = {"idps_revision"}
 
 
 def _owned(porth: Porth, env_scope: str, owner: str) -> list[str]:
@@ -412,7 +416,7 @@ def _update(porth: Porth, env_scope: str, dry_run: bool, dataset: dict, wanted: 
         if existing.org_id != org.id:
             row = porth.db.get_item(TableName=tenants_table, ConsistentRead=True,
                                     Key={k: {"S": v} for k, v in _metadata_key(env_scope, tid).items()})["Item"]
-            extra = sorted(set(row) - CREATED_FIELDS)
+            extra = sorted(set(row) - CREATED_FIELDS - REBUILT_ON_MOVE)
             if extra or existing.status != "active":
                 raise ContractError(
                     "refused", "dataset_conflict",
