@@ -92,6 +92,8 @@ ROOT = "root"
 #: The desk a shared root's owner group decides readers' suggestions on (PORTH-770).
 ROOT_DESK = "root"
 OBJECT = "OBJECT"
+#: What a closed addition leaves in its partition: the root object it became (PORTH-770).
+MOVED = "MOVED"
 #: How many earlier versions of a glossary term are kept on its row.
 HISTORY_KEEP = 20
 #: The index attributes; never returned to a caller.
@@ -360,6 +362,22 @@ class SharedContentStore:
             else:
                 returned.append(suggestion)
         return returned
+
+    def close(self, repo: str, object_type: str, object_id: str, moved_to: str) -> None:
+        """Remove an addition promoted into the shared root, leaving only a row that
+        names the root object it became, so its identifier still resolves."""
+        self.delete(repo, object_type, object_id)
+        self.table.put_item(Item={"pk": self.partition(repo, object_type, object_id), "sk": MOVED,
+                                  "object_id": object_id, "moved_to": moved_to, "at": now()})
+
+    def moved_to(self, repo: str, object_type: str, object_id: str) -> str | None:
+        """The root object a closed addition became, or None."""
+        try:
+            pk = self.partition(repo, object_type, object_id)
+        except ValueError:
+            return None
+        row = self.table.get_item(Key={"pk": pk, "sk": MOVED}).get("Item")
+        return str(row["moved_to"]) if row else None
 
     def delete(self, repo: str, object_type: str, object_id: str) -> None:
         """The object and everything in its partition. Its track stays."""

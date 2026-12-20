@@ -375,7 +375,7 @@ def _to_everyone(p, title="Remittance advice", body="A note"):
     return oid, last.json()
 
 
-def test_a_root_term_is_looked_after_by_the_roots_owner_group(people, apis):
+def test_a_root_term_is_looked_after_by_the_roots_owner_group(people, apis, table):
     """PORTH-770: on a root term the owner group's edits go live, readers' suggestions
     wait on the root's desk for it, and nothing is approved, declined or taken out."""
     p = people
@@ -412,6 +412,11 @@ def test_a_root_term_is_looked_after_by_the_roots_owner_group(people, apis):
     assert out.status_code == 403 and out.json()["detail"]["reason"] == "nothing_to_decide"
     moved = curator.put(f"/shared/glossary/{rid}/owner", json={"group_id": "initech:tenant"})
     assert moved.status_code == 409 and moved.json()["detail"]["reason"] == "root_owner_set_in_porth"
+    # The closed addition's id resolves from the row it left; only the owner group deletes.
+    assert sc.SharedContentStore(table, "e-test").moved_to("glossary", "term", oid) == rid
+    assert p["writer"].delete(f"/shared/glossary/{rid}").status_code in (403, 404)
+    assert curator.delete(f"/shared/glossary/{rid}").status_code == 204
+    assert _titles(p["globex"]) == []
 
 
 def test_two_approvals_at_once_make_one_root_term(people, table):

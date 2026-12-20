@@ -318,8 +318,9 @@ export default function GlossaryPage() {
     const s = t.status
     const owner = isMine(t)
     if (s.in_root && me?.owns_root) {
-      // The root's owner group: its edits go live.
+      // The root's owner group: its edits go live, and it removes terms from the glossary.
       out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>Edit</button>)
+      out.push(<button key="del" className={btn} onClick={() => act(glossaryApi.remove(t.object_id), () => setOpenId(null))}>Delete</button>)
     } else if (s.in_root) {
       out.push(<button key="suggest" className={btn} onClick={() => setMode('suggest')}>Suggest a change</button>)
     } else if (owner) {

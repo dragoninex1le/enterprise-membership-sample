@@ -255,13 +255,16 @@ def desk(ctx=Depends(context)) -> list[dict]:
 
 def _resolved(store, object_id: str) -> str:
     """*object_id*, or, for an addition promoted into the shared root, the root term it
-    became (from the track; PORTH-770)."""
+    became: from the row the closed addition left, else from the track (PORTH-770)."""
     try:
         addition = sc.ref(REPO, TYPE, object_id)
     except ValueError:
         return object_id
     if addition.tenant_id is None or store.get(REPO, TYPE, object_id) is not None:
         return object_id
+    pointer = store.moved_to(REPO, TYPE, object_id)
+    if pointer:
+        return pointer
     moved = tr.promoted_to(store, addition)
     return moved.object_id if moved else object_id
 
@@ -421,11 +424,12 @@ def change_owner(object_id: str, body: OwnerBody, ctx=Depends(context)) -> dict:
 @router.delete("/{object_id}", status_code=204, response_model=None, response_class=Response)
 def delete_term(object_id: str, ctx=Depends(context)) -> None:
     """The owner group deletes a term nobody else reads and nothing waits on. A term
-    others read has access removed first."""
+    others read has access removed first, except a root term: its root's owner group
+    removes it from the shared glossary."""
     store, caller, _ = ctx
     item, decision = sc.require(store, caller, REPO, TYPE, "delete", object_id)
     where = moves.shared_with(int(item["access_number"]))
-    if where["shared"] or where["pending"]:
+    if not in_root(item) and (where["shared"] or where["pending"]):
         raise HTTPException(status_code=409, detail={
             "reason": "still_shared",
             "detail": f"shared with {where['shared']}, waiting at {where['pending']}; remove access first"})
@@ -491,7 +495,7 @@ def _promote(store, caller: Caller, item: dict, decision, step: str) -> dict:
     store.append(tr.promoted(sc.ref(REPO, TYPE, item["object_id"]), sc.ref(REPO, TYPE, root_id),
                              caller, rule="allowed", tributary=step, group=decision.group,
                              number=number))
-    store.delete(REPO, TYPE, item["object_id"])
+    store.close(REPO, TYPE, item["object_id"], root_id)
     return describe(saved)
 
 
