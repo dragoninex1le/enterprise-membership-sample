@@ -52,6 +52,10 @@ export default function Sidebar() {
             <NavLink to="/admin/platform/glossary-approvers" className={linkClass}>
               <span>📖</span>Glossary approvers
             </NavLink>
+            {/* The platform tenant's own groups: the graveyard, and any it creates. */}
+            <NavLink to="/admin/tenant/groups" className={linkClass}>
+              <span>👥</span>Groups
+            </NavLink>
 
             {managing && (
               <>
@@ -118,6 +122,9 @@ export default function Sidebar() {
                 </NavLink>
                 <NavLink to={`/admin/tenant/claim-config${tenantId ? `?tenantId=${tenantId}` : ''}`} className={linkClass}>
                   <span>🗒️</span>Claim Mapping
+                </NavLink>
+                <NavLink to="/admin/tenant/groups" className={linkClass}>
+                  <span>👥</span>Groups
                 </NavLink>
                 <NavLink to="/admin/tenant/suppliers" className={linkClass}>
                   <span>🤝</span>Supplier network

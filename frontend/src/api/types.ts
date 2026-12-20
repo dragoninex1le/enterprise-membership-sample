@@ -261,3 +261,17 @@ export interface ClaimMappingConfig {
   compiled_hash?: string; example_jwt?: Record<string, unknown>
   validation_report?: string; created_at: string
 }
+
+// Groups (PORTH-763). A group is the only holder of rights on an object in a shared
+// repository; it never carries permissions. Ids are `{tenant}:{id}` for a tenant's own
+// groups, `{tenant}:tenant`, `org:{organisation}`, `everyone`, and `graveyard` in the
+// platform tenant.
+export type GroupKind = 'created' | 'tenant' | 'organisation' | 'everyone' | 'graveyard'
+export interface Group {
+  id: string; tenant_id: string; name: string; kind: GroupKind; built_in: boolean
+  created_at?: string | null; updated_at?: string | null
+}
+/** Stored members only: the whole tenant, whole organisation and everyone are implied. */
+export interface GroupMembers { group: Group; members: string[] }
+/** A user's stored groups in one tenant, and the group a new object of theirs takes. */
+export interface UserGroups { tenant_id: string; user_id: string; groups: string[]; default_group_id: string }

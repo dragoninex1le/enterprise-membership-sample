@@ -31,6 +31,7 @@ import PermissionsPage from './pages/PermissionsPage'
 import UsersPage from './pages/UsersPage'
 import RolesPage from './pages/RolesPage'
 import SupplierNetworkPage from './pages/SupplierNetworkPage'
+import GroupsPage from './pages/GroupsPage'
 
 /**
  * /admin/tenant/{roles,claim-config} are a tenant admin's own screens. A platform admin manages a
@@ -134,6 +135,9 @@ export const router = createBrowserRouter([
           { path: 'claim-mappings', element: <ClaimMappingsMoved /> },
           { path: 'permissions', element: <PermissionsPage /> },
           { path: 'users', element: <UsersPage /> },
+          // PORTH-763: always the signed-in admin's own tenant (the platform tenant for a
+          // platform admin) - Porth manages a tenant's groups only from inside it.
+          { path: 'groups', element: <GroupsPage /> },
           { path: 'suppliers', element: <SupplierNetworkPage /> },
         ],
       },
