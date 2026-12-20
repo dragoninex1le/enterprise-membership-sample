@@ -18,12 +18,9 @@ export const PERMISSIONS = {
   TEMPLATES_WRITE: 'templates.write',
   TEMPLATES_SHARE: 'templates.share',
   TEMPLATES_ADOPT: 'templates.adopt',
-  GLOSSARY_READ: 'glossary.read',
   GLOSSARY_WRITE: 'glossary.write',
-  // Approving at each point of the glossary's path, and appointing who approves there.
-  GLOSSARY_APPROVE_TENANT: 'glossary.approve.tenant',
-  GLOSSARY_APPROVE_ORGANISATION: 'glossary.approve.organisation',
-  GLOSSARY_APPROVE_EVERYONE: 'glossary.approve.everyone',
+  // Setting the approver group of each step of the glossary (PORTH-766). Approving
+  // itself is not a permission: it follows from being in the approver group.
   GLOSSARY_APPOINT_TENANT: 'glossary.appoint.tenant',
   GLOSSARY_APPOINT_ORGANISATION: 'glossary.appoint.organisation',
   GLOSSARY_APPOINT_EVERYONE: 'glossary.appoint.everyone',

@@ -4,6 +4,7 @@
   "/porth/users": "tenant-scoped-user",
   "/porth/roles": "tenant-scoped-rbac",
   "/porth/groups": "tenant-scoped-rbac",
+  "/porth/approver-groups": "tenant-scoped-rbac",
   "/porth/permissions": "tenant-scoped-rbac",
   "/porth/claim-mapping-configs": "tenant-scoped-rbac",
   "/porth/org-units": "tenant-scoped-rbac",

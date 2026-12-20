@@ -1,38 +1,61 @@
-"""EMS's store for content shared across tenants (Porth repositories, ADR-Z13).
+"""EMS's store for repository content (Porth repositories, group design; PORTH-778).
 
 Two repositories, declared in deploy/sample-app/permissions.json:
 
-* **invoice-templates**: each tenant owns its templates and may share one with its
-  organisation or with every tenant; a reader may take up a copy when the owner allows.
-* **glossary**: one shared root every tenant reads, like a small wiki (ElegansPedia's
-  shape). A term is added from its writer's tenant through three approval points:
-  the tenant, its organisation, then every tenant (PORTH-722, Richard 2026-12-18).
-  It stays one row, owned by its writer's tenant, and each approval widens how far
-  it reaches. A change to a term reached anywhere is a suggestion, approved at the
-  term's widest point.
+* **invoice-templates** (PORTH-780): each template is owned by its tenant's whole-tenant
+  group, so every user of the tenant owns it; it may be shared with the whole
+  organisation and then with everyone, and a reader may take up a copy when the owner
+  allows.
+* **glossary** (PORTH-779): one shared root every tenant reads. A term is written as a
+  private addition owned by its writer's default group (the whole-tenant group when they
+  are in none) and is proposed step by step: the whole tenant, the whole organisation,
+  then everyone. Each step waits for that step's approver group. Once a term is shared
+  through a step that needs approval, edits to it, its owner group's included, are held
+  as suggestions for the approver group of the widest such step.
 
-This is a *facts* store: it reads one row and hands Porth's check the facts. It never
-decides who may do what; :func:`porth_common.shared_content.storage.authorize` does.
+This is a *facts* store: it reads one object's partition and hands Porth's check the
+facts. It never decides who may do what; :func:`porth_common.shared_content.storage.authorize`
+does.
 
 One table, its own (``SHARED_CONTENT_TABLE``), kept apart from the ledgers so the
-sharing role, which reads across tenants, can reach nothing else. Keys:
+sharing role, which reads across tenants, can reach nothing else. Every object has a
+partition of its own, so one read returns the object and everything about it:
 
-====================================================  =====================================
-pk                                                    what
-====================================================  =====================================
-``ENV#{env}#TENANT#{tenant}#REPO#{repo}``             a tenant's own objects
-``ENV#{env}#ROOT#REPO#{repo}``                        a shared root's objects, assignments
-``ENV#{env}#TRACK#{owner}#{repo}#{object}``           the track of one object
-====================================================  =====================================
+=================================================================  ==========================
+pk                                                                 sk
+=================================================================  ==========================
+``ENV#{env}#TENANT#{owner}#REPO#{repo}#OBJ#{type}#{id}``           ``OBJECT``: the object;
+                                                                   ``GROUP#{group}``: a share
+                                                                   with a group of its tenant;
+                                                                   ``SUGGESTION#{at}#{id}``:
+                                                                   a held edit
+``ENV#{env}#ROOT#REPO#{repo}#OBJ#{type}#{id}``                     the same, for a shared root
+``ENV#{env}#TRACK#{owner}#{repo}#{object}``                        the track of one object
+=================================================================  ==========================
 
-The first matches the tenant session policy's ``…#TENANT#{tenant}#*`` fence, so the
-ordinary tenant role reads and writes its own objects and nothing else. Object ids
-carry their owner (``{owner}:{uuid}``, ``root:{uuid}``) so the sharing API can address
-another tenant's object without a lookup. An object in a tributary also carries the
-``by-audience`` index key, which is how a reader finds what is shared with it; every
-object found that way is checked again before it is returned. An object waiting at an
-approval point, or carrying a suggested change, is indexed under ``pending`` instead,
-so the people who decide find it; readers look there too, and the check decides.
+Every tenant-rooted partition begins ``ENV#{env}#TENANT#{tenant}#``, which is exactly what
+the tenant session policy's fence matches, so the ordinary tenant role reaches its own
+tenant's objects and nothing else. Object ids carry their owner (``{owner}:{uuid}``,
+``root:{uuid}``) so the sharing API can address another tenant's object without a lookup.
+
+Three indexes:
+
+* ``by-group`` (``gpk``/``gsk``): ``ENV#{env}#TENANT#{tenant}#OWNER#{group}`` on an object
+  row answers "everything my groups own"; ``…#GROUP#{group}`` on a live group row answers
+  "everything shared with my group". Both begin with the tenant, so the tenant role is
+  fenced on the index as on the table.
+* ``by-audience`` (``apk``/``ask``): the widest wide group an object is shared with, from
+  the fixed sharing bits: ``ENV#{env}#AUD#{repo}#{type}#everyone``, ``…#org#{org}`` or
+  ``…#tenant#{tenant}``. How a reader finds what is shared with them; every object found
+  that way is checked again before it is returned.
+* ``by-pending`` (``ppk``/``psk``): ``ENV#{env}#PENDING#{repo}#{type}#{tributary}#{scope}``
+  on whatever waits for that step's approver group at that scope: an object waiting at a
+  wide step, a group row waiting at the tenant-groups step, a held edit. An approver's
+  desk is one query per desk. Read only through the sharing API.
+
+Writes that change an object are conditional on the access number the act was decided on
+(Porth's storage rule, PORTH-771): two approvers deciding at once leave one decision in
+effect, and the other gets :class:`Changed`.
 """
 
 from __future__ import annotations
@@ -47,31 +70,39 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 
-from porth_common.shared_content import layout
-from porth_common.shared_content.assignments import Assignment
-from porth_common.shared_content.check import Caller, ObjectFacts
-from porth_common.shared_content.declarations import RepositoryDefinition
+from porth_common.models import group as groups
+from porth_common.shared_content import layout, moves
+from porth_common.shared_content.check import Caller, CheckSpec, ObjectFacts
+from porth_common.shared_content.declarations import WIDE, RepositoryDefinition
 from porth_common.shared_content.track import ObjectRef, TrackRecord
 
 TABLE_ENV = "SHARED_CONTENT_TABLE"
+GROUP_INDEX = "by-group"
 AUDIENCE_INDEX = "by-audience"
+PENDING_INDEX = "by-pending"
 ROOT = "root"
+OBJECT = "OBJECT"
 #: How many earlier versions of a glossary term are kept on its row.
 HISTORY_KEEP = 20
+#: The index attributes; never returned to a caller.
+_KEYS = ("pk", "sk", "gpk", "gsk", "apk", "ask", "ppk", "psk")
 
 _PERMISSIONS = Path(__file__).resolve().parents[2] / "deploy" / "sample-app" / "permissions.json"
 
 
 @lru_cache(maxsize=1)
 def repositories() -> dict[str, RepositoryDefinition]:
-    """The declarations, from the same file the install registers with Porth: the deploy
-    copies it into the bundle before ``sam build``; tests read it where it lives."""
+    """The declarations, from the same file the install registers with Porth (the deploy
+    copies it into the bundle before ``sam build``; tests read it where it lives), each in
+    the file's namespace so it has the id approver groups and sessions name it by."""
     bundled = Path(__file__).resolve().parent / "permissions.json"
     path = bundled if bundled.exists() else _PERMISSIONS
     doc = json.loads(path.read_text())
-    return {r["key"]: RepositoryDefinition.model_validate(r) for r in doc.get("repositories", [])}
+    namespace = doc["namespace"]
+    return {r["key"]: RepositoryDefinition.model_validate(r).in_namespace(namespace)
+            for r in doc.get("repositories", [])}
 
 
 def repository(key: str) -> RepositoryDefinition:
@@ -103,8 +134,29 @@ def _plain(value: Any) -> Any:
     return value
 
 
+def _public(item: dict) -> dict:
+    return {k: v for k, v in item.items() if k not in _KEYS}
+
+
+class Changed(Exception):
+    """The object changed after the act was decided on it (another decision landed
+    first). Nothing was written; read it again and decide on what is there now."""
+
+
+def scope_at(step: str, owner_tenant_id: str | None, owner_organization_id: str | None) -> str | None:
+    """Whose approver group decides at *step* for an object with this owner."""
+    return CheckSpec.scope_of(step, ObjectFacts(0, owner_tenant_id, owner_organization_id))
+
+
+def waiting_step(number: int) -> str | None:
+    """The wide step the object waits at. Steps follow one another (each declares the
+    one before it as ``after``), so at most one waits at a time; the narrowest is named."""
+    waiting = moves.shared_with(number)["pending"]
+    return next((g for g in WIDE if g in waiting), None)
+
+
 class SharedContentStore:
-    """One environment's shared content, reached with whatever credentials *table* was
+    """One environment's repository content, reached with whatever credentials *table* was
     built from: the tenant role on the owner routes, the sharing role behind the sharing
     authorizer. IAM, not this class, decides which partitions those reach."""
 
@@ -116,46 +168,86 @@ class SharedContentStore:
 
     # ---- keys -------------------------------------------------------------------------
 
-    def partition(self, repo: str, owner: str | None) -> str:
-        if owner is None:
-            return f"ENV#{self.env}#ROOT#REPO#{repo}"
-        return f"ENV#{self.env}#TENANT#{owner}#REPO#{repo}"
+    def partition(self, repo: str, object_type: str, object_id: str) -> str:
+        owner = owner_of(object_id)
+        base = f"ENV#{self.env}#ROOT" if owner is None else f"ENV#{self.env}#TENANT#{owner}"
+        return f"{base}#REPO#{repo}#OBJ#{object_type}#{object_id}"
 
-    @staticmethod
-    def sort_key(object_type: str, object_id: str) -> str:
-        return f"OBJ#{object_type}#{object_id}"
+    def owner_key(self, tenant_id: str, group_id: str) -> str:
+        return f"ENV#{self.env}#TENANT#{tenant_id}#OWNER#{group_id}"
 
-    def audience_key(self, repo: str, number: int, owner_org: str | None,
-                     waiting: bool = False) -> str | None:
-        """The index key a reader queries to find this object. Anything waiting for a
-        decision (at an approval point, or *waiting*: a suggested change) is under
-        ``pending``, where the people who decide look; otherwise the widest tributary
-        it is shared to. A ``tenant`` tributary needs no key: its readers are the owner
-        tenant, which reads its own partition. The check decides the rest."""
-        definition = repository(repo)
-        sharing = layout.read(number, layout.SHARING.name)
-        pending = layout.read(number, layout.PENDING.name)
-        if waiting or any(layout.has(pending, t.bit) for t in definition.tributaries):
-            return f"ENV#{self.env}#AUD#{repo}#pending"
-        audiences = {t.audience for t in definition.tributaries if layout.has(sharing, t.bit)}
-        if "public" in audiences or "each-tenant" in audiences:
-            return f"ENV#{self.env}#AUD#{repo}#public"
-        if "organisation" in audiences and owner_org:
-            return f"ENV#{self.env}#AUD#{repo}#org#{owner_org}"
+    def shared_key(self, tenant_id: str, group_id: str) -> str:
+        return f"ENV#{self.env}#TENANT#{tenant_id}#GROUP#{group_id}"
+
+    def audience_key(self, repo: str, object_type: str, number: int,
+                     owner_tenant_id: str | None, owner_organization_id: str | None) -> str | None:
+        """The widest wide group the object is shared with, as the index key its readers
+        query. None while it is shared with no wide group."""
+        shared = moves.shared_with(number)["shared"]
+        base = f"ENV#{self.env}#AUD#{repo}#{object_type}"
+        if "everyone" in shared:
+            return f"{base}#everyone"
+        if "organisation" in shared and owner_organization_id:
+            return f"{base}#org#{owner_organization_id}"
+        if "tenant" in shared and owner_tenant_id:
+            return f"{base}#tenant#{owner_tenant_id}"
         return None
 
-    # ---- objects ----------------------------------------------------------------------
+    def pending_key(self, repo: str, object_type: str, tributary: str, scope: str) -> str:
+        return f"ENV#{self.env}#PENDING#{repo}#{object_type}#{tributary}#{scope}"
+
+    # ---- reading one object -------------------------------------------------------------
+
+    def _rows(self, repo: str, object_type: str, object_id: str) -> list[dict]:
+        try:
+            pk = self.partition(repo, object_type, object_id)
+        except ValueError:
+            return []
+        rows: list[dict] = []
+        kwargs = {"KeyConditionExpression": Key("pk").eq(pk)}
+        while True:
+            page = self.table.query(**kwargs)
+            rows += [_plain(i) for i in page.get("Items", [])]
+            if "LastEvaluatedKey" not in page:
+                return rows
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def read(self, repo: str, object_type: str, object_id: str) -> tuple[dict | None, list[dict], list[dict]]:
+        """The object, its group rows and its held edits, from one partition read."""
+        item, group_rows, suggestions = None, [], []
+        for row in self._rows(repo, object_type, object_id):
+            if row["sk"] == OBJECT:
+                item = _public(row)
+            elif row["sk"].startswith("GROUP#"):
+                group_rows.append(_public(row))
+            elif row["sk"].startswith("SUGGESTION#"):
+                suggestions.append(_public(row))
+        return item, group_rows, sorted(suggestions, key=lambda s: s.get("at", ""))
 
     def get(self, repo: str, object_type: str, object_id: str) -> dict | None:
-        item = self.table.get_item(Key={
-            "pk": self.partition(repo, owner_of(object_id)),
-            "sk": self.sort_key(object_type, object_id),
-        }).get("Item")
-        return _plain(item) if item else None
+        try:
+            pk = self.partition(repo, object_type, object_id)
+        except ValueError:
+            return None
+        item = self.table.get_item(Key={"pk": pk, "sk": OBJECT}).get("Item")
+        return _public(_plain(item)) if item else None
 
-    def put(self, repo: str, object_type: str, item: dict) -> dict:
-        """Write one object. *item* carries object_id, owner_tenant_id,
-        owner_organization_id, access_number and the content fields."""
+    def facts(self, repository: str, object_type: str, object_id: str) -> ObjectFacts | None:
+        """What Porth's check needs (FactsStore): the object row and its group rows."""
+        item, group_rows, _ = self.read(repository, object_type, object_id)
+        if item is None:
+            return None
+        return facts_of(item, group_rows)
+
+    # ---- writing one object -------------------------------------------------------------
+
+    def put(self, repo: str, object_type: str, item: dict, *, expect: int | None) -> dict:
+        """Write the object row. *item* carries object_id, owner_tenant_id,
+        owner_organization_id, owner_group, access_number and the content fields.
+
+        *expect* is the access number the act was decided on: the write lands only if
+        the row still holds it (:class:`Changed` otherwise). None writes a new object,
+        and only if none is there yet."""
         object_id = item["object_id"]
         owner = owner_of(object_id)
         if owner != item.get("owner_tenant_id"):
@@ -163,140 +255,167 @@ class SharedContentStore:
         number = int(item["access_number"])
         layout.check_version(number)
         row = {
-            **item,
-            "pk": self.partition(repo, owner),
-            "sk": self.sort_key(object_type, object_id),
+            **_public(item),
+            "pk": self.partition(repo, object_type, object_id),
+            "sk": OBJECT,
             "repository": repo,
             "object_type": object_type,
             "updated_at": now(),
         }
-        row.pop("apk", None)
-        row.pop("ask", None)
-        audience = self.audience_key(repo, number, item.get("owner_organization_id"),
-                                     waiting=bool(item.get("suggestions")))
+        group = item.get("owner_group")
+        if owner is not None and group:
+            row["gpk"] = self.owner_key(owner, group)
+            row["gsk"] = f"{repo}#{object_type}#{object_id}"
+        audience = self.audience_key(repo, object_type, number, owner,
+                                     item.get("owner_organization_id"))
         if audience:
-            row["apk"] = audience
-            row["ask"] = f"{object_type}#{object_id}"
-        self.table.put_item(Item={k: v for k, v in row.items() if v is not None})
-        return {k: v for k, v in row.items() if k not in ("pk", "sk", "apk", "ask")}
+            row["apk"], row["ask"] = audience, object_id
+        step = waiting_step(number)
+        scope = scope_at(step, owner, item.get("owner_organization_id")) if step else None
+        if step and scope:
+            row["ppk"], row["psk"] = self.pending_key(repo, object_type, step, scope), object_id
+        condition = (Attr("pk").not_exists() if expect is None
+                     else Attr("access_number").eq(int(expect)))
+        try:
+            self.table.put_item(Item={k: v for k, v in row.items() if v is not None},
+                                ConditionExpression=condition)
+        except self.table.meta.client.exceptions.ConditionalCheckFailedException as exc:
+            raise Changed(object_id) from exc
+        return _public(row)
+
+    def put_group_row(self, repo: str, object_type: str, object_id: str, share: moves.GroupShare,
+                      *, at: str | None = None) -> dict:
+        """Share the object with a group of its tenant (PORTH-772); writing it again
+        replaces it. A waiting row is on the tenant-groups desk and gives nothing."""
+        owner = owner_of(object_id)
+        if owner is None:
+            raise ValueError("a shared root's object has no tenant to share inside")
+        row = {
+            "pk": self.partition(repo, object_type, object_id),
+            "sk": f"GROUP#{share.group_id}",
+            "group_id": share.group_id, "rights": share.rights, "pending": share.pending,
+            "object_id": object_id, "repository": repo, "object_type": object_type,
+            "at": at or now(),
+        }
+        if share.pending:
+            row["ppk"] = self.pending_key(repo, object_type, "tenant-groups", owner)
+            row["psk"] = f"{object_id}#GROUP#{share.group_id}"
+        else:
+            row["gpk"] = self.shared_key(owner, share.group_id)
+            row["gsk"] = f"{repo}#{object_type}#{object_id}"
+        self.table.put_item(Item=row)
+        return _public(row)
+
+    def delete_group_row(self, repo: str, object_type: str, object_id: str, group_id: str) -> None:
+        self.table.delete_item(Key={"pk": self.partition(repo, object_type, object_id),
+                                    "sk": f"GROUP#{group_id}"})
+
+    def put_suggestion(self, repo: str, object_type: str, item: dict, suggestion: dict,
+                       step: str) -> dict:
+        """Hold an edit to *item* for the approver group of *step*."""
+        object_id = item["object_id"]
+        scope = scope_at(step, item.get("owner_tenant_id"), item.get("owner_organization_id"))
+        row = {**_public(suggestion), "pk": self.partition(repo, object_type, object_id),
+               "sk": f"SUGGESTION#{suggestion['at']}#{suggestion['id']}",
+               "object_id": object_id, "step": step}
+        if scope:
+            row["ppk"] = self.pending_key(repo, object_type, step, scope)
+            row["psk"] = f"{object_id}#SUGGESTION#{suggestion['at']}#{suggestion['id']}"
+        self.table.put_item(Item=row)
+        return _public(row)
+
+    def delete_suggestion(self, repo: str, object_type: str, object_id: str, suggestion: dict) -> None:
+        self.table.delete_item(Key={"pk": self.partition(repo, object_type, object_id),
+                                    "sk": f"SUGGESTION#{suggestion['at']}#{suggestion['id']}"})
+
+    def rehome_suggestions(self, repo: str, object_type: str, item: dict, step: str | None) -> list[dict]:
+        """After the object moved, put its held edits on the desk of *step* (the widest
+        step needing approval it is shared through now). None: nothing decides them any
+        more, so they are taken off every desk and returned for the caller to hand back."""
+        _, _, held = self.read(repo, object_type, item["object_id"])
+        returned = []
+        for suggestion in held:
+            if suggestion.get("step") == step:
+                continue
+            self.delete_suggestion(repo, object_type, item["object_id"], suggestion)
+            if step is not None:
+                self.put_suggestion(repo, object_type, item, suggestion, step)
+            else:
+                returned.append(suggestion)
+        return returned
 
     def delete(self, repo: str, object_type: str, object_id: str) -> None:
-        self.table.delete_item(Key={
-            "pk": self.partition(repo, owner_of(object_id)),
-            "sk": self.sort_key(object_type, object_id),
-        })
+        """The object and everything in its partition. Its track stays."""
+        for row in self._rows(repo, object_type, object_id):
+            self.table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
 
-    def list_owned(self, repo: str, object_type: str, owner: str | None) -> list[dict]:
-        items: list[dict] = []
-        kwargs = {"KeyConditionExpression": Key("pk").eq(self.partition(repo, owner))
-                  & Key("sk").begins_with(f"OBJ#{object_type}#")}
+    # ---- lists ----------------------------------------------------------------------------
+
+    def _query(self, index: str, key: str, value: str, begins: tuple[str, str] | None = None) -> list[dict]:
+        condition = Key(key).eq(value)
+        if begins:
+            condition &= Key(begins[0]).begins_with(begins[1])
+        kwargs = {"IndexName": index, "KeyConditionExpression": condition}
+        found: list[dict] = []
         while True:
             page = self.table.query(**kwargs)
-            items += [_plain(i) for i in page.get("Items", [])]
+            found += [_plain(i) for i in page.get("Items", [])]
             if "LastEvaluatedKey" not in page:
-                return [_public(i) for i in items]
+                return found
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
-    def list_candidates(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
-        """Every object *caller* might reach, once each: the shared root's, their own
-        tenant's, and what the index holds for everyone, for their organisation and
-        waiting for a decision. Not yet checked: the caller checks each."""
-        found = {i["object_id"]: i for i in self.list_owned(repo, object_type, None)}
-        found.update((i["object_id"], i) for i in self.list_owned(repo, object_type, caller.tenant_id))
-        for item in (self.list_shared_with(repo, object_type, caller)
-                     + self.list_shared_with(repo, object_type, caller, pending=True)):
-            found.setdefault(item["object_id"], item)
+    def owned_by(self, repo: str, object_type: str, tenant_id: str, group_id: str) -> list[dict]:
+        """Every object *group_id* of *tenant_id* owns, from the by-group index."""
+        return [_public(i) for i in self._query(GROUP_INDEX, "gpk", self.owner_key(tenant_id, group_id),
+                                                ("gsk", f"{repo}#{object_type}#"))]
+
+    def shared_with_group(self, repo: str, object_type: str, tenant_id: str, group_id: str) -> list[str]:
+        """The ids of the objects shared with *group_id* through a live group row."""
+        return [i["object_id"] for i in self._query(GROUP_INDEX, "gpk", self.shared_key(tenant_id, group_id),
+                                                    ("gsk", f"{repo}#{object_type}#"))]
+
+    def audience(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
+        """Candidates shared with a wide group the caller is in: everyone's, their
+        organisation's and their tenant's. Not yet checked: the caller checks each."""
+        base = f"ENV#{self.env}#AUD#{repo}#{object_type}"
+        keys = [f"{base}#everyone", f"{base}#tenant#{caller.tenant_id}"]
+        if caller.organization_id:
+            keys.append(f"{base}#org#{caller.organization_id}")
+        return [_public(i) for k in keys for i in self._query(AUDIENCE_INDEX, "apk", k)]
+
+    def waiting(self, repo: str, object_type: str, tributary: str, scope: str) -> list[dict]:
+        """Everything on one approver desk: objects waiting at the step, group rows
+        waiting at the tenant-groups step, held edits. Each row as stored, with ``sk``
+        saying which it is."""
+        rows = self._query(PENDING_INDEX, "ppk", self.pending_key(repo, object_type, tributary, scope))
+        return [{**_public(r), "sk": r["sk"]} for r in rows]
+
+    def my_groups(self, caller: Caller) -> list[str]:
+        """The caller's groups that can own or be shared with an object of their tenant:
+        the whole-tenant group and the groups their tenant created."""
+        mine = [groups.whole_tenant(caller.tenant_id)]
+        mine += sorted(g for g in caller.groups if groups.kind_of(g, caller.tenant_id) == "created")
+        return mine
+
+    def mine(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
+        """Everything the caller's groups own, once each."""
+        found: dict[str, dict] = {}
+        for group_id in self.my_groups(caller):
+            for item in self.owned_by(repo, object_type, caller.tenant_id, group_id):
+                found.setdefault(item["object_id"], item)
         return list(found.values())
 
-    def list_shared_with(self, repo: str, object_type: str, caller: Caller,
-                         *, pending: bool = False) -> list[dict]:
-        """Candidates shared with *caller*: public ones and its organisation's (or, with
-        *pending*, those waiting for approval). Not yet checked: the caller checks each."""
-        keys = [f"ENV#{self.env}#AUD#{repo}#pending"] if pending else (
-            [f"ENV#{self.env}#AUD#{repo}#public"]
-            + ([f"ENV#{self.env}#AUD#{repo}#org#{caller.organization_id}"]
-               if caller.organization_id else [])
-        )
-        found: list[dict] = []
-        for apk in keys:
-            kwargs = {"IndexName": AUDIENCE_INDEX,
-                      "KeyConditionExpression": Key("apk").eq(apk)
-                      & Key("ask").begins_with(f"{object_type}#")}
-            while True:
-                page = self.table.query(**kwargs)
-                found += [_plain(i) for i in page.get("Items", [])]
-                if "LastEvaluatedKey" not in page:
-                    break
-                kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-        return [_public(i) for i in found]
-
-    # ---- the check's facts (FactsStore) -----------------------------------------------
-
-    def facts(self, repository: str, object_type: str, object_id: str,
-              caller: Caller) -> ObjectFacts | None:
-        try:
-            item = self.get(repository, object_type, object_id)
-        except ValueError:
-            return None
-        if item is None:
-            return None
-        return ObjectFacts(
-            access_number=int(item["access_number"]),
-            owner_tenant_id=item.get("owner_tenant_id"),
-            owner_organization_id=item.get("owner_organization_id"),
-            assigned_roles=frozenset(self.roles_held(repository, caller)),
-            writer_user_id=item.get("writer_user_id"),
-        )
-
-    # ---- assignments (AssignmentStore) on a shared root ---------------------------------
-
-    def _assignment_sk(self, a: Assignment) -> str:
-        return f"ASSIGN#{a.role}#{a.tenant_id}#{a.user_id}"
-
-    def roles_held(self, repo: str, caller: Caller) -> set[str]:
-        definition = repository(repo)
-        held = set()
-        for role in definition.assigned_roles:
-            sk = f"ASSIGN#{role}#{caller.tenant_id}#{caller.user_id}"
-            if self.table.get_item(Key={"pk": self.partition(repo, None), "sk": sk}).get("Item"):
-                held.add(role)
-        return held
-
-    def holders(self, repository: str, root: str, role: str) -> list[Assignment]:
-        page = self.table.query(KeyConditionExpression=Key("pk").eq(self.partition(repository, None))
-                                & Key("sk").begins_with(f"ASSIGN#{role}#"))
-        return [Assignment(repository, root, role, i["tenant_id"], i["user_id"])
-                for i in page.get("Items", [])]
-
-    def put_assignment(self, a: Assignment, organization_id: str | None = None) -> None:
-        """Record an assignment. The appointee's organisation is kept for the screens
-        (who approves where); the check never reads it."""
-        row = {"pk": self.partition(a.repository, None), "sk": self._assignment_sk(a),
-               "tenant_id": a.tenant_id, "user_id": a.user_id, "role": a.role, "at": now()}
-        if organization_id:
-            row["organization_id"] = organization_id
-        self.table.put_item(Item=row)
-
-    def assignment(self, a: Assignment) -> dict | None:
-        item = self.table.get_item(Key={"pk": self.partition(a.repository, None),
-                                        "sk": self._assignment_sk(a)}).get("Item")
-        return _plain(item) if item else None
-
-    def assignments(self, repo: str) -> list[dict]:
-        """Every assignment on *repo*'s root: role, tenant, user, organisation, when."""
-        rows: list[dict] = []
-        kwargs = {"KeyConditionExpression": Key("pk").eq(self.partition(repo, None))
-                  & Key("sk").begins_with("ASSIGN#")}
-        while True:
-            page = self.table.query(**kwargs)
-            rows += [_public(_plain(i)) for i in page.get("Items", [])]
-            if "LastEvaluatedKey" not in page:
-                return rows
-            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-
-    def delete_assignment(self, a: Assignment) -> None:
-        self.table.delete_item(Key={"pk": self.partition(a.repository, None),
-                                    "sk": self._assignment_sk(a)})
+    def candidates(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
+        """Every object the caller might reach, once each: their groups' own, those shared
+        with their groups, and what the audience index holds for them. Not yet checked."""
+        found = {i["object_id"]: i for i in self.mine(repo, object_type, caller)}
+        for group_id in self.my_groups(caller):
+            for object_id in self.shared_with_group(repo, object_type, caller.tenant_id, group_id):
+                if object_id not in found and (item := self.get(repo, object_type, object_id)):
+                    found[object_id] = item
+        for item in self.audience(repo, object_type, caller):
+            found.setdefault(item["object_id"], item)
+        return list(found.values())
 
     # ---- the track (TrackStore) ---------------------------------------------------------
 
@@ -325,96 +444,50 @@ class SharedContentStore:
         return out
 
 
-def _public(item: dict) -> dict:
-    return {k: v for k, v in item.items() if k not in ("pk", "sk", "apk", "ask")}
-
-
-def describe(repo: str, item: dict) -> dict:
-    """An object as the screens show it: its content plus where it sits and what its
-    owner allowed, read from the access number by name."""
-    number = int(item["access_number"])
-    definition = repository(repo)
-    from porth_common.shared_content import moves
-
-    return {
-        **{k: v for k, v in item.items() if k != "access_number"},
-        "tributaries": moves.tributaries_of(number, definition),
-        "licence": layout.read(number, layout.LICENCE_AUDIENCE.name),
-        "copying_allowed": bool(layout.read(number, layout.COPYING_ALLOWED.name)),
-    }
-
-
-def permissions(repo: str, object_type: str, item: dict, caller: Caller,
-                assigned: frozenset[str]) -> dict:
-    """What one object carries and what it allows, for a screen to show.
-
-    Read from the object (its access number, owner and writer) and the repository's
-    declaration (which object role may do which action). ``you`` is what Porth's check
-    decides for *caller* on each action today, with its reason; *assigned* is the
-    appointments the store records for them. Nothing here grants anything."""
-    from dataclasses import replace
-
-    from porth_common.shared_content import check, moves
-    from porth_common.shared_content.declarations import AUDIENCE, OWNER, WRITER
-
-    definition = repository(repo)
-    declared = definition.object_type(object_type)
-    number = int(item["access_number"])
-    enabled = layout.read(number, layout.OBJECT_ACCESS.name)
-    by_bit = sorted(declared.actions, key=lambda a: a.bit)
-    on = {a.key: bool(enabled & layout.bit(a.bit)) for a in by_bit}
-    facts = ObjectFacts(
-        access_number=number,
+def facts_of(item: dict, group_rows: list[dict] = ()) -> ObjectFacts:
+    """The check's facts for an object row and its group rows."""
+    return ObjectFacts(
+        access_number=int(item["access_number"]),
         owner_tenant_id=item.get("owner_tenant_id"),
         owner_organization_id=item.get("owner_organization_id"),
-        assigned_roles=assigned,
-        writer_user_id=item.get("writer_user_id"),
+        owner_group=item.get("owner_group"),
+        group_rows={r["group_id"]: int(r["rights"]) for r in group_rows if not r.get("pending")},
+        pending_rows=frozenset(r["group_id"] for r in group_rows if r.get("pending")),
     )
-    roles = []
-    for role in (WRITER, AUDIENCE, *definition.assigned_roles, OWNER):
-        point = definition.approval_point(role)
-        roles.append({"role": role, "point": point.key if point else None,
-                      "actions": [a.key for a in by_bit if role in a.object_roles and on[a.key]]})
-    # The roles the caller holds on the object, whatever Porth permissions they hold.
-    spec = check.prepare(replace(caller, permissions=frozenset(definition.permissions())),
-                         definition, object_type, by_bit[0].key)
-    held = sorted(spec.roles_held(facts)) if isinstance(spec, check.CheckSpec) else []
-    decisions = []
-    for action in by_bit:
-        prepared = check.prepare(caller, definition, object_type, action.key)
-        decision = prepared if isinstance(prepared, check.Decision) else prepared.evaluate(facts)
-        decisions.append({"action": action.key, "allowed": decision.allowed,
-                          "reason": decision.reason, "detail": decision.detail})
-    where = moves.tributaries_of(number, definition)
+
+
+def describe(repo: str, object_type: str, item: dict) -> dict:
+    """An object as the screens show it: its content plus where it sits, read from its
+    access number by name."""
+    number = int(item["access_number"])
+    declared = repository(repo).object_type(object_type)
+    where = moves.shared_with(number)
+    enabled = layout.read(number, layout.OBJECT_ACCESS.name)
     return {
-        "object_id": item.get("object_id"),
-        "access_number": hex(number),
-        "fields": layout.decode(number),
-        "owner_tenant_id": item.get("owner_tenant_id"),
-        "owner_organization_id": item.get("owner_organization_id"),
-        "writer_user_id": item.get("writer_user_id"),
-        "approved_at": where["shared"],
-        "waiting_at": where["pending"],
-        "switches": [{"action": a.key, "bit": a.bit, "on": on[a.key]} for a in by_bit],
-        "roles": roles,
-        "you": {"roles": held, "actions": decisions},
+        **{k: v for k, v in item.items() if k != "access_number"},
+        "shared": where["shared"],
+        "waiting": where["pending"],
+        "take_up_allowed": layout.has(enabled, layout.FLAG_TAKE_UP),
+        "conditions": declared.condition_names(layout.read(number, layout.CONDITIONS.name)),
     }
 
 
 def caller_of(director: Any) -> Caller:
-    """The Caller for an owner route, from the ordinary Director."""
+    """The Caller for a request, from the Director (owner routes and the sharing API
+    alike): the session's permissions, groups, default group and approver entries."""
     ctx = getattr(director, "_raw_context", None) or {}
-    permissions = ctx.get("permissions") or ""
-    if isinstance(permissions, str):
-        permissions = [p for p in permissions.split(",") if p]
     return Caller(
         tenant_id=director.tenant_id,
         user_id=director.porth_user_id or director.user_id or ctx.get("external_id", ""),
-        permissions=frozenset(permissions),
+        permissions=frozenset(director.permissions),
         organization_id=ctx.get("organization_id") or None,
         surface=ctx.get("surface") or None,
         hatch=ctx.get("hatch") or None,
         platform_operator=bool(getattr(director, "is_platform_operator", False)),
+        groups=frozenset(getattr(director, "groups", ()) or ()),
+        default_group=getattr(director, "default_group", "") or "",
+        approves=frozenset(getattr(director, "approves", ()) or ()),
+        owns_roots=frozenset(getattr(director, "owns_roots", ()) or ()),
     )
 
 
@@ -429,27 +502,34 @@ _STATUS = {"object_not_found": 404, "object_not_reachable": 404, "no_session": 4
 
 
 def require(store: SharedContentStore, caller: Caller, repo: str, object_type: str,
-            action: str, object_id: str) -> dict:
-    """The object, once Porth's check allows *caller* to do *action* to it. Refused →
-    an HTTP error naming the reason. An object the caller cannot reach reads as missing,
-    so a refusal does not say what exists in another tenant."""
+            action: str, object_id: str, *, tributary: str | None = None):
+    """The object, once Porth's check allows *caller* to do *action* to it, and the
+    decision (which names the group whose rights allowed it). Refused → an HTTP error
+    naming the reason. An object the caller cannot reach reads as missing, so a refusal
+    does not say what exists in another tenant."""
     from fastapi import HTTPException
 
     from porth_common.shared_content.storage import authorize
 
-    decision = authorize(store, caller, repository(repo), object_type, action, object_id)
+    decision = authorize(store, caller, repository(repo), object_type, action, object_id,
+                         tributary=tributary)
     if not decision:
-        raise HTTPException(status_code=_STATUS.get(decision.reason, 403), detail=decision.reason)
+        raise HTTPException(status_code=_STATUS.get(decision.reason, 403),
+                            detail={"reason": decision.reason, "detail": decision.detail})
     item = store.get(repo, object_type, object_id)
     if item is None:
-        raise HTTPException(status_code=404, detail="object_not_found")
-    return item
+        raise HTTPException(status_code=404, detail={"reason": "object_not_found", "detail": ""})
+    return item, decision
 
 
 def refused(exc: Exception):
-    """A move or assignment refusal as a 409 naming its reason."""
+    """A move refusal, or a write that lost to another decision, as a 409 naming its reason."""
     from fastapi import HTTPException
 
+    if isinstance(exc, Changed):
+        return HTTPException(status_code=409, detail={
+            "reason": "changed_meanwhile",
+            "detail": "someone else changed this object first; read it again"})
     detail = {"reason": getattr(exc, "reason", "refused"), "detail": str(exc)}
     if getattr(exc, "blocking", None):
         detail["blocking"] = exc.blocking
@@ -461,8 +541,9 @@ def ref(repo: str, object_type: str, object_id: str) -> ObjectRef:
 
 
 def notifier():
-    """Recall and withdrawal notices go on the bus named by SHARED_CONTENT_NOTICE_BUS;
-    with none set, the track still records the act and no notice is sent."""
+    """Recall, withdrawal and take-out notices go on the bus named by
+    SHARED_CONTENT_NOTICE_BUS; with none set, the track still records the act and no
+    notice is sent."""
     bus = os.environ.get("SHARED_CONTENT_NOTICE_BUS", "")
     if not bus:
         return None

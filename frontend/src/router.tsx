@@ -18,7 +18,7 @@ import APPage from './pages/APPage'
 import ApprovalsPage from './pages/ApprovalsPage'
 import TemplatesPage from './pages/TemplatesPage'
 import GlossaryPage from './pages/GlossaryPage'
-import GlossaryApproversPage from './pages/GlossaryApproversPage'
+import ApproverGroupsPage from './pages/ApproverGroupsPage'
 import UnauthorizedPage from './pages/UnauthorizedPage'
 import OrganizationsPage from './pages/OrganizationsPage'
 import TenantsPage from './pages/TenantsPage'
@@ -117,7 +117,8 @@ export const router = createBrowserRouter([
             ],
           },
           { path: 'surfaces', element: <SurfacesPage /> },
-          { path: 'glossary-approvers', element: <GlossaryApproversPage /> },
+          // The old per-person approvers page; approver groups replaced it (PORTH-766).
+          { path: 'glossary-approvers', element: <Navigate to="/admin/tenant/approver-groups" replace /> },
           // legacy redirect
           { path: 'organizations', element: <OrganizationsPage /> },
           { path: 'organizations/:orgId/tenants', element: <Navigate to="/admin/platform/tenants" replace /> },
@@ -138,6 +139,9 @@ export const router = createBrowserRouter([
           // PORTH-763: always the signed-in admin's own tenant (the platform tenant for a
           // platform admin) - Porth manages a tenant's groups only from inside it.
           { path: 'groups', element: <GroupsPage /> },
+          // PORTH-766: the steps this admin may set - a tenant admin their tenant's,
+          // a platform admin the organisation and everyone steps.
+          { path: 'approver-groups', element: <ApproverGroupsPage /> },
           { path: 'suppliers', element: <SupplierNetworkPage /> },
         ],
       },

@@ -31,6 +31,8 @@ ROLES = ROOT / "deploy" / "sample-app" / "roles.json"
 #: module constant rather than a require_permission call.
 SUPPLIER_PORTAL = ROOT / "supplier_portal" / "supplier_portal" / "web.py"
 _PORTAL_KEY = re.compile(r'^MANAGE = "([^"]+)"', re.M)
+SHARING_APP = ROOT / "lambdas" / "sample_app" / "sharing" / "app.py"
+_ADOPT_KEY = re.compile(r'^ADOPT = "([^"]+)"', re.M)
 
 _ENFORCED = re.compile(r"require_permission\(\s*[\"']([^\"']+)[\"']\s*\)")
 
@@ -40,15 +42,17 @@ def _enforced() -> set[str]:
     for path in ROUTERS.glob("*.py"):
         keys |= set(_ENFORCED.findall(path.read_text()))
     keys |= set(_PORTAL_KEY.findall(SUPPLIER_PORTAL.read_text()))
-    # Porth repositories: an action's permission is enforced by Porth's three-part check
-    # on every object, in the owner routers and the sharing API alike.
+    # The sharing API's reader route that carries a permission (taking up a template).
+    keys |= set(_ADOPT_KEY.findall(SHARING_APP.read_text()))
+    # Porth repositories (group design): the one permission the repository check reads
+    # is an object type's create permission (porth_common.shared_content.check.may_create);
+    # a tributary's approver permission is enforced by Porth's approver-group routes on
+    # every set and clear (PORTH-766).
     for repo in _declaration().get("repositories", []):
         for object_type in repo["object_types"]:
-            keys |= {a["permission"] for a in object_type["actions"]}
-        # An approval point's appointment permission, by Porth's appointment rule
-        # (porth_common.shared_content.assignments) on every appoint and removal.
-        keys |= {t["appoint_permission"] for t in repo.get("tributaries", [])
-                 if t.get("appoint_permission")}
+            keys.add(object_type["create_permission"])
+            keys |= {t["approver_permission"] for t in object_type.get("tributaries", [])
+                     if t.get("approver_permission")}
     return keys
 
 

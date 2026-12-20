@@ -100,66 +100,36 @@
       "sort_order": 40
     },
     {
-      "key": "glossary.read",
-      "display_name": "Read the glossary",
-      "category": "Glossary",
-      "admin_role": "tenant-admin",
-      "sort_order": 10
-    },
-    {
       "key": "glossary.write",
-      "display_name": "Add/Edit own glossary terms",
+      "display_name": "Write new glossary terms",
       "category": "Glossary",
       "admin_role": "tenant-admin",
-      "sort_order": 20
-    },
-    {
-      "key": "glossary.approve.tenant",
-      "display_name": "Approve glossary terms for their own tenant",
-      "category": "Glossary",
-      "admin_role": "tenant-admin",
-      "sort_order": 30,
-      "description": "Approve or send back terms waiting at the tenant point, once appointed there."
-    },
-    {
-      "key": "glossary.approve.organisation",
-      "display_name": "Approve glossary terms for the organisation",
-      "category": "Glossary",
-      "admin_role": "tenant-admin",
-      "sort_order": 31,
-      "description": "Approve or send back terms waiting at the organisation point, once appointed there."
-    },
-    {
-      "key": "glossary.approve.everyone",
-      "display_name": "Approve glossary terms for every tenant",
-      "category": "Glossary",
-      "admin_role": "tenant-admin",
-      "sort_order": 32,
-      "description": "Approve or send back terms waiting at the every-tenant point, once appointed there."
+      "sort_order": 20,
+      "description": "Write a new term, owned by your default group. Everything else in the glossary is decided by your groups, not by a permission."
     },
     {
       "key": "glossary.appoint.tenant",
-      "display_name": "Appoint a tenant's glossary approvers",
+      "display_name": "Set a tenant's glossary approver group",
       "category": "Glossary",
       "admin_role": "tenant-admin",
       "sort_order": 40,
-      "description": "Appoint and remove the people who approve terms at the tenant point, in your own tenant."
+      "description": "Choose which of your tenant's groups approves terms proposed to the whole tenant."
     },
     {
       "key": "glossary.appoint.organisation",
-      "display_name": "Appoint organisation glossary approvers",
+      "display_name": "Set an organisation's glossary approver group",
       "category": "Glossary",
-      "admin_role": "tenant-admin",
+      "admin_role": "platform-admin",
       "sort_order": 41,
-      "description": "Appoint and remove the people who approve terms at the organisation point, in your own organisation."
+      "description": "Choose which group, in a tenant of the organisation, approves terms proposed to the whole organisation. A platform operator's, until Porth has an organisation administrator."
     },
     {
       "key": "glossary.appoint.everyone",
-      "display_name": "Appoint every-tenant glossary approvers",
+      "display_name": "Set the glossary's every-tenant approver group",
       "category": "Glossary",
       "admin_role": "platform-admin",
       "sort_order": 42,
-      "description": "Appoint and remove the people who approve terms at the every-tenant point."
+      "description": "Choose which group approves terms proposed to every tenant."
     },
     {
       "key": "storefront.read",
@@ -187,11 +157,7 @@
         "templates.write",
         "templates.share",
         "templates.adopt",
-        "glossary.read",
         "glossary.write",
-        "glossary.approve.tenant",
-        "glossary.approve.organisation",
-        "glossary.approve.everyone",
         "glossary.appoint.tenant",
         "glossary.appoint.organisation",
         "glossary.appoint.everyone"
@@ -274,86 +240,45 @@
       "key": "invoice-templates",
       "display_name": "Invoice templates",
       "shape": "root-per-tenant",
-      "tributaries": [
-        {
-          "key": "organisation",
-          "bit": 0,
-          "audience": "organisation"
-        },
-        {
-          "key": "public",
-          "bit": 1,
-          "audience": "public"
-        }
-      ],
       "object_types": [
         {
           "key": "template",
           "display_name": "Invoice template",
-          "actions": [
+          "owner": "tenant",
+          "create_permission": "templates.write",
+          "conditions": [
             {
-              "key": "view",
-              "bit": 0,
-              "permission": "templates.read",
-              "object_roles": [
-                "owner",
-                "audience"
+              "key": "attribution",
+              "bit": 0
+            },
+            {
+              "key": "share-alike",
+              "bit": 1
+            },
+            {
+              "key": "no-derivatives",
+              "bit": 2
+            },
+            {
+              "key": "non-commercial",
+              "bit": 3
+            }
+          ],
+          "tributaries": [
+            {
+              "group": "organisation",
+              "rights": [
+                "view",
+                "take-up"
               ]
             },
             {
-              "key": "edit",
-              "bit": 1,
-              "permission": "templates.write",
-              "object_roles": [
-                "owner"
+              "group": "everyone",
+              "after": "organisation",
+              "rights": [
+                "view",
+                "take-up"
               ]
-            },
-            {
-              "key": "share-organisation",
-              "bit": 2,
-              "permission": "templates.share",
-              "object_roles": [
-                "owner"
-              ],
-              "moves": "share",
-              "tributary": "organisation"
-            },
-            {
-              "key": "share-public",
-              "bit": 3,
-              "permission": "templates.share",
-              "object_roles": [
-                "owner"
-              ],
-              "moves": "share",
-              "tributary": "public"
-            },
-            {
-              "key": "unshare",
-              "bit": 4,
-              "permission": "templates.share",
-              "object_roles": [
-                "owner"
-              ],
-              "moves": "unshare"
-            },
-            {
-              "key": "take-up",
-              "bit": 5,
-              "permission": "templates.adopt",
-              "object_roles": [
-                "audience"
-              ],
-              "moves": "take-up"
-            },
-            {
-              "key": "delete",
-              "bit": 6,
-              "permission": "templates.write",
-              "object_roles": [
-                "owner"
-              ],
-              "moves": "delete"
             }
           ]
         }
@@ -366,187 +291,41 @@
       "key": "glossary",
       "display_name": "Glossary",
       "shape": "shared-root",
-      "assigned_roles": [
-        "tenant-guardian",
-        "organisation-guardian",
-        "guardian"
-      ],
-      "tributaries": [
-        {
-          "key": "tenant",
-          "bit": 1,
-          "audience": "tenant",
-          "requires_approval": true,
-          "approved_by": "tenant-guardian",
-          "appoint_permission": "glossary.appoint.tenant"
-        },
-        {
-          "key": "organisation",
-          "bit": 2,
-          "audience": "organisation",
-          "requires_approval": true,
-          "after": "tenant",
-          "approved_by": "organisation-guardian",
-          "appoint_permission": "glossary.appoint.organisation"
-        },
-        {
-          "key": "everyone",
-          "bit": 0,
-          "audience": "each-tenant",
-          "additions": true,
-          "requires_approval": true,
-          "after": "organisation",
-          "approved_by": "guardian",
-          "appoint_permission": "glossary.appoint.everyone"
-        }
-      ],
       "object_types": [
         {
           "key": "term",
           "display_name": "Term",
-          "actions": [
+          "owner": "group",
+          "create_permission": "glossary.write",
+          "tributaries": [
             {
-              "key": "view",
-              "bit": 0,
-              "permission": "glossary.read",
-              "object_roles": [
-                "writer",
-                "audience",
-                "tenant-guardian",
-                "organisation-guardian",
-                "guardian"
-              ]
-            },
-            {
-              "key": "edit",
-              "bit": 1,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer"
-              ]
-            },
-            {
-              "key": "propose-tenant",
-              "bit": 5,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer"
+              "group": "tenant",
+              "rights": [
+                "view",
+                "suggest"
               ],
-              "moves": "share",
-              "tributary": "tenant"
+              "requires_approval": true,
+              "approver_permission": "glossary.appoint.tenant"
             },
             {
-              "key": "propose-organisation",
-              "bit": 7,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer",
-                "tenant-guardian"
+              "group": "organisation",
+              "after": "tenant",
+              "rights": [
+                "view",
+                "suggest"
               ],
-              "moves": "share",
-              "tributary": "organisation"
+              "requires_approval": true,
+              "approver_permission": "glossary.appoint.organisation"
             },
             {
-              "key": "propose-everyone",
-              "bit": 2,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer",
-                "organisation-guardian"
+              "group": "everyone",
+              "after": "organisation",
+              "rights": [
+                "view",
+                "suggest"
               ],
-              "moves": "share",
-              "tributary": "everyone"
-            },
-            {
-              "key": "withdraw",
-              "bit": 3,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer"
-              ],
-              "moves": "unshare"
-            },
-            {
-              "key": "approve-tenant",
-              "bit": 8,
-              "permission": "glossary.approve.tenant",
-              "object_roles": [
-                "tenant-guardian"
-              ],
-              "moves": "approve",
-              "tributary": "tenant"
-            },
-            {
-              "key": "approve-organisation",
-              "bit": 9,
-              "permission": "glossary.approve.organisation",
-              "object_roles": [
-                "organisation-guardian"
-              ],
-              "moves": "approve",
-              "tributary": "organisation"
-            },
-            {
-              "key": "approve-everyone",
-              "bit": 4,
-              "permission": "glossary.approve.everyone",
-              "object_roles": [
-                "guardian"
-              ],
-              "moves": "approve",
-              "tributary": "everyone"
-            },
-            {
-              "key": "decline-tenant",
-              "bit": 10,
-              "permission": "glossary.approve.tenant",
-              "object_roles": [
-                "tenant-guardian"
-              ],
-              "moves": "decline",
-              "tributary": "tenant"
-            },
-            {
-              "key": "decline-organisation",
-              "bit": 11,
-              "permission": "glossary.approve.organisation",
-              "object_roles": [
-                "organisation-guardian"
-              ],
-              "moves": "decline",
-              "tributary": "organisation"
-            },
-            {
-              "key": "decline-everyone",
-              "bit": 12,
-              "permission": "glossary.approve.everyone",
-              "object_roles": [
-                "guardian"
-              ],
-              "moves": "decline",
-              "tributary": "everyone"
-            },
-            {
-              "key": "suggest",
-              "bit": 13,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer",
-                "audience",
-                "tenant-guardian",
-                "organisation-guardian",
-                "guardian"
-              ]
-            },
-            {
-              "key": "delete",
-              "bit": 6,
-              "permission": "glossary.write",
-              "object_roles": [
-                "writer",
-                "guardian"
-              ],
-              "moves": "delete"
+              "requires_approval": true,
+              "approver_permission": "glossary.appoint.everyone"
             }
           ]
         }

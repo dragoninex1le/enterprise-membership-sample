@@ -1,18 +1,18 @@
-import { sampleApiClient } from './sampleApp'
 import { sharingApiClient } from './shared'
 
-// The glossary (Porth repositories, shared root, PORTH-722). A term is added from its
-// writer's tenant through three approval points: the tenant, its organisation, then
-// every tenant. One row throughout, owned by the writer's tenant; each approval widens
-// how far it reaches. The writer's side is on the app API (/sample/glossary); reading,
-// the approver's desk, suggestions and appointments are on the sharing API.
+// The glossary (Porth repositories, shared root, PORTH-779), all on the sharing API.
+// A term is written as a private addition owned by its writer's default group, then
+// proposed step by step: the whole tenant, the whole organisation, everyone. Each step
+// waits for that step's approver group, set in Porth's administration (Approver groups).
+// Once a term is shared through a step, edits to it are held for the approver group of
+// the widest step, and readers keep the approved text.
 
-export type Point = 'tenant' | 'organisation' | 'everyone'
-export const POINTS: Point[] = ['tenant', 'organisation', 'everyone']
-export const POINT_LABEL: Record<Point, string> = {
-  tenant: 'your tenant',
-  organisation: 'the organisation',
-  everyone: 'every tenant',
+export type Step = 'tenant' | 'organisation' | 'everyone'
+export const STEPS: Step[] = ['tenant', 'organisation', 'everyone']
+export const STEP_LABEL: Record<Step, string> = {
+  tenant: 'the whole tenant',
+  organisation: 'the whole organisation',
+  everyone: 'everyone',
 }
 
 export interface Revision { title: string; body: string; edited_by?: string; at?: string }
@@ -25,19 +25,24 @@ export interface Suggestion {
   by_user: string
   by_tenant: string
   at: string
+  step?: Step
   reason?: string
   declined_by?: string
   declined_by_tenant?: string
   declined_at?: string
 }
 
-export interface SentBack { point: Point; reason: string; by_user: string; by_tenant: string; at: string }
+/** A decline or a taking-out, with its reason for the owner group. */
+export interface Decided { step: Step; reason: string; by_user: string; by_tenant: string; at: string }
 
 export interface TermStatus {
-  approved_to: Point | null
-  waiting_at: Point[]
-  approved: Point[]
-  sent_back?: SentBack | null
+  shared: Step[]
+  waiting: Step[]
+  widest: Step | null
+  /** The step whose approver group decides edits; null while edits go live. */
+  edits_decided_at: Step | null
+  sent_back?: Decided | null
+  taken_out?: Decided | null
 }
 
 export interface Term {
@@ -48,8 +53,9 @@ export interface Term {
   see_also: string[]
   owner_tenant_id: string | null
   owner_organization_id?: string | null
-  writer_user_id?: string
-  contributed_by_tenant?: string
+  owner_group: string
+  created_by?: string
+  edited_by?: string
   history?: Revision[]
   status: TermStatus
   updated_at?: string
@@ -57,9 +63,15 @@ export interface Term {
   my_returned?: Suggestion[]
 }
 
+/** One approver desk: a step, at one scope, that one of the caller's groups approves on. */
+export interface Desk { repository_id: string; object_type: string; tributary: Step; scope: string; group: string }
+
 export interface DeskEntry {
   kind: 'proposal' | 'change'
-  point: Point
+  step: Step
+  scope: string
+  /** The caller's approver group that decides it. */
+  group: string
   term: Term
   suggestion?: Suggestion
 }
@@ -68,87 +80,86 @@ export interface GlossaryMe {
   tenant_id: string
   user_id: string
   organization_id: string | null
-  platform_operator: boolean
-  /** The points this person is appointed to approve at. */
-  approves: Point[]
-  /** The points whose approvers this person may appoint (they hold that permission). */
-  appoints: Point[]
-}
-
-export interface Appointment {
-  point: Point
-  role: string
-  tenant_id: string
-  user_id: string
-  organization_id?: string | null
-  at?: string
+  /** Every group the caller is in, the implied whole tenant, organisation and everyone included. */
+  groups: string[]
+  default_group: string
+  may_write: boolean
+  desks: Desk[]
+  steps: { group: Step; after: Step | null; rights: string[]; requires_approval: boolean }[]
 }
 
 export interface TermBody { title: string; body: string; see_also: string[] }
 
-/** What one term carries and allows, by object role, and what Porth's check decides for
- * the reader on each action today (GET /shared/glossary/{id}/permissions). */
+/** An edit held for an approver group, not yet live. */
+export interface Held { held: true; step: Step; suggestion: Suggestion }
+
+/** What one term carries, how far it reaches, and what Porth's check decides for the
+ * reader on every act (GET /shared/glossary/{id}/permissions). */
 export interface TermPermissions {
   object_id: string
   access_number: string
   fields: Record<string, number>
   owner_tenant_id: string | null
   owner_organization_id: string | null
-  writer_user_id: string | null
-  approved_at: Point[]
-  waiting_at: Point[]
-  switches: { action: string; bit: number; on: boolean }[]
-  roles: { role: string; point: Point | null; actions: string[] }[]
+  owner_group: string | null
+  flags: { flag: string; bit: number; on: boolean }[]
+  steps: { group: Step; after: Step | null; rights: string[]; requires_approval: boolean;
+           shared: boolean; waiting: boolean; scope: string | null }[]
+  group_rows: { group_id: string; rights: number; pending: boolean }[]
   you: {
-    roles: string[]
-    actions: { action: string; allowed: boolean; reason: string; detail: string }[]
+    groups: string[]
+    reach: { group: string; rights: string[] }[]
+    actions: { action: string; step: Step | null; allowed: boolean; reason: string; detail: string; group: string | null }[]
   }
 }
 
-/** The point after *p* on the path, if any. */
-export function nextPoint(p: Point | null): Point | null {
-  if (p === null) return 'tenant'
-  const i = POINTS.indexOf(p)
-  return i < POINTS.length - 1 ? POINTS[i + 1] : null
+/** The next step the owner group may propose the term to, if any. A tenant in no
+ * organisation skips the organisation step. */
+export function nextStep(t: Term): Step | null {
+  if (t.status.waiting.length) return null
+  for (const s of STEPS) {
+    if (s === 'organisation' && !t.owner_organization_id) continue
+    if (!t.status.shared.includes(s)) return s
+  }
+  return null
 }
 
 export const glossaryApi = {
-  // The writer's side.
-  mine: () => sampleApiClient.get<Term[]>('/sample/glossary/mine').then(r => r.data),
-  write: (body: TermBody) => sampleApiClient.post<Term>('/sample/glossary/mine', body).then(r => r.data),
-  edit: (id: string, body: TermBody) => sampleApiClient.put<Term>(`/sample/glossary/mine/${id}`, body).then(r => r.data),
-  /** The writer offers their term at *point* (the first is offered as it is written). */
-  proposeMine: (id: string, point: Point) =>
-    sampleApiClient.post<Term>(`/sample/glossary/mine/${id}/propose`, { point }).then(r => r.data),
-  withdraw: (id: string, point: Point) =>
-    sampleApiClient.post<Term>(`/sample/glossary/mine/${id}/withdraw`, { point }).then(r => r.data),
-  remove: (id: string) => sampleApiClient.delete(`/sample/glossary/mine/${id}`),
-
-  // Behind the sharing authorizer.
   read: () => sharingApiClient.get<Term[]>('/shared/glossary').then(r => r.data),
+  mine: () => sharingApiClient.get<Term[]>('/shared/glossary/mine').then(r => r.data),
+  me: () => sharingApiClient.get<GlossaryMe>('/shared/glossary/me').then(r => r.data),
+  desk: () => sharingApiClient.get<DeskEntry[]>('/shared/glossary/desk').then(r => r.data),
   term: (id: string) => sharingApiClient.get<Term>(`/shared/glossary/${id}`).then(r => r.data),
   permissions: (id: string) =>
     sharingApiClient.get<TermPermissions>(`/shared/glossary/${id}/permissions`).then(r => r.data),
-  me: () => sharingApiClient.get<GlossaryMe>('/shared/glossary/me').then(r => r.data),
-  desk: () => sharingApiClient.get<DeskEntry[]>('/shared/glossary/desk').then(r => r.data),
-  /** The approver of the point before offers the term on at *point*. */
-  propose: (id: string, point: Point) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/propose`, { point }).then(r => r.data),
-  approve: (id: string, point: Point) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/approve`, { point }).then(r => r.data),
-  sendBack: (id: string, point: Point, reason: string) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/decline`, { point, reason }).then(r => r.data),
+
+  // The owner group's side.
+  write: (body: TermBody) => sharingApiClient.post<Term>('/shared/glossary', body).then(r => r.data),
+  /** Live before any step needing approval; held (202) after one. */
+  edit: (id: string, body: TermBody) =>
+    sharingApiClient.put<Term | Held>(`/shared/glossary/${id}`, body).then(r => r.data),
+  propose: (id: string, step: Step) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/share`, { group: step }).then(r => r.data),
+  /** Withdraw a proposal still waiting, or remove access from a step and every step after. */
+  unshare: (id: string, step: Step) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/unshare`, { group: step }).then(r => r.data),
+  changeOwner: (id: string, groupId: string) =>
+    sharingApiClient.put<Term>(`/shared/glossary/${id}/owner`, { group_id: groupId }).then(r => r.data),
+  remove: (id: string) => sharingApiClient.delete(`/shared/glossary/${id}`),
+
+  // Readers.
   suggest: (id: string, body: TermBody) =>
     sharingApiClient.post<Suggestion>(`/shared/glossary/${id}/suggestions`, body).then(r => r.data),
-  acceptChange: (id: string, sid: string) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/suggestions/${sid}/accept`).then(r => r.data),
-  sendBackChange: (id: string, sid: string, reason: string) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/suggestions/${sid}/decline`, { reason }).then(r => r.data),
-  removeRootTerm: (id: string) => sharingApiClient.delete(`/shared/glossary/${id}`),
 
-  appointments: () => sharingApiClient.get<Appointment[]>('/shared/glossary/appointments').then(r => r.data),
-  appoint: (body: { point: Point; tenant_id: string; user_id: string; organization_id: string | null }) =>
-    sharingApiClient.post<Appointment>('/shared/glossary/appointments', body).then(r => r.data),
-  endAppointment: (a: Appointment) =>
-    sharingApiClient.delete(`/shared/glossary/appointments/${a.point}/${a.tenant_id}/${a.user_id}`),
+  // Approver groups.
+  approve: (id: string, step: Step) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/approve`, { group: step }).then(r => r.data),
+  decline: (id: string, step: Step, reason: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/decline`, { group: step, reason }).then(r => r.data),
+  takeOut: (id: string, step: Step, reason: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/take-out`, { group: step, reason }).then(r => r.data),
+  accept: (id: string, sid: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/suggestions/${sid}/accept`).then(r => r.data),
+  reject: (id: string, sid: string, reason: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/suggestions/${sid}/reject`, { reason }).then(r => r.data),
 }

@@ -1,11 +1,12 @@
-"""EMS's shared content (Porth repositories): invoice templates and the glossary.
+"""EMS's repository content on the group design: invoice templates and the glossary.
 
-The store passes Porth's conformance pack, and the two APIs behave end to end on a
-stand-in table: an owner shares a template, another tenant in the organisation finds
-and copies it, removing access takes effect at once; a glossary term travels from its
-writer's tenant through the tenant, organisation and every-tenant approval points, one
-row throughout, with send back, suggested changes and appointments by permission
-(PORTH-722, Richard 2026-12-18).
+The store passes Porth's conformance pack (PORTH-778), and the two APIs behave end to end
+on a stand-in table: a template owned by the whole tenant, shared with the organisation
+and taken up (PORTH-780); a glossary term written as a private addition and approved step
+by step by approver groups, with held edits and taking back out (PORTH-779).
+
+moto does not enforce IAM, so the tenant fence on the table and the by-group index is
+proven on a real install, not here.
 """
 from __future__ import annotations
 
@@ -15,29 +16,32 @@ from moto import mock_aws
 from starlette.testclient import TestClient
 
 from porth_common.auth.sharing_marker import SHARING_CONTEXT_KEY
-from porth_common.shared_content import conformance
+from porth_common.models.approver_group import approver_token, approves_entry
+from porth_common.shared_content import conformance, layout
 
 from sample_app import shared_content as sc
 
-TABLE = "shared-test"
+TABLE = "repository-test"
 
 
 def _table():
     ddb = boto3.resource("dynamodb", region_name="us-east-1")
+    names = ("pk", "sk", "gpk", "gsk", "apk", "ask", "ppk", "psk")
+    index = lambda name, h, r: {  # noqa: E731
+        "IndexName": name, "Projection": {"ProjectionType": "ALL"},
+        "KeySchema": [{"AttributeName": h, "KeyType": "HASH"}, {"AttributeName": r, "KeyType": "RANGE"}]}
     return ddb.create_table(
         TableName=TABLE, BillingMode="PAY_PER_REQUEST",
-        AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in ("pk", "sk", "apk", "ask")],
+        AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in names],
         KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
-        GlobalSecondaryIndexes=[{
-            "IndexName": sc.AUDIENCE_INDEX,
-            "KeySchema": [{"AttributeName": "apk", "KeyType": "HASH"}, {"AttributeName": "ask", "KeyType": "RANGE"}],
-            "Projection": {"ProjectionType": "ALL"},
-        }],
+        GlobalSecondaryIndexes=[index(sc.GROUP_INDEX, "gpk", "gsk"),
+                                index(sc.AUDIENCE_INDEX, "apk", "ask"),
+                                index(sc.PENDING_INDEX, "ppk", "psk")],
     )
 
 
 @pytest.fixture
-def table(monkeypatch):
+def table():
     with mock_aws():
         yield _table()
 
@@ -46,61 +50,117 @@ def table(monkeypatch):
 
 
 class Target:
-    """The pack's repositories on EMS's store. Object ids are EMS's (owner-prefixed), so
+    """The pack's repository on EMS's store. Object ids are EMS's (owner-prefixed), so
     the pack's plain ids are mapped onto them."""
 
-    def __init__(self, table, monkeypatch):
+    def __init__(self, table):
         self.store = _Mapped(sc.SharedContentStore(table, "e-test"))
         self.table = table
-        monkeypatch.setattr(sc, "repositories", lambda: {r.key: r for r in conformance.REPOSITORIES})
 
     def reset(self):
         for item in self.table.scan()["Items"]:
             self.table.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
         self.store.ids.clear()
 
+    def _real(self, object_id, owner):
+        return self.store.ids.setdefault(object_id, f"{owner or sc.ROOT}:{object_id}")
+
     def put(self, repository, object_type, object_id, *, owner_tenant_id, owner_organization_id,
-            access_number, writer_user_id=None):
-        real = f"{owner_tenant_id or sc.ROOT}:{object_id}"
-        self.store.ids[object_id] = real
+            owner_group, access_number):
+        real = self._real(object_id, owner_tenant_id)
+        if layout.read(access_number, layout.VERSION.name) != layout.LAYOUT_VERSION:
+            # A row an older layout left behind. The store never writes one, so it is
+            # planted as it would be found, for the pack to prove it is refused on read.
+            self.table.put_item(Item={
+                "pk": self.store.inner.partition(repository, object_type, real), "sk": sc.OBJECT,
+                "object_id": real, "owner_tenant_id": owner_tenant_id,
+                "owner_group": owner_group, "access_number": access_number})
+            return
+        before = self.store.inner.get(repository, object_type, real)
         self.store.inner.put(repository, object_type, {
             "object_id": real, "owner_tenant_id": owner_tenant_id,
-            "owner_organization_id": owner_organization_id, "access_number": access_number,
-            "writer_user_id": writer_user_id})
+            "owner_organization_id": owner_organization_id, "owner_group": owner_group,
+            "access_number": access_number},
+            expect=None if before is None else int(before["access_number"]))
 
-    def assign(self, repository, tenant_id, user_id, role):
-        from porth_common.shared_content.assignments import Assignment
+    def put_group_row(self, repository, object_type, object_id, group_id, rights, pending=False):
+        from porth_common.shared_content.moves import GroupShare
 
-        self.store.inner.put_assignment(Assignment(repository, sc.ROOT, role, tenant_id, user_id))
+        real = self.store.ids[object_id]
+        self.store.inner.put_group_row(repository, object_type, real,
+                                       GroupShare(group_id, rights, pending))
 
 
 class _Mapped:
     def __init__(self, inner):
         self.inner, self.ids = inner, {}
 
-    def facts(self, repository, object_type, object_id, caller):
+    def facts(self, repository, object_type, object_id):
         real = self.ids.get(object_id)
-        return self.inner.facts(repository, object_type, real, caller) if real else None
+        return self.inner.facts(repository, object_type, real) if real else None
 
 
 @pytest.mark.parametrize("case", conformance.CASES, ids=lambda c: c.name)
-def test_ems_store_passes_porths_conformance_pack(case, table, monkeypatch):
-    case.run(Target(table, monkeypatch))
+def test_ems_store_passes_porths_conformance_pack(case, table):
+    case.run(Target(table))
+
+
+def test_an_object_and_its_rows_come_back_from_one_partition_read(table):
+    store = sc.SharedContentStore(table, "e-test")
+    from porth_common.shared_content.moves import GroupShare
+
+    oid = "acme:t1"
+    store.put("glossary", "term", {"object_id": oid, "owner_tenant_id": "acme",
+                                   "owner_organization_id": "org-1", "owner_group": "acme:finance",
+                                   "access_number": layout.build(object_access=layout.ALL_FLAGS)},
+              expect=None)
+    store.put_group_row("glossary", "term", oid, GroupShare("acme:legal", layout.flags("view")))
+    store.put_group_row("glossary", "term", oid, GroupShare("acme:audit", layout.flags("view"), pending=True))
+    queries = []
+    real = table.query
+    table.query = lambda **kw: queries.append(kw) or real(**kw)
+    facts = store.facts("glossary", "term", oid)
+    assert len(queries) == 1 and "IndexName" not in queries[0]
+    assert facts.owner_group == "acme:finance"
+    assert facts.group_rows == {"acme:legal": layout.flags("view")}
+    assert facts.pending_rows == frozenset({"acme:audit"})
+    # Everything a group owns, and what waits on a desk, from an index, not a scan.
+    queries.clear()
+    assert [i["object_id"] for i in store.owned_by("glossary", "term", "acme", "acme:finance")] == [oid]
+    assert [r["sk"] for r in store.waiting("glossary", "term", "tenant-groups", "acme")] == ["GROUP#acme:audit"]
+    assert [q["IndexName"] for q in queries] == [sc.GROUP_INDEX, sc.PENDING_INDEX]
+
+
+def test_a_write_decided_on_an_old_number_is_refused(table):
+    store = sc.SharedContentStore(table, "e-test")
+    number = layout.build(object_access=layout.ALL_FLAGS)
+    item = {"object_id": "acme:t1", "owner_tenant_id": "acme", "owner_group": "acme:tenant",
+            "access_number": number}
+    store.put("glossary", "term", item, expect=None)
+    with pytest.raises(sc.Changed):
+        store.put("glossary", "term", item, expect=None)  # already there
+    moved = layout.write(number, layout.PENDING.name, layout.wide("tenant"))
+    store.put("glossary", "term", {**item, "access_number": moved}, expect=number)
+    with pytest.raises(sc.Changed):
+        store.put("glossary", "term", item, expect=number)  # someone moved it first
 
 
 # ---- the two APIs, end to end ----------------------------------------------------------
 
-APPROVE = {"glossary.approve.tenant", "glossary.approve.organisation", "glossary.approve.everyone"}
-WRITE = {"glossary.read", "glossary.write"}
-ALL = {"templates.read", "templates.write", "templates.share", "templates.adopt", *WRITE, *APPROVE}
-#: What Porth grants a tenant admin, and a platform admin, from the declaration.
-TENANT_ADMIN = ALL | {"glossary.appoint.tenant", "glossary.appoint.organisation"}
-PLATFORM_ADMIN = {"glossary.read", "glossary.appoint.everyone"}
+TEMPLATES = {"templates.read", "templates.write", "templates.share", "templates.adopt"}
+GLOSSARY = "sample-app:glossary"
 
 
-def _event(tenant, user, org="org-1", sharing=False, perms=ALL, operator=False):
+def approves(step, scope, group):
+    return approves_entry(approver_token(GLOSSARY, "term", step, scope), group)
+
+
+def _event(tenant, user, org="org-1", sharing=False, perms=(), groups=(), default="",
+           approving=(), operator=False):
     ctx = {"tenant_id": tenant, "environment": "e-test", "user_id": user, "porth_user_id": user,
-           "organization_id": org, "permissions": ",".join(sorted(perms)), "route_kind": "session",
+           "organization_id": org or "", "permissions": ",".join(sorted(perms)),
+           "groups": ",".join(groups), "default_group": default or f"{tenant}:tenant",
+           "approves": ",".join(approving), "route_kind": "session",
            "surface": "sample-app:admin", "hatch": "identity-provider:auth0"}
     if sharing:
         ctx[SHARING_CONTEXT_KEY] = "1"
@@ -125,49 +185,83 @@ def apis(table, monkeypatch):
             return asgi
         return TestClient(inject(app), headers={"host": "localhost"})
 
-    def as_(tenant, user, org="org-1", sharing=False, perms=ALL, operator=False):
+    def as_(tenant, user, org="org-1", sharing=False, perms=(), **kw):
         return client(sharing_app if sharing else owner_app,
-                      _event(tenant, user, org, sharing, perms, operator))
+                      _event(tenant, user, org, sharing, perms, **kw))
     return as_
 
 
-def test_a_template_shared_with_the_organisation(apis):
-    acme = apis("acme", "u1")
-    tid = acme.post("/sample/templates", json={"name": "Standard", "payment_terms": "30 days"}).json()["object_id"]
-    # no licence, no sharing
-    assert acme.post(f"/sample/templates/{tid}/share", json={"tributary": "organisation"}).status_code == 409
-    acme.put(f"/sample/templates/{tid}/licence", json={"audience": "organisation", "conditions": ["BY"]})
-    assert acme.post(f"/sample/templates/{tid}/share", json={"tributary": "organisation"}).status_code == 200
-    # public needs a public licence
-    refused = acme.post(f"/sample/templates/{tid}/share", json={"tributary": "public"})
-    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "licence_too_narrow"
+# ---- invoice templates (PORTH-780) -------------------------------------------------------
 
-    globex = apis("globex", "u2", sharing=True)
+
+def test_a_template_shared_with_the_organisation(apis):
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = acme.post("/sample/templates", json={"name": "Standard", "payment_terms": "30 days"}).json()["object_id"]
+    # Everyone before the organisation is out of order.
+    out = acme.post(f"/sample/templates/{tid}/share", json={"group": "everyone"})
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
+    shared = acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).json()
+    assert shared["shared"] == ["organisation"] and shared["owner_group"] == "acme:tenant"
+
+    globex = apis("globex", "u2", sharing=True, perms=TEMPLATES)
     assert [t["object_id"] for t in globex.get("/shared/templates").json()] == [tid]
     assert globex.get(f"/shared/templates/{tid}").json()["name"] == "Standard"
     assert apis("initech", "u3", org="org-2", sharing=True).get(f"/shared/templates/{tid}").status_code == 404
 
-    # copying needs the owner's say-so
-    assert globex.post(f"/shared/templates/{tid}/take-up").status_code == 409
-    acme.put(f"/sample/templates/{tid}/copying", json={"allowed": True})
+    # Copying needs the owner's say-so, and the reader's permission at the route.
+    refused = globex.post(f"/shared/templates/{tid}/take-up")
+    assert refused.status_code == 403 and refused.json()["detail"]["reason"] == "action_disabled_on_object"
+    acme.put(f"/sample/templates/{tid}/take-up", json={"allowed": True})
+    assert apis("globex", "u4", sharing=True).post(f"/shared/templates/{tid}/take-up").status_code == 403
+    acme.put(f"/sample/templates/{tid}/conditions", json={"conditions": ["attribution"]})
     copy = globex.post(f"/shared/templates/{tid}/take-up").json()
-    assert copy["owner_tenant_id"] == "globex" and copy["source"] == tid
-    mine = apis("globex", "u2").get("/sample/templates").json()
-    assert [t["object_id"] for t in mine] == [copy["object_id"]]
+    assert copy["owner_tenant_id"] == "globex" and copy["owner_group"] == "globex:tenant"
+    assert copy["source"] == tid and copy["conditions"] == ["attribution"]
+    mine = apis("globex", "u2", perms=TEMPLATES)
+    assert [t["object_id"] for t in mine.get("/sample/templates").json()] == [copy["object_id"]]
+    # The copy cannot be shared on.
+    again = mine.post(f"/sample/templates/{copy['object_id']}/share", json={"group": "organisation"})
+    assert again.status_code == 403 and again.json()["detail"]["reason"] == "action_disabled_on_object"
 
     track = acme.get(f"/sample/templates/{tid}/track").json()
     assert {r["act"] for r in track} >= {"share", "read-shared", "take-up"}
 
-    acme.post(f"/sample/templates/{tid}/unshare", json={"tributary": "organisation"})
+    acme.post(f"/sample/templates/{tid}/unshare", json={"group": "organisation"})
     assert globex.get(f"/shared/templates/{tid}").status_code == 404
     assert globex.get("/shared/templates").json() == []
+
+
+def test_a_template_belongs_to_the_whole_tenant(apis):
+    creator = apis("acme", "u1", perms=TEMPLATES)
+    tid = creator.post("/sample/templates", json={"name": "Standard"}).json()["object_id"]
+    # Another user of the tenant, with the edit permission, edits it: the creator's
+    # leaving changes nothing.
+    colleague = apis("acme", "u2", perms=TEMPLATES)
+    assert colleague.put(f"/sample/templates/{tid}", json={"name": "Renamed"}).json()["name"] == "Renamed"
+    # Without it they are refused at the route, with the permission named, and still view.
+    viewer = apis("acme", "u3", perms={"templates.read"})
+    refused = viewer.put(f"/sample/templates/{tid}", json={"name": "No"})
+    assert refused.status_code == 403 and "templates.write" in refused.text
+    assert viewer.get(f"/sample/templates/{tid}").json()["name"] == "Renamed"
+    # Another tenant's user never reaches it on the owner routes.
+    assert apis("globex", "u9", perms=TEMPLATES).get(f"/sample/templates/{tid}").status_code == 404
+
+
+def test_a_tenant_in_no_organisation_shares_with_everyone_directly(apis):
+    solo = apis("solo", "u1", org=None, perms=TEMPLATES)
+    tid = solo.post("/sample/templates", json={"name": "Solo"}).json()["object_id"]
+    refused = solo.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
+    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "no_organisation"
+    assert solo.post(f"/sample/templates/{tid}/share", json={"group": "everyone"}).json()["shared"] == ["everyone"]
+    assert [t["object_id"] for t in apis("initech", "u3", org="org-2", sharing=True)
+            .get("/shared/templates").json()] == [tid]
 
 
 def test_the_two_sides_refuse_each_others_requests():
     from porth_common.auth.sharing_marker import SharingContextRefused
 
     from sample_app.director import SampleAppDirector
-    from sample_app.sharing.app import SharingDirector
+    from sample_app.sharing.session import SharingDirector
 
     def event(ctx):
         return {"requestContext": {"authorizer": {"lambda": ctx}}}
@@ -178,34 +272,28 @@ def test_the_two_sides_refuse_each_others_requests():
         SharingDirector(event(_event("acme", "u1")))
 
 
-# ---- the glossary's approval path -------------------------------------------------------
-
-
-def _appoint(client, point, tenant, user, org=None):
-    return client.post("/shared/glossary/appointments",
-                       json={"point": point, "tenant_id": tenant, "user_id": user, "organization_id": org})
+# ---- the glossary (PORTH-779) ------------------------------------------------------------
 
 
 @pytest.fixture
-def path(apis):
-    """acme and globex share org-1; initech is in org-2. Approvers: a1 for acme's tenant
-    point (by acme's admin), o1 in globex for org-1 (by globex's admin), e1 in initech for
-    every tenant (by a platform admin)."""
-    acme_admin = apis("acme", "admin", sharing=True, perms=TENANT_ADMIN)
-    assert _appoint(acme_admin, "tenant", "acme", "a1").status_code == 201
-    globex_admin = apis("globex", "admin", sharing=True, perms=TENANT_ADMIN)
-    assert _appoint(globex_admin, "organisation", "globex", "o1").status_code == 201
-    platform = apis("platform", "root", org=None, sharing=True, perms=PLATFORM_ADMIN, operator=True)
-    assert _appoint(platform, "everyone", "initech", "e1", "org-2").status_code == 201
+def people(apis):
+    """acme and globex share org-1; initech is in org-2. u1 writes in acme's finance team
+    (its default group). acme's approvers approve the tenant step for acme; globex's
+    editors the organisation step for org-1; initech's curators the everyone step."""
+    g = lambda *a, **k: apis(*a, sharing=True, **k)  # noqa: E731
     return {
-        "writer": apis("acme", "u1"), "writer_shared": apis("acme", "u1", sharing=True),
-        "colleague": apis("acme", "u2", sharing=True),
-        "a1": apis("acme", "a1", sharing=True),
-        "o1": apis("globex", "o1", sharing=True), "globex": apis("globex", "u3", sharing=True),
-        "e1": apis("initech", "e1", org="org-2", sharing=True),
-        "initech": apis("initech", "u4", org="org-2", sharing=True),
-        "acme_admin": acme_admin, "globex_admin": globex_admin, "platform": platform,
-        "initech_admin": apis("initech", "admin", org="org-2", sharing=True, perms=TENANT_ADMIN),
+        "writer": g("acme", "u1", perms={"glossary.write"}, groups=("acme:finance",),
+                    default="acme:finance"),
+        "teammate": g("acme", "u5", groups=("acme:finance",)),
+        "colleague": g("acme", "u2"),
+        "a1": g("acme", "a1", groups=("acme:approvers",),
+                approving=(approves("tenant", "acme", "acme:approvers"),)),
+        "o1": g("globex", "o1", groups=("globex:editors",),
+                approving=(approves("organisation", "org-1", "globex:editors"),)),
+        "globex": g("globex", "u3"),
+        "e1": g("initech", "e1", org="org-2", groups=("initech:curators",),
+                approving=(approves("everyone", "*", "initech:curators"),)),
+        "initech": g("initech", "u4", org="org-2"),
     }
 
 
@@ -214,178 +302,165 @@ def _titles(client):
 
 
 def _desk(client):
-    return [(e["kind"], e["point"], e["term"]["title"]) for e in client.get("/shared/glossary/desk").json()]
+    return [(e["kind"], e["step"], e["term"]["title"]) for e in client.get("/shared/glossary/desk").json()]
 
 
-def test_a_term_travels_from_its_tenant_to_every_tenant(path):
-    w = path["writer"]
-    term = w.post("/sample/glossary/mine", json={"title": "Remittance advice", "body": "A note"}).json()
+def _write(p, title="Remittance advice", body="A note"):
+    return p["writer"].post("/shared/glossary", json={"title": title, "body": body}).json()["object_id"]
+
+
+def test_a_term_travels_from_a_private_addition_to_every_tenant(people):
+    p = people
+    w = p["writer"]
+    term = w.post("/shared/glossary", json={"title": "Remittance advice", "body": "A note"}).json()
     oid = term["object_id"]
-    assert term["status"]["waiting_at"] == ["tenant"] and term["owner_tenant_id"] == "acme"
-    # Waiting: its writer and acme's approver see it; acme's other users do not.
-    assert [t["title"] for t in w.get("/sample/glossary/mine").json()] == ["Remittance advice"]
-    assert _titles(path["colleague"]) == []
-    assert path["colleague"].get(f"/shared/glossary/{oid}").status_code in (403, 404)
-    assert _desk(path["a1"]) == [("proposal", "tenant", "Remittance advice")]
-    assert _desk(path["o1"]) == [] and _desk(path["e1"]) == []
-    # Approved for the tenant: acme reads it, nobody else.
-    assert path["a1"].post(f"/shared/glossary/{oid}/approve", json={"point": "tenant"}).status_code == 200
-    assert _titles(path["colleague"]) == ["Remittance advice"]
-    assert _titles(path["globex"]) == [] and _titles(path["initech"]) == []
-    # Out of order is refused: every tenant before the organisation.
-    refused = w.post(f"/sample/glossary/mine/{oid}/propose", json={"point": "everyone"})
-    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "out_of_order"
-    # The organisation: globex's organisation approver decides; initech's every-tenant
-    # approver is not the organisation's.
-    assert w.post(f"/sample/glossary/mine/{oid}/propose", json={"point": "organisation"}).status_code == 200
-    assert _desk(path["o1"]) == [("proposal", "organisation", "Remittance advice")]
-    assert path["e1"].post(f"/shared/glossary/{oid}/approve", json={"point": "organisation"}).status_code in (403, 404)
-    assert path["o1"].post(f"/shared/glossary/{oid}/approve", json={"point": "organisation"}).status_code == 200
-    assert _titles(path["globex"]) == ["Remittance advice"] and _titles(path["initech"]) == []
-    # Every tenant: the organisation's approver proposes it on, initech's approver decides.
-    assert path["o1"].post(f"/shared/glossary/{oid}/propose", json={"point": "everyone"}).status_code == 200
-    assert _desk(path["e1"]) == [("proposal", "everyone", "Remittance advice")]
-    assert path["e1"].post(f"/shared/glossary/{oid}/approve", json={"point": "everyone"}).status_code == 200
-    assert _titles(path["initech"]) == ["Remittance advice"]
-    # One row throughout, still acme's.
-    final = w.get(f"/sample/glossary/mine/{oid}").json()
-    assert final["owner_tenant_id"] == "acme"
-    assert final["status"]["approved"] == ["tenant", "organisation", "everyone"]
+    assert term["owner_group"] == "acme:finance" and term["status"]["waiting"] == []
+    # A private addition: its owner group sees it; the rest of the tenant does not.
+    assert [t["title"] for t in p["teammate"].get("/shared/glossary/mine").json()] == ["Remittance advice"]
+    assert p["teammate"].put(f"/shared/glossary/{oid}", json={"title": "Remittance advice",
+                                                               "body": "Edited"}).status_code == 200
+    assert p["colleague"].get(f"/shared/glossary/{oid}").status_code == 404
+    assert _desk(p["a1"]) == []
+    # Proposed to the whole tenant: on the tenant approver group's desk, nobody else's.
+    assert w.post(f"/shared/glossary/{oid}/share", json={"group": "tenant"}).json()["status"]["waiting"] == ["tenant"]
+    assert _desk(p["a1"]) == [("proposal", "tenant", "Remittance advice")]
+    assert _desk(p["o1"]) == [] and _titles(p["colleague"]) == []
+    # Readers have no share right: only the owner group proposes.
+    assert p["a1"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"}).status_code == 403
+    # Approved: every user of the tenant reads it, nobody outside.
+    assert p["a1"].post(f"/shared/glossary/{oid}/approve", json={"group": "tenant"}).status_code == 200
+    assert _titles(p["colleague"]) == ["Remittance advice"]
+    assert _titles(p["globex"]) == [] and _titles(p["initech"]) == []
+    # Out of order is refused.
+    out = w.post(f"/shared/glossary/{oid}/share", json={"group": "everyone"})
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
+    # The organisation: globex's editors approve for org-1; initech's curators do not.
+    assert w.post(f"/shared/glossary/{oid}/share", json={"group": "organisation"}).status_code == 200
+    assert _desk(p["o1"]) == [("proposal", "organisation", "Remittance advice")]
+    refused = p["e1"].post(f"/shared/glossary/{oid}/approve", json={"group": "organisation"})
+    assert refused.status_code in (403, 404)
+    assert p["o1"].post(f"/shared/glossary/{oid}/approve", json={"group": "organisation"}).status_code == 200
+    # A reader in the second tenant sees it with no role for it in their own tenant.
+    assert _titles(p["globex"]) == ["Remittance advice"] and _titles(p["initech"]) == []
+    # Everyone.
+    assert w.post(f"/shared/glossary/{oid}/share", json={"group": "everyone"}).status_code == 200
+    assert _desk(p["e1"]) == [("proposal", "everyone", "Remittance advice")]
+    assert p["e1"].post(f"/shared/glossary/{oid}/approve", json={"group": "everyone"}).status_code == 200
+    assert _titles(p["initech"]) == ["Remittance advice"]
+    final = w.get(f"/shared/glossary/{oid}").json()
+    assert final["owner_group"] == "acme:finance"
+    assert final["status"]["shared"] == ["tenant", "organisation", "everyone"]
+    assert final["status"]["edits_decided_at"] == "everyone"
 
 
-def test_a_new_terms_permissions_by_object(path, apis):
-    term = path["writer"].post("/sample/glossary/mine", json={"title": "Credit note"}).json()
-    oid = term["object_id"]
-    shown = path["writer_shared"].get(f"/shared/glossary/{oid}/permissions").json()
-    assert shown["owner_tenant_id"] == "acme" and shown["writer_user_id"] == "u1"
-    assert shown["approved_at"] == [] and shown["waiting_at"] == ["tenant"]
-    assert shown["fields"]["pending"] == 2 and shown["fields"]["sharing"] == 0
-    # Every declared action is switched on for a new term.
-    assert len(shown["switches"]) == 14 and all(s["on"] for s in shown["switches"])
-    roles = {r["role"]: r for r in shown["roles"]}
-    assert roles["tenant-guardian"]["point"] == "tenant"
-    assert roles["tenant-guardian"]["actions"] == [
-        "view", "propose-organisation", "approve-tenant", "decline-tenant", "suggest"]
-    assert roles["owner"]["actions"] == []
-    allowed = lambda s: [a["action"] for a in s["you"]["actions"] if a["allowed"]]
-    assert shown["you"]["roles"] == ["owner", "writer"]
-    assert allowed(shown) == ["view", "edit", "propose-everyone", "withdraw", "propose-tenant",
-                              "delete", "propose-organisation", "suggest"]
-    reasons = {a["action"]: a["reason"] for a in shown["you"]["actions"]}
-    assert reasons["approve-tenant"] == "object_role_missing"
-    # The tenant's approver holds their appointment on it.
-    approver = path["a1"].get(f"/shared/glossary/{oid}/permissions").json()
-    assert approver["you"]["roles"] == ["owner", "tenant-guardian"]
-    assert "approve-tenant" in allowed(approver)
-    # Without glossary.write in the session, Porth's check refuses the writer's own acts
-    # before it looks at the term.
-    reader_only = apis("acme", "u1", sharing=True, perms={"glossary.read"})
-    shown = reader_only.get(f"/shared/glossary/{oid}/permissions").json()
-    assert {a["action"]: a["reason"] for a in shown["you"]["actions"]}["edit"] == "permission_denied"
-    # Whoever cannot view the term cannot see its permissions.
-    assert path["colleague"].get(f"/shared/glossary/{oid}/permissions").status_code in (403, 404)
+def test_a_writer_in_no_group_writes_for_the_whole_tenant(apis):
+    loner = apis("acme", "u7", sharing=True, perms={"glossary.write"})
+    term = loner.post("/shared/glossary", json={"title": "Accrual"}).json()
+    assert term["owner_group"] == "acme:tenant"
+    # Another user of the tenant is in the whole-tenant group too, so edits it.
+    other = apis("acme", "u8", sharing=True)
+    assert other.put(f"/shared/glossary/{term['object_id']}", json={"title": "Accrual",
+                                                                    "body": "x"}).status_code == 200
+    # Writing needs the create permission, and nothing else in the glossary does.
+    refused = other.post("/shared/glossary", json={"title": "No"})
+    assert refused.status_code == 403 and refused.json()["detail"]["reason"] == "permission_denied"
 
 
-def test_a_term_sent_back_carries_its_reason_to_the_writer(path):
-    w = path["writer"]
-    oid = w.post("/sample/glossary/mine", json={"title": "Accrual", "body": "?"}).json()["object_id"]
-    # Only the tenant point's approver may send it back.
-    assert path["o1"].post(f"/shared/glossary/{oid}/decline",
-                           json={"point": "tenant", "reason": "no"}).status_code in (403, 404)
-    sent = path["a1"].post(f"/shared/glossary/{oid}/decline",
-                           json={"point": "tenant", "reason": "Say what it is accrued against"})
-    assert sent.status_code == 200
-    mine = w.get("/sample/glossary/mine").json()[0]
-    assert mine["status"]["waiting_at"] == []
-    assert mine["status"]["sent_back"]["reason"] == "Say what it is accrued against"
-    assert _desk(path["a1"]) == []
-    # The writer edits it and proposes it again.
-    assert w.put(f"/sample/glossary/mine/{oid}",
-                 json={"title": "Accrual", "body": "Accrued against a period"}).status_code == 200
-    again = w.post(f"/sample/glossary/mine/{oid}/propose", json={"point": "tenant"}).json()
-    assert again["status"]["waiting_at"] == ["tenant"] and again["status"]["sent_back"] is None
+def test_a_declined_term_keeps_its_reach(people):
+    p = people
+    oid = _write(p)
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "tenant"})
+    p["a1"].post(f"/shared/glossary/{oid}/approve", json={"group": "tenant"})
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"})
+    # Only the organisation's approver group declines there.
+    assert p["a1"].post(f"/shared/glossary/{oid}/decline",
+                        json={"group": "organisation", "reason": "no"}).status_code == 403
+    sent = p["o1"].post(f"/shared/glossary/{oid}/decline",
+                        json={"group": "organisation", "reason": "Say what it is for"}).json()
+    assert sent["status"]["waiting"] == [] and sent["status"]["shared"] == ["tenant"]
+    assert sent["status"]["sent_back"]["reason"] == "Say what it is for"
+    assert _titles(p["colleague"]) == ["Remittance advice"] and _desk(p["o1"]) == []
 
 
-def test_a_change_to_a_term_others_read_waits_for_its_widest_point(path):
-    w = path["writer"]
-    oid = w.post("/sample/glossary/mine", json={"title": "Dunning", "body": "Old"}).json()["object_id"]
-    path["a1"].post(f"/shared/glossary/{oid}/approve", json={"point": "tenant"})
-    # The writer no longer edits it in place: others read it.
-    refused = w.put(f"/sample/glossary/mine/{oid}", json={"title": "Dunning", "body": "New"})
-    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "already_approved"
-    assert w.delete(f"/sample/glossary/mine/{oid}").status_code == 409
-    # Anyone who reads it suggests a change; readers see the current text meanwhile.
-    s = path["colleague"].post(f"/shared/glossary/{oid}/suggestions",
-                               json={"title": "Dunning", "body": "New"}).json()
-    assert [t["body"] for t in path["colleague"].get("/shared/glossary").json()] == ["Old"]
-    assert [x["id"] for x in path["colleague"].get(f"/shared/glossary/{oid}").json()["my_suggestions"]] == [s["id"]]
-    assert _desk(path["a1"]) == [("change", "tenant", "Dunning")]
-    # The term's widest point is the tenant, so organisation approvers do not decide it.
-    assert path["o1"].post(f"/shared/glossary/{oid}/suggestions/{s['id']}/accept").status_code in (403, 404)
-    accepted = path["a1"].post(f"/shared/glossary/{oid}/suggestions/{s['id']}/accept").json()
+def test_edits_after_approval_are_held_for_the_widest_step(people):
+    p = people
+    oid = _write(p, "Dunning", "Old")
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "tenant"})
+    p["a1"].post(f"/shared/glossary/{oid}/approve", json={"group": "tenant"})
+    # The owner group's own edit is held; readers keep the approved text.
+    held = p["writer"].put(f"/shared/glossary/{oid}", json={"title": "Dunning", "body": "New"})
+    assert held.status_code == 202 and held.json()["step"] == "tenant"
+    assert [t["body"] for t in p["colleague"].get("/shared/glossary").json()] == ["Old"]
+    # A reader suggests one too; both wait on the tenant approver group's desk.
+    s = p["colleague"].post(f"/shared/glossary/{oid}/suggestions",
+                            json={"title": "Dunning", "body": "Worse"}).json()
+    assert _desk(p["a1"]) == [("change", "tenant", "Dunning"), ("change", "tenant", "Dunning")]
+    mine = p["colleague"].get(f"/shared/glossary/{oid}").json()["my_suggestions"]
+    assert [x["id"] for x in mine] == [s["id"]]
+    # Proposed and approved for the organisation: the held edits move to its desk.
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"})
+    p["o1"].post(f"/shared/glossary/{oid}/approve", json={"group": "organisation"})
+    assert [e[:2] for e in _desk(p["o1"]) if e[0] == "change"] == [("change", "organisation")] * 2
+    assert _desk(p["a1"]) == []
+    refused = p["a1"].post(f"/shared/glossary/{oid}/suggestions/{s['id']}/accept")
+    assert refused.status_code == 403 and refused.json()["detail"]["reason"] == "not_approver"
+    rejected = p["o1"].post(f"/shared/glossary/{oid}/suggestions/{s['id']}/reject", json={"reason": "Too vague"})
+    assert rejected.status_code == 200
+    owners = held.json()["suggestion"]["id"]
+    accepted = p["o1"].post(f"/shared/glossary/{oid}/suggestions/{owners}/accept").json()
     assert accepted["body"] == "New" and accepted["history"][-1]["body"] == "Old"
-    # A second suggestion, sent back: the person who made it reads why.
-    s2 = path["colleague"].post(f"/shared/glossary/{oid}/suggestions",
-                                json={"title": "Dunning", "body": "Worse"}).json()
-    path["a1"].post(f"/shared/glossary/{oid}/suggestions/{s2['id']}/decline", json={"reason": "Too vague"})
-    seen = path["colleague"].get(f"/shared/glossary/{oid}").json()
+    seen = p["colleague"].get(f"/shared/glossary/{oid}").json()
     assert seen["my_suggestions"] == [] and seen["my_returned"][0]["reason"] == "Too vague"
-    assert path["writer_shared"].get(f"/shared/glossary/{oid}").json()["my_returned"] == []
 
 
-def test_a_withdrawn_term_is_its_writers_alone(path):
-    w = path["writer"]
-    oid = w.post("/sample/glossary/mine", json={"title": "Private", "body": "x"}).json()["object_id"]
-    assert w.post(f"/sample/glossary/mine/{oid}/withdraw", json={"point": "tenant"}).status_code == 200
-    assert path["a1"].get(f"/shared/glossary/{oid}").status_code in (403, 404)
-    assert path["a1"].post(f"/shared/glossary/{oid}/approve", json={"point": "tenant"}).status_code in (403, 404)
-    assert _desk(path["a1"]) == []
-    # Nothing waits there any more, so it cannot be withdrawn twice.
-    assert w.post(f"/sample/glossary/mine/{oid}/withdraw", json={"point": "tenant"}).status_code == 409
-    assert w.delete(f"/sample/glossary/mine/{oid}").status_code == 204
+def test_an_approver_group_takes_a_term_back_out(people):
+    p = people
+    oid = _write(p)
+    for step, who in (("tenant", "a1"), ("organisation", "o1")):
+        p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": step})
+        p[who].post(f"/shared/glossary/{oid}/approve", json={"group": step})
+    # The tenant's approver group takes it out of the tenant step, and every step after.
+    out = p["a1"].post(f"/shared/glossary/{oid}/take-out", json={"group": "tenant", "reason": "Wrong"}).json()
+    assert out["status"]["shared"] == [] and out["status"]["taken_out"]["reason"] == "Wrong"
+    assert _titles(p["colleague"]) == [] and _titles(p["globex"]) == []
+    # An approver group never edits or deletes.
+    assert p["a1"].put(f"/shared/glossary/{oid}", json={"title": "x"}).status_code in (403, 404)
 
 
-def test_appointments_follow_the_points_permission_and_reach(path):
-    acme_admin, platform = path["acme_admin"], path["platform"]
-    # A tenant admin appoints at the tenant point in their own tenant only.
-    out = _appoint(acme_admin, "tenant", "globex", "u9")
-    assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointee_out_of_reach"
-    # And at the organisation point, from their own tenant (PORTH-758: a tenant admin's
-    # permission). Another tenant's people are out of reach, in the organisation or not:
-    # EMS cannot look a tenant's organisation up, so it does not trust the screen's word.
-    assert _appoint(acme_admin, "organisation", "acme", "a2").status_code == 201
-    for tenant, org in (("globex", "org-1"), ("initech", "org-2")):
-        out = _appoint(acme_admin, "organisation", tenant, "u9", org)
-        assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointee_out_of_reach"
-    # A platform admin no longer appoints at the organisation point.
-    out = _appoint(platform, "organisation", "globex", "u9", "org-1")
-    assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointer_lacks_permission"
-    # Someone holding no appointment permission appoints nobody.
-    out = _appoint(path["colleague"], "tenant", "acme", "u2")
-    assert out.status_code == 409 and out.json()["detail"]["reason"] == "appointer_lacks_permission"
-    # A tenant admin sees their own tenant's appointees and their organisation's, from
-    # any of its tenants; a platform admin sees every point's.
-    mine = acme_admin.get("/shared/glossary/appointments").json()
-    assert [(r["point"], r["tenant_id"], r["user_id"]) for r in mine] == \
-        [("tenant", "acme", "a1"), ("organisation", "acme", "a2"), ("organisation", "globex", "o1")]
-    assert path["initech_admin"].get("/shared/glossary/appointments").json() == []
-    listed = platform.get("/shared/glossary/appointments").json()
-    assert [(r["point"], r["tenant_id"], r.get("organization_id")) for r in listed] == \
-        [("tenant", "acme", "org-1"), ("organisation", "acme", "org-1"),
-         ("organisation", "globex", "org-1"), ("everyone", "initech", "org-2")]
-    me = path["a1"].get("/shared/glossary/me").json()
-    assert me["approves"] == ["tenant"] and me["appoints"] == []
-    assert acme_admin.get("/shared/glossary/me").json()["appoints"] == ["tenant", "organisation"]
-    assert platform.get("/shared/glossary/me").json()["appoints"] == ["everyone"]
-    # A tenant admin removes an organisation approver from another tenant of their
-    # organisation, since reach is the organisation's.
-    assert acme_admin.delete("/shared/glossary/appointments/organisation/globex/o1").status_code == 204
-    # A point keeps its last approver; with a second one, either may go.
-    last = acme_admin.delete("/shared/glossary/appointments/tenant/acme/a1")
-    assert last.status_code == 409 and "last_holder" in last.text
-    assert _appoint(acme_admin, "tenant", "acme", "a2").status_code == 201
-    assert acme_admin.delete("/shared/glossary/appointments/tenant/acme/a1").status_code == 204
-    assert platform.delete("/shared/glossary/appointments/everyone/initech/e1").status_code == 409
+def test_the_owner_group_changes_and_deletes(people, apis):
+    p = people
+    oid = _write(p)
+    # Only within the tenant.
+    out = p["writer"].put(f"/shared/glossary/{oid}/owner", json={"group_id": "globex:editors"})
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "owner_group_outside_tenant"
+    moved = p["writer"].put(f"/shared/glossary/{oid}/owner", json={"group_id": "acme:legal"}).json()
+    assert moved["owner_group"] == "acme:legal"
+    assert p["writer"].get(f"/shared/glossary/{oid}").status_code == 404  # finance no longer owns it
+    legal = apis("acme", "u6", sharing=True, groups=("acme:legal",))
+    assert [t["object_id"] for t in legal.get("/shared/glossary/mine").json()] == [oid]
+    legal.post(f"/shared/glossary/{oid}/share", json={"group": "tenant"})
+    assert legal.delete(f"/shared/glossary/{oid}").status_code == 409  # still waiting
+    legal.post(f"/shared/glossary/{oid}/unshare", json={"group": "tenant"})
+    assert legal.delete(f"/shared/glossary/{oid}").status_code == 204
+
+
+def test_a_terms_permissions_name_the_deciding_group(people):
+    p = people
+    oid = _write(p)
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "tenant"})
+    shown = p["writer"].get(f"/shared/glossary/{oid}/permissions").json()
+    assert shown["owner_group"] == "acme:finance"
+    assert [s["group"] for s in shown["steps"] if s["waiting"]] == ["tenant"]
+    decided = {(a["action"], a["step"]): a for a in shown["you"]["actions"]}
+    assert decided[("edit", None)]["allowed"] and decided[("edit", None)]["group"] == "acme:finance"
+    assert decided[("approve", "tenant")]["reason"] == "not_approver"
+    approver = p["a1"].get(f"/shared/glossary/{oid}/permissions").json()
+    decided = {(a["action"], a["step"]): a for a in approver["you"]["actions"]}
+    assert decided[("approve", "tenant")]["allowed"] and decided[("approve", "tenant")]["group"] == "acme:approvers"
+    assert not decided[("edit", None)]["allowed"]
+    me = p["a1"].get("/shared/glossary/me").json()
+    assert [(d["tributary"], d["scope"], d["group"]) for d in me["desks"]] == [("tenant", "acme", "acme:approvers")]
+    assert me["may_write"] is False
 
 
 def test_every_204_route_answers_with_an_empty_response():
@@ -402,6 +477,6 @@ def test_every_204_route_answers_with_an_empty_response():
 
     routes = [*handler.app.routes, *sharing.app.routes]
     no_content = [r for r in routes if isinstance(r, APIRoute) and r.status_code == 204]
-    assert len(no_content) >= 4, "the deletes no longer answer 204; update this test"
+    assert len(no_content) >= 2, "the deletes no longer answer 204; update this test"
     wrong = [r.path for r in no_content if r.response_model or r.response_class is not Response]
     assert not wrong, f"204 routes without response_model=None, response_class=Response: {wrong}"

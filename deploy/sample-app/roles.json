@@ -7,8 +7,7 @@
       "ar.invoices.read",
       "ap.bills.read",
       "approvals.read",
-      "templates.read",
-      "glossary.read"
+      "templates.read"
     ],
     "ar-clerk": [
       "dashboard.read",
@@ -18,14 +17,12 @@
       "templates.write",
       "templates.share",
       "templates.adopt",
-      "glossary.read",
       "glossary.write"
     ],
     "ap-clerk": [
       "dashboard.read",
       "ap.bills.read",
       "ap.bills.write",
-      "glossary.read",
       "glossary.write"
     ],
     "controller": [
@@ -36,11 +33,7 @@
       "approvals.write",
       "templates.read",
       "templates.share",
-      "glossary.read",
-      "glossary.write",
-      "glossary.approve.tenant",
-      "glossary.approve.organisation",
-      "glossary.approve.everyone"
+      "glossary.write"
     ],
     "supplier": [
       "supplier.invoices.submit",

@@ -431,26 +431,50 @@ Resources:
   #
   # Its own table, apart from the ledgers, so the sharing role, which reads across
   # tenants, reaches nothing else (lambdas/sample_app/shared_content.py has the keys).
+  #
+  # PORTH-778, the group design: one partition per object (the object, its group rows,
+  # its held edits) and three indexes: by-group (what a tenant's groups own, and what is
+  # shared with them; keyed under the tenant, so the tenant role is fenced on it too),
+  # by-audience (what is shared with a wide group) and by-pending (an approver group's
+  # desk, read through the sharing role only). A new table, not a change to the old
+  # one: the layout-version-1 rows in ems-shared-content-{slot} cannot be read under
+  # layout version 2, so they were cleared rather than converted. The new name makes
+  # CloudFormation replace the table; the old one is kept (Retain) for a person to
+  # delete by hand.
   SharedContentTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      TableName: !Sub ems-shared-content-${EnvironmentSlot}
+      TableName: !Sub ems-repository-${EnvironmentSlot}
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - {AttributeName: pk, AttributeType: S}
         - {AttributeName: sk, AttributeType: S}
+        - {AttributeName: gpk, AttributeType: S}
+        - {AttributeName: gsk, AttributeType: S}
         - {AttributeName: apk, AttributeType: S}
         - {AttributeName: ask, AttributeType: S}
+        - {AttributeName: ppk, AttributeType: S}
+        - {AttributeName: psk, AttributeType: S}
       KeySchema:
         - {AttributeName: pk, KeyType: HASH}
         - {AttributeName: sk, KeyType: RANGE}
       GlobalSecondaryIndexes:
+        - IndexName: by-group
+          KeySchema:
+            - {AttributeName: gpk, KeyType: HASH}
+            - {AttributeName: gsk, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
         - IndexName: by-audience
           KeySchema:
             - {AttributeName: apk, KeyType: HASH}
             - {AttributeName: ask, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+        - IndexName: by-pending
+          KeySchema:
+            - {AttributeName: ppk, KeyType: HASH}
+            - {AttributeName: psk, KeyType: RANGE}
           Projection: {ProjectionType: ALL}
 
   # Template logos. Private: an owner uploads through a five-minute link under its own
@@ -1354,6 +1378,9 @@ Resources:
                   - !GetAtt SampleAppTable.Arn
                   - !Sub "${SampleAppTable.Arn}/index/*"
                   - !GetAtt SharedContentTable.Arn
+                  # PORTH-778: what the tenant's groups own. Not by-pending or
+                  # by-audience: those are the sharing role's.
+                  - !Sub "${SharedContentTable.Arn}/index/by-group"
               - Sid: OwnTemplatePictures
                 Effect: Allow
                 Action: [s3:PutObject, s3:GetObject]
@@ -1427,9 +1454,10 @@ Resources:
               # braces produce a better error.
               StringEquals:
                 aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
-          # Porth repositories: this tenant's own templates and glossary additions,
-          # and the track of its own objects. Another tenant's are reached only
-          # through the sharing API, on the sharing role.
+          # Porth repositories: this tenant's own templates (each object's partition
+          # begins ENV#{env}#TENANT#{tenant}#), and the track of its own objects.
+          # Another tenant's are reached only through the sharing API, on the
+          # sharing role. The glossary is all on the sharing API (PORTH-779).
           - Sid: OwnSharedContent
             Effect: Allow
             Action:
@@ -1439,6 +1467,21 @@ Resources:
               - dynamodb:UpdateItem
               - dynamodb:DeleteItem
             Resource: !GetAtt SharedContentTable.Arn
+            Condition:
+              ForAllValues:StringLike:
+                dynamodb:LeadingKeys:
+                  - "ENV#${aws:PrincipalTag/porth-env}#TENANT#${aws:PrincipalTag/porth-tenant}#*"
+              StringEquals:
+                aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
+          # PORTH-778: "everything my groups own", from the by-group index. Its keys
+          # begin with the tenant too (ENV#{env}#TENANT#{tenant}#OWNER#{group}), so
+          # the same fence holds on the index: a tenant-A session querying tenant B's
+          # key is refused. moto does not enforce IAM, so that refusal is proven on a
+          # real install (the PORTH-762 lesson), not by the unit tests.
+          - Sid: OwnGroupsIndex
+            Effect: Allow
+            Action: dynamodb:Query
+            Resource: !Sub "${SharedContentTable.Arn}/index/by-group"
             Condition:
               ForAllValues:StringLike:
                 dynamodb:LeadingKeys:
@@ -1498,10 +1541,10 @@ Resources:
                   StringEquals:
                     aws:PrincipalTag/porth-env: !Ref EnvironmentSlot
               # Every tenant's repository objects (an approval, a send back, a
-              # suggested change, a taken-up copy) and the shared roots (their
-              # terms and the appointments). The roots' assignment rows share the
-              # root partition, so only the code and the check fence those: IAM
-              # cannot tell them apart.
+              # held edit, a taken-up copy) and the shared roots' terms. Each
+              # object's partition holds the object, its group rows and its held
+              # edits, so the check, not IAM, decides which of those a caller may
+              # change (PORTH-778: no appointment rows any more).
               - Sid: WriteRepositoryContent
                 Effect: Allow
                 Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
@@ -1904,8 +1947,8 @@ Resources:
       Stage: $default
       ApiMappingKey: shared
 
-  # The platform host too: a platform admin sees every point's glossary approvers and
-  # appoints the every-tenant ones from the platform tenant (api.{slot}).
+  # The platform host too: a platform user reads the glossary and, in the platform
+  # tenant's groups, decides at the steps their approver groups approve (api.{slot}).
   PlatformApiSharedMapping:
     Type: AWS::ApiGatewayV2::ApiMapping
     Condition: HasSharingApi

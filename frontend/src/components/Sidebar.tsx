@@ -49,8 +49,8 @@ export default function Sidebar() {
             <NavLink to="/admin/platform/surfaces" className={linkClass}>
               <span>🚪</span>Surfaces
             </NavLink>
-            <NavLink to="/admin/platform/glossary-approvers" className={linkClass}>
-              <span>📖</span>Glossary approvers
+            <NavLink to="/admin/tenant/approver-groups" className={linkClass}>
+              <span>📖</span>Approver groups
             </NavLink>
             {/* The platform tenant's own groups: the graveyard, and any it creates. */}
             <NavLink to="/admin/tenant/groups" className={linkClass}>
@@ -125,6 +125,9 @@ export default function Sidebar() {
                 </NavLink>
                 <NavLink to="/admin/tenant/groups" className={linkClass}>
                   <span>👥</span>Groups
+                </NavLink>
+                <NavLink to="/admin/tenant/approver-groups" className={linkClass}>
+                  <span>📖</span>Approver groups
                 </NavLink>
                 <NavLink to="/admin/tenant/suppliers" className={linkClass}>
                   <span>🤝</span>Supplier network
