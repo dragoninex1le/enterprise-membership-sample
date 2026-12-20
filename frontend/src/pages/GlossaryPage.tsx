@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { errorText, sharingAvailable } from '../api/shared'
 import {
-  glossaryApi, nextStep, STEP_LABEL, STEPS,
+  DESK_LABEL, glossaryApi, nextStep, STEP_LABEL, STEPS,
   type DeskEntry, type GlossaryMe, type Held, type Step, type Term, type TermBody,
   type TermPermissions,
 } from '../api/glossary'
@@ -31,6 +31,7 @@ function nameOf(u: User): string {
 function groupName(id: string | null | undefined): string {
   if (!id) return '—'
   if (id === 'everyone') return 'everyone'
+  if (id.startsWith('root:')) return "the shared glossary's owner group"
   if (id.startsWith('org:')) return `organisation ${id.slice(4)}`
   const [tenant, local] = id.split(':')
   return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
@@ -249,7 +250,7 @@ export default function GlossaryPage() {
     glossaryApi.mine().then(setMine).catch(fail)
     glossaryApi.me().then(m => {
       setMe(m)
-      if (m.desks.length) glossaryApi.desk().then(setDesk).catch(fail)
+      if (m.desks.length || m.owns_root) glossaryApi.desk().then(setDesk).catch(fail)
       else setDesk([])
     }).catch(fail)
   }
@@ -303,7 +304,7 @@ export default function GlossaryPage() {
   }
 
   /** The steps where one of your approver groups may take this term back out. */
-  const takeOutSteps = (t: Term): Step[] => (me?.desks ?? [])
+  const takeOutSteps = (t: Term): Step[] => t.status.in_root ? [] : (me?.desks ?? [])
     .filter(d => t.status.shared.includes(d.tributary))
     .filter(d => d.scope === (d.tributary === 'tenant' ? t.owner_tenant_id
       : d.tributary === 'organisation' ? t.owner_organization_id : '*'))
@@ -316,7 +317,12 @@ export default function GlossaryPage() {
     const out: JSX.Element[] = []
     const s = t.status
     const owner = isMine(t)
-    if (owner) {
+    if (s.in_root && me?.owns_root) {
+      // The root's owner group: its edits go live.
+      out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>Edit</button>)
+    } else if (s.in_root) {
+      out.push(<button key="suggest" className={btn} onClick={() => setMode('suggest')}>Suggest a change</button>)
+    } else if (owner) {
       out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>
         {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
       const next = nextStep(t)
@@ -396,6 +402,7 @@ export default function GlossaryPage() {
                 <p className="text-xs text-gray-400">
                   {standing(open)} · owned by {groupName(open.owner_group)}
                   {open.owner_tenant_id && open.owner_tenant_id !== self?.tenant_id && ` · written in ${open.owner_tenant_id}`}
+                  {open.status.promoted_from && ` · proposed by ${groupName(open.status.promoted_from.group)}`}
                 </p>
                 <Path t={open} />
               </div>
@@ -431,7 +438,7 @@ export default function GlossaryPage() {
               <p className="mt-4 text-sm text-gray-500">See also: {open.see_also.map((s, i) => <Fragment key={s}>{i > 0 && ', '}<button className="text-indigo-600 underline" onClick={() => openTitle(s)}>{s}</button></Fragment>)}</p>
             )}
             {(open.my_suggestions?.length ?? 0) > 0 && (
-              <p className="mt-4 text-xs text-gray-500">Your change is waiting for the approver group of {open.status.edits_decided_at ? STEP_LABEL[open.status.edits_decided_at] : 'its step'}.</p>
+              <p className="mt-4 text-xs text-gray-500">Your change is waiting for {open.status.in_root ? "the shared glossary's owner group" : `the approver group of ${open.status.edits_decided_at ? STEP_LABEL[open.status.edits_decided_at] : 'its step'}`}.</p>
             )}
             {open.my_returned?.map(r => (
               <div key={r.id} className="mt-3 rounded-md bg-amber-50 p-3 text-xs text-amber-900">
@@ -459,12 +466,15 @@ export default function GlossaryPage() {
         )}
         {!open && mode === 'read' && <p className="text-sm text-gray-400">Pick a term.</p>}
 
-        {me && me.desks.length > 0 && (
+        {me && (me.desks.length > 0 || me.owns_root) && (
           <section className="rounded-lg border border-amber-200 bg-amber-50 p-4">
             <h3 className="font-medium">For your approver groups to decide</h3>
-            <p className="text-xs text-gray-600">
+            {me.desks.length > 0 && <p className="text-xs text-gray-600">
               You approve {me.desks.map(d => `${STEP_LABEL[d.tributary]} for ${d.scope === '*' ? 'every tenant' : d.scope}, as ${groupName(d.group)}`).join('; ')}.
-            </p>
+            </p>}
+            {me.owns_root && <p className="text-xs text-gray-600">
+              Your group owns the shared glossary: you edit its terms and decide what readers suggest for them.
+            </p>}
             <ul className="mt-2 divide-y divide-amber-100 text-sm">
               {desk.map(e => (
                 <li key={`${e.kind}-${e.term.object_id}-${e.suggestion?.id ?? e.step}`} className="py-3">
@@ -472,8 +482,8 @@ export default function GlossaryPage() {
                     <span className="font-medium">{e.term.title}</span>{' '}
                     <span className="text-xs text-gray-500">
                       {e.kind === 'proposal'
-                        ? `proposed to ${STEP_LABEL[e.step]} · owned by ${groupName(e.term.owner_group)}`
-                        : `change by ${who(e.suggestion?.by_user, e.suggestion?.by_tenant)} · read by ${STEP_LABEL[e.step]}`}
+                        ? `proposed to ${DESK_LABEL[e.step]} · owned by ${groupName(e.term.owner_group)}`
+                        : `change by ${who(e.suggestion?.by_user, e.suggestion?.by_tenant)} · read by ${DESK_LABEL[e.step]}`}
                     </span>
                   </p>
                   {e.kind === 'proposal'
@@ -481,10 +491,10 @@ export default function GlossaryPage() {
                     : e.suggestion && <Change before={e.term} after={e.suggestion} />}
                   <Decide yes={e.kind === 'proposal' ? 'Approve' : 'Accept'} no="Send back"
                     onYes={() => act(e.kind === 'proposal'
-                      ? glossaryApi.approve(e.term.object_id, e.step)
+                      ? glossaryApi.approve(e.term.object_id, e.step as Step)
                       : glossaryApi.accept(e.term.object_id, e.suggestion!.id))}
                     onNo={reason => act(e.kind === 'proposal'
-                      ? glossaryApi.decline(e.term.object_id, e.step, reason)
+                      ? glossaryApi.decline(e.term.object_id, e.step as Step, reason)
                       : glossaryApi.reject(e.term.object_id, e.suggestion!.id, reason))} />
                 </li>
               ))}

@@ -38,7 +38,7 @@ the tenant session policy's fence matches, so the ordinary tenant role reaches i
 tenant's objects and nothing else. Object ids carry their owner (``{owner}:{uuid}``,
 ``root:{uuid}``) so the sharing API can address another tenant's object without a lookup.
 
-Three indexes:
+Four indexes:
 
 * ``by-group`` (``gpk``/``gsk``): ``ENV#{env}#TENANT#{tenant}#OWNER#{group}`` on an object
   row answers "everything my groups own"; ``…#GROUP#{group}`` on a live group row answers
@@ -51,7 +51,12 @@ Three indexes:
 * ``by-pending`` (``ppk``/``psk``): ``ENV#{env}#PENDING#{repo}#{type}#{tributary}#{scope}``
   on whatever waits for that step's approver group at that scope: an object waiting at a
   wide step, a group row waiting at the tenant-groups step, a held edit. An approver's
-  desk is one query per desk. Read only through the sharing API.
+  desk is one query per desk. Read only through the sharing API. A shared root's desk
+  (``#root#*``) holds what readers suggest for a root object; its root owner group
+  decides it (PORTH-770).
+* ``by-tenant`` (``tpk``/``tsk``, keys only): ``ENV#{env}#TENANT#{tenant}#OBJECTS`` on
+  every object row a tenant owns. Read only by the repository events consumer, which
+  rewrites a tenant's objects when it moves organisation (PORTH-774).
 
 Writes that change an object are conditional on the access number the act was decided on
 (Porth's storage rule, PORTH-771): two approvers deciding at once leave one decision in
@@ -82,12 +87,15 @@ TABLE_ENV = "SHARED_CONTENT_TABLE"
 GROUP_INDEX = "by-group"
 AUDIENCE_INDEX = "by-audience"
 PENDING_INDEX = "by-pending"
+TENANT_INDEX = "by-tenant"
 ROOT = "root"
+#: The desk a shared root's owner group decides readers' suggestions on (PORTH-770).
+ROOT_DESK = "root"
 OBJECT = "OBJECT"
 #: How many earlier versions of a glossary term are kept on its row.
 HISTORY_KEEP = 20
 #: The index attributes; never returned to a caller.
-_KEYS = ("pk", "sk", "gpk", "gsk", "apk", "ask", "ppk", "psk")
+_KEYS = ("pk", "sk", "gpk", "gsk", "apk", "ask", "ppk", "psk", "tpk", "tsk")
 
 _PERMISSIONS = Path(__file__).resolve().parents[2] / "deploy" / "sample-app" / "permissions.json"
 
@@ -196,6 +204,9 @@ class SharedContentStore:
     def pending_key(self, repo: str, object_type: str, tributary: str, scope: str) -> str:
         return f"ENV#{self.env}#PENDING#{repo}#{object_type}#{tributary}#{scope}"
 
+    def tenant_key(self, tenant_id: str) -> str:
+        return f"ENV#{self.env}#TENANT#{tenant_id}#OBJECTS"
+
     # ---- reading one object -------------------------------------------------------------
 
     def _rows(self, repo: str, object_type: str, object_id: str) -> list[dict]:
@@ -266,6 +277,8 @@ class SharedContentStore:
         if owner is not None and group:
             row["gpk"] = self.owner_key(owner, group)
             row["gsk"] = f"{repo}#{object_type}#{object_id}"
+        if owner is not None:
+            row["tpk"], row["tsk"] = self.tenant_key(owner), f"{repo}#{object_type}#{object_id}"
         audience = self.audience_key(repo, object_type, number, owner,
                                      item.get("owner_organization_id"))
         if audience:
@@ -312,9 +325,13 @@ class SharedContentStore:
 
     def put_suggestion(self, repo: str, object_type: str, item: dict, suggestion: dict,
                        step: str) -> dict:
-        """Hold an edit to *item* for the approver group of *step*."""
+        """Hold an edit to *item* for the approver group of *step*, or, on a root object
+        (*step* :data:`ROOT_DESK`), for the root's owner group."""
         object_id = item["object_id"]
-        scope = scope_at(step, item.get("owner_tenant_id"), item.get("owner_organization_id"))
+        if step == ROOT_DESK:
+            scope = "*"
+        else:
+            scope = scope_at(step, item.get("owner_tenant_id"), item.get("owner_organization_id"))
         row = {**_public(suggestion), "pk": self.partition(repo, object_type, object_id),
                "sk": f"SUGGESTION#{suggestion['at']}#{suggestion['id']}",
                "object_id": object_id, "step": step}
@@ -389,6 +406,22 @@ class SharedContentStore:
         saying which it is."""
         rows = self._query(PENDING_INDEX, "ppk", self.pending_key(repo, object_type, tributary, scope))
         return [{**_public(r), "sk": r["sk"]} for r in rows]
+
+    def owned_rows(self, tenant_id: str, group_id: str) -> list[dict]:
+        """Every object *group_id* of *tenant_id* owns, in every repository."""
+        return [_public(i) for i in self._query(GROUP_INDEX, "gpk", self.owner_key(tenant_id, group_id))]
+
+    def group_rows_of(self, tenant_id: str, group_id: str) -> list[dict]:
+        """Every live group row naming *group_id* of *tenant_id*, in every repository."""
+        return [_public(i) for i in self._query(GROUP_INDEX, "gpk", self.shared_key(tenant_id, group_id))]
+
+    def tenant_objects(self, tenant_id: str) -> list[tuple[str, str, str]]:
+        """(repository, object type, object id) of every object *tenant_id* owns."""
+        out = []
+        for row in self._query(TENANT_INDEX, "tpk", self.tenant_key(tenant_id)):
+            repo, object_type, object_id = row["tsk"].split("#", 2)
+            out.append((repo, object_type, object_id))
+        return out
 
     def my_groups(self, caller: Caller) -> list[str]:
         """The caller's groups that can own or be shared with an object of their tenant:

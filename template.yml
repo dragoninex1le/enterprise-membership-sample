@@ -457,6 +457,8 @@ Resources:
         - {AttributeName: ask, AttributeType: S}
         - {AttributeName: ppk, AttributeType: S}
         - {AttributeName: psk, AttributeType: S}
+        - {AttributeName: tpk, AttributeType: S}
+        - {AttributeName: tsk, AttributeType: S}
       KeySchema:
         - {AttributeName: pk, KeyType: HASH}
         - {AttributeName: sk, KeyType: RANGE}
@@ -476,6 +478,14 @@ Resources:
             - {AttributeName: ppk, KeyType: HASH}
             - {AttributeName: psk, KeyType: RANGE}
           Projection: {ProjectionType: ALL}
+        # Every object a tenant owns, for the repository events consumer only: when a
+        # tenant moves organisation it rewrites them all (PORTH-774). Keys only; the
+        # consumer reads each object's partition.
+        - IndexName: by-tenant
+          KeySchema:
+            - {AttributeName: tpk, KeyType: HASH}
+            - {AttributeName: tsk, KeyType: RANGE}
+          Projection: {ProjectionType: KEYS_ONLY}
 
   # Template logos. Private: an owner uploads through a five-minute link under its own
   # tenant's prefix; a reader of a shared template gets a five-minute link to that one
@@ -2085,6 +2095,81 @@ Resources:
               # is top-level on this detail too (claim_resolver publishes it),
               # and without the filter a login in one environment would write a
               # user row into the other environment's table.
+              detail:
+                environment:
+                  - !Ref EnvironmentSlot
+
+  # ── Porth's group and tenant events → repository content (PORTH-773, 774) ──
+  #
+  # Porth never reads EMS's store, so when a group is deleted (group.replaced) or a
+  # tenant moves organisation (tenant.moved) it says so on its bus, and this function
+  # puts EMS's repository objects right: the deleted group's objects and rows go to
+  # its successor; the moved tenant's objects record the new organisation and lose
+  # what they shared with the old one. See lambdas/sample_app/repository_events.py.
+  SampleAppRepositoryEventsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "EMS repository events consumer - applies Porth's group.replaced and tenant.moved to the repository table (PORTH-773, PORTH-774)."
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: repository-events
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Across tenants, and that is the job: a group's objects and a moved
+              # tenant's objects are rewritten wherever they are. Fenced to this
+              # deployment's environment by the leading key.
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt SharedContentTable.Arn
+                  - !Sub "${SharedContentTable.Arn}/index/*"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys:
+                      - !Sub "ENV#${EnvironmentSlot}#*"
+
+  SampleAppRepositoryEventsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ems-repository-events-${EnvironmentSlot}
+      CodeUri: lambdas/
+      Handler: sample_app.repository_events.handler
+      Runtime: python3.12
+      Timeout: 300
+      MemorySize: 256
+      Role: !GetAtt SampleAppRepositoryEventsRole.Arn
+      Environment:
+        Variables:
+          EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
+          SHARED_CONTENT_TABLE: !Ref SharedContentTable
+          PORTH_BRANCH: !Ref PorthBranch
+          PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
+      Events:
+        PorthRepositoryEvents:
+          Type: EventBridgeRule
+          Properties:
+            # Porth's bus, as for tenant lifecycle; the environment filter keeps
+            # another slot's events out of this table.
+            EventBusName: !Ref PorthEventBusName
+            Pattern:
+              source:
+                - porth.user-management
+              detail-type:
+                - group.replaced
+                - tenant.moved
               detail:
                 environment:
                   - !Ref EnvironmentSlot

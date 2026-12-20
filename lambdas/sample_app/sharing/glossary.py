@@ -18,6 +18,13 @@ tenant reads. Every route is here, on the sharing API.
    the approver group of the widest step the term is shared through; readers keep the
    approved text. That approver group may also take the term back out of its step, and
    every step after it.
+4. **Approved at the last step (everyone), the term joins the shared root** (PORTH-770).
+   A new root object takes its text and history, owned by the root's owner group (set
+   in Porth's administration; Porth's marker ``root:{repository}`` stands for it, so a
+   new owner group acts with nothing rewritten). The addition is closed: its identifier
+   resolves to the root term through the track, and its held edits move to the root.
+   On a root term the owner group's edits go live, readers' suggestions wait on the
+   root's desk for the owner group, and nothing is approved, declined or taken out.
 
 Who may do what is Porth's check, on every request: the caller's groups (their own, the
 whole tenant, the organisation, everyone, and the approver groups the session carries),
@@ -32,6 +39,7 @@ from dataclasses import asdict, replace
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from porth_common.models import group as groups
 from porth_common.shared_content import check, layout, moves
 from porth_common.shared_content import track as tr
 from porth_common.shared_content.check import Caller
@@ -99,9 +107,15 @@ def with_history(item: dict, body: dict, user: str) -> dict:
             "history": history[-sc.HISTORY_KEEP:]}
 
 
+def in_root(item: dict) -> bool:
+    """Whether the term is a root object (part of the shared root), not a tenant's addition."""
+    return sc.owner_of(item["object_id"]) is None
+
+
 def held_at(item: dict) -> str | None:
-    """The step whose approver group decides edits to the term; None while edits go live."""
-    return moves.edit_held_at(int(item["access_number"]), _type())
+    """The step whose approver group decides edits to the term; None while edits go live
+    (always, on a root term: its owner group's edits go live)."""
+    return moves.edit_held_at(int(item["access_number"]), _type(), root=in_root(item))
 
 
 def describe(item: dict) -> dict:
@@ -115,6 +129,8 @@ def describe(item: dict) -> dict:
         "edits_decided_at": held_at(item),
         "sent_back": item.get("sent_back"),
         "taken_out": item.get("taken_out"),
+        "in_root": in_root(item),
+        "promoted_from": item.get("promoted_from"),
     }
     return out
 
@@ -200,6 +216,7 @@ def me(ctx=Depends(context)) -> dict:
         "default_group": caller.default_group,
         "may_write": bool(check.may_create(caller, _repo(), TYPE)),
         "desks": [asdict(d) for d in check.desks(caller, _repo())],
+        "owns_root": _repo().id in caller.owns_roots,
         "steps": [{"group": t.group, "after": t.after, "rights": t.rights,
                    "requires_approval": t.requires_approval} for t in _type().tributaries],
     }
@@ -223,12 +240,36 @@ def desk(ctx=Depends(context)) -> list[dict]:
                 if term and check.check(caller, _repo(), TYPE, "decide-edit", sc.facts_of(term)):
                     out.append({"kind": "change", "step": d.tributary, "scope": d.scope,
                                 "group": d.group, "suggestion": row, "term": describe(term)})
+    if _repo().id in caller.owns_roots:
+        # The root's desk: what readers suggest for root terms, for its owner group.
+        for row in store.waiting(REPO, TYPE, sc.ROOT_DESK, "*"):
+            if not row.pop("sk").startswith("SUGGESTION#"):
+                continue
+            term = store.get(REPO, TYPE, row["object_id"])
+            if term and check.check(caller, _repo(), TYPE, "decide-edit", sc.facts_of(term)):
+                out.append({"kind": "change", "step": sc.ROOT_DESK, "scope": "*",
+                            "group": groups.root_owner(_repo().id), "suggestion": row,
+                            "term": describe(term)})
     return sorted(out, key=lambda e: e["term"].get("title", "").lower())
+
+
+def _resolved(store, object_id: str) -> str:
+    """*object_id*, or, for an addition promoted into the shared root, the root term it
+    became (from the track; PORTH-770)."""
+    try:
+        addition = sc.ref(REPO, TYPE, object_id)
+    except ValueError:
+        return object_id
+    if addition.tenant_id is None or store.get(REPO, TYPE, object_id) is not None:
+        return object_id
+    moved = tr.promoted_to(store, addition)
+    return moved.object_id if moved else object_id
 
 
 @router.get("/{object_id}")
 def read_term(object_id: str, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
+    object_id = _resolved(store, object_id)
     sc.require(store, caller, REPO, TYPE, "view", object_id)
     item, _, held = store.read(REPO, TYPE, object_id)
     return _term(item, held, caller)
@@ -365,7 +406,7 @@ def change_owner(object_id: str, body: OwnerBody, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
     item, decision = sc.require(store, caller, REPO, TYPE, "change-owner", object_id)
     try:
-        group = moves.change_owner(item["owner_tenant_id"], body.group_id)
+        group = moves.change_owner(item.get("owner_tenant_id"), body.group_id)
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
     number = int(item["access_number"])
@@ -403,12 +444,55 @@ def approve(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
     step = _step(body.group)
     item, decision = sc.require(store, caller, REPO, TYPE, "approve", object_id, tributary=step)
+    if moves.promotes(_repo(), _type(), step):
+        return _promote(store, caller, item, decision, step)
     try:
         number = moves.approve(int(item["access_number"]), _type(), step)
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
     return _move(store, caller, item, decision, number, "approve", tributary=step,
                  approved_at=sc.now(), sent_back=None, taken_out=None)
+
+
+#: What a root term takes from the addition it was promoted from.
+_CONTENT = ("title", "body", "see_also", "slug", "history", "created_by", "created_at", "edited_by")
+
+
+def _promote(store, caller: Caller, item: dict, decision, step: str) -> dict:
+    """The last step's approval: the addition becomes a root term (PORTH-770).
+
+    The addition is closed first, conditional on the access number the approval was
+    decided on, so two approvers at once make one root term and the other reads
+    ``changed_meanwhile``. Then the root term is written, the addition's held edits move
+    to the root's desk, the promotion is recorded (the track is how the addition's
+    identifier resolves to the root term), and the addition's partition is removed."""
+    was = int(item["access_number"])
+    try:
+        number = moves.promote(was, _type(), step)
+    except moves.MoveRefused as exc:
+        raise sc.refused(exc) from exc
+    root_id = sc.new_id(None)
+    _write(store, {**item, "access_number": moves.moved(was), "promoted_to": root_id}, was=was)
+    _, _, held = store.read(REPO, TYPE, item["object_id"])
+    root = {
+        **{k: item[k] for k in _CONTENT if k in item},
+        "object_id": root_id, "owner_tenant_id": None, "owner_organization_id": None,
+        "owner_group": groups.root_owner(_repo().id), "access_number": number,
+        "approved_at": sc.now(),
+        "promoted_from": {"object_id": item["object_id"], "tenant_id": item.get("owner_tenant_id"),
+                          "group": item.get("owner_group")},
+    }
+    try:
+        saved = store.put(REPO, TYPE, root, expect=None)
+    except sc.Changed as exc:
+        raise sc.refused(exc) from exc
+    for suggestion in held:
+        store.put_suggestion(REPO, TYPE, saved, suggestion, sc.ROOT_DESK)
+    store.append(tr.promoted(sc.ref(REPO, TYPE, item["object_id"]), sc.ref(REPO, TYPE, root_id),
+                             caller, rule="allowed", tributary=step, group=decision.group,
+                             number=number))
+    store.delete(REPO, TYPE, item["object_id"])
+    return describe(saved)
 
 
 @router.post("/{object_id}/decline")
@@ -456,7 +540,7 @@ def suggest(object_id: str, body: TermBody, ctx=Depends(context)) -> dict:
     term is shared through; until then every reader sees the current text."""
     store, caller, _ = ctx
     item, _ = sc.require(store, caller, REPO, TYPE, "suggest", object_id)
-    step = held_at(item)
+    step = sc.ROOT_DESK if in_root(item) else held_at(item)
     if step is None:
         raise HTTPException(status_code=409, detail={
             "reason": "edits_go_live",

@@ -26,9 +26,9 @@ TABLE = "repository-test"
 
 def _table():
     ddb = boto3.resource("dynamodb", region_name="us-east-1")
-    names = ("pk", "sk", "gpk", "gsk", "apk", "ask", "ppk", "psk")
-    index = lambda name, h, r: {  # noqa: E731
-        "IndexName": name, "Projection": {"ProjectionType": "ALL"},
+    names = ("pk", "sk", "gpk", "gsk", "apk", "ask", "ppk", "psk", "tpk", "tsk")
+    index = lambda name, h, r, projection="ALL": {  # noqa: E731
+        "IndexName": name, "Projection": {"ProjectionType": projection},
         "KeySchema": [{"AttributeName": h, "KeyType": "HASH"}, {"AttributeName": r, "KeyType": "RANGE"}]}
     return ddb.create_table(
         TableName=TABLE, BillingMode="PAY_PER_REQUEST",
@@ -36,7 +36,8 @@ def _table():
         KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
         GlobalSecondaryIndexes=[index(sc.GROUP_INDEX, "gpk", "gsk"),
                                 index(sc.AUDIENCE_INDEX, "apk", "ask"),
-                                index(sc.PENDING_INDEX, "ppk", "psk")],
+                                index(sc.PENDING_INDEX, "ppk", "psk"),
+                                index(sc.TENANT_INDEX, "tpk", "tsk", "KEYS_ONLY")],
     )
 
 
@@ -156,11 +157,12 @@ def approves(step, scope, group):
 
 
 def _event(tenant, user, org="org-1", sharing=False, perms=(), groups=(), default="",
-           approving=(), operator=False):
+           approving=(), operator=False, owns_roots=()):
     ctx = {"tenant_id": tenant, "environment": "e-test", "user_id": user, "porth_user_id": user,
            "organization_id": org or "", "permissions": ",".join(sorted(perms)),
            "groups": ",".join(groups), "default_group": default or f"{tenant}:tenant",
-           "approves": ",".join(approving), "route_kind": "session",
+           "approves": ",".join(approving), "owns_roots": ",".join(owns_roots),
+           "route_kind": "session",
            "surface": "sample-app:admin", "hatch": "identity-provider:auth0"}
     if sharing:
         ctx[SHARING_CONTEXT_KEY] = "1"
@@ -345,12 +347,96 @@ def test_a_term_travels_from_a_private_addition_to_every_tenant(people):
     # Everyone.
     assert w.post(f"/shared/glossary/{oid}/share", json={"group": "everyone"}).status_code == 200
     assert _desk(p["e1"]) == [("proposal", "everyone", "Remittance advice")]
-    assert p["e1"].post(f"/shared/glossary/{oid}/approve", json={"group": "everyone"}).status_code == 200
+    # The last step's approval promotes it into the shared root (PORTH-770): a root term,
+    # owned by the root's owner group through Porth's marker, shared with everyone.
+    promoted = p["e1"].post(f"/shared/glossary/{oid}/approve", json={"group": "everyone"})
+    assert promoted.status_code == 200, promoted.text
+    root = promoted.json()
+    assert root["object_id"].startswith("root:") and root["status"]["in_root"] is True
     assert _titles(p["initech"]) == ["Remittance advice"]
+    assert _titles(p["colleague"]) == ["Remittance advice"]
+    # The addition is closed; its identifier resolves to the root term through the track.
     final = w.get(f"/shared/glossary/{oid}").json()
-    assert final["owner_group"] == "acme:finance"
-    assert final["status"]["shared"] == ["tenant", "organisation", "everyone"]
-    assert final["status"]["edits_decided_at"] == "everyone"
+    assert final["object_id"] == root["object_id"]
+    assert final["owner_group"] == f"root:{GLOSSARY}"
+    assert final.get("owner_tenant_id") is None
+    assert final["status"]["shared"] == ["everyone"]
+    assert final["status"]["edits_decided_at"] is None
+    assert final["promoted_from"] == {"object_id": oid, "tenant_id": "acme", "group": "acme:finance"}
+    assert w.get("/shared/glossary/mine").json() == []
+    assert _desk(p["e1"]) == []
+
+
+def _to_everyone(p, title="Remittance advice", body="A note"):
+    oid = _write(p, title, body)
+    for step, who in (("tenant", "a1"), ("organisation", "o1"), ("everyone", "e1")):
+        p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": step})
+        last = p[who].post(f"/shared/glossary/{oid}/approve", json={"group": step})
+    return oid, last.json()
+
+
+def test_a_root_term_is_looked_after_by_the_roots_owner_group(people, apis):
+    """PORTH-770: on a root term the owner group's edits go live, readers' suggestions
+    wait on the root's desk for it, and nothing is approved, declined or taken out."""
+    p = people
+    curator = apis("initech", "c1", org="org-2", sharing=True, groups=("initech:curators",),
+                   owns_roots=(GLOSSARY,))
+    oid = _write(p, "Dunning", "Old")
+    for step, who in (("tenant", "a1"), ("organisation", "o1")):
+        p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": step})
+        p[who].post(f"/shared/glossary/{oid}/approve", json={"group": step})
+    held = p["globex"].post(f"/shared/glossary/{oid}/suggestions", json={"title": "Dunning", "body": "Held"})
+    assert held.status_code == 201
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "everyone"})
+    rid = p["e1"].post(f"/shared/glossary/{oid}/approve", json={"group": "everyone"}).json()["object_id"]
+
+    # The suggestion held before the promotion moved to the root's desk.
+    assert _desk(curator) == [("change", "root", "Dunning")]
+    assert _desk(p["e1"]) == [] and _desk(p["o1"]) == []
+    assert curator.get("/shared/glossary/me").json()["owns_root"] is True
+    # The root owner group's edit goes live.
+    edited = curator.put(f"/shared/glossary/{rid}", json={"title": "Dunning", "body": "Curated"})
+    assert edited.status_code == 200 and edited.json()["body"] == "Curated"
+    assert [t["body"] for t in p["globex"].get("/shared/glossary").json()] == ["Curated"]
+    # A reader's suggestion waits for it, and it decides.
+    s = p["initech"].post(f"/shared/glossary/{rid}/suggestions", json={"title": "Dunning", "body": "Better"})
+    assert s.status_code == 201
+    assert [e[:2] for e in _desk(curator)] == [("change", "root")] * 2
+    assert p["e1"].post(f"/shared/glossary/{rid}/suggestions/{s.json()['id']}/accept").status_code == 403
+    accepted = curator.post(f"/shared/glossary/{rid}/suggestions/{s.json()['id']}/accept").json()
+    assert accepted["body"] == "Better" and accepted["history"][-1]["body"] == "Curated"
+    # The addition's owner group no longer edits it; the everyone step's approver group
+    # has nothing to decide on it; the owner group is changed only in Porth.
+    assert p["writer"].put(f"/shared/glossary/{rid}", json={"title": "x"}).status_code in (403, 404)
+    out = p["e1"].post(f"/shared/glossary/{rid}/take-out", json={"group": "everyone"})
+    assert out.status_code == 403 and out.json()["detail"]["reason"] == "nothing_to_decide"
+    moved = curator.put(f"/shared/glossary/{rid}/owner", json={"group_id": "initech:tenant"})
+    assert moved.status_code == 409 and moved.json()["detail"]["reason"] == "root_owner_set_in_porth"
+
+
+def test_two_approvals_at_once_make_one_root_term(people, table):
+    """The addition is closed on the number the approval was decided on, so a second
+    approval decided on the same number reads changed_meanwhile."""
+    from porth_common.shared_content import moves
+    from sample_app.sharing import glossary as gl
+
+    p = people
+    oid = _write(p)
+    for step, who in (("tenant", "a1"), ("organisation", "o1")):
+        p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": step})
+        p[who].post(f"/shared/glossary/{oid}/approve", json={"group": step})
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "everyone"})
+    store = sc.SharedContentStore(table, "e-test")
+    stale = store.get("glossary", "term", oid)
+    assert p["e1"].post(f"/shared/glossary/{oid}/approve", json={"group": "everyone"}).status_code == 200
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        gl._write(store, {**stale, "access_number": moves.moved(int(stale["access_number"]))},
+                  was=int(stale["access_number"]))
+    assert exc.value.detail["reason"] == "changed_meanwhile"
+    roots = [i for i in table.scan()["Items"] if i["sk"] == sc.OBJECT and i["pk"].startswith("ENV#e-test#ROOT#")]
+    assert len(roots) == 1
 
 
 def test_a_writer_in_no_group_writes_for_the_whole_tenant(apis):
@@ -480,3 +566,128 @@ def test_every_204_route_answers_with_an_empty_response():
     assert len(no_content) >= 2, "the deletes no longer answer 204; update this test"
     wrong = [r.path for r in no_content if r.response_model or r.response_class is not Response]
     assert not wrong, f"204 routes without response_model=None, response_class=Response: {wrong}"
+
+
+# ---- Porth's group and tenant events (PORTH-773, PORTH-774) -------------------------------
+
+
+def _deliver(table, detail_type, detail, environment="e-test"):
+    from sample_app import repository_events as ev
+
+    return ev.handler({"detail-type": detail_type, "detail": {
+        "contract_version": 1, "environment": environment,
+        "occurred_at": "2026-12-19T00:00:00Z", **detail}},
+        store=sc.SharedContentStore(table, "e-test"))
+
+
+def _replaced(table, group, successor):
+    return _deliver(table, "group.replaced", {"tenant_id": "acme", "group_id": group,
+                                              "actor": "admin", "action": "replaced",
+                                              "data": {"successor_id": successor}})
+
+
+def test_a_deleted_groups_terms_and_rows_move_to_its_successor(people, apis, table):
+    from porth_common.shared_content.moves import GroupShare
+
+    p = people
+    store = sc.SharedContentStore(table, "e-test")
+    owned = _write(p, "Dunning")
+    legal = apis("acme", "u6", sharing=True, perms={"glossary.write"}, groups=("acme:legal",),
+                 default="acme:legal")
+    shared = legal.post("/shared/glossary", json={"title": "Accrual"}).json()["object_id"]
+    waiting = legal.post("/shared/glossary", json={"title": "Write-off"}).json()["object_id"]
+    store.put_group_row("glossary", "term", shared, GroupShare("acme:finance", layout.flags("view"), False))
+    store.put_group_row("glossary", "term", shared, GroupShare("acme:ledger", layout.flags("suggest"), False))
+    store.put_group_row("glossary", "term", waiting, GroupShare("acme:finance", layout.flags("view"), True))
+
+    done = _replaced(table, "acme:finance", "acme:ledger")
+
+    assert done == {"applied": True, "objects": 1, "rows_moved": 2, "rows_dropped": 0}
+    ledger = apis("acme", "u9", sharing=True, groups=("acme:ledger",))
+    assert ledger.put(f"/shared/glossary/{owned}", json={"title": "Dunning", "body": "x"}).status_code == 200
+    # A session still carrying the deleted group reaches nothing through it.
+    assert p["teammate"].put(f"/shared/glossary/{owned}", json={"title": "y"}).status_code in (403, 404)
+    _, rows, _ = store.read("glossary", "term", shared)
+    assert [(r["group_id"], r["rights"], r["pending"]) for r in rows] == [
+        ("acme:ledger", layout.flags("view", "suggest"), False)]
+    _, rows, _ = store.read("glossary", "term", waiting)
+    assert [(r["group_id"], r["pending"]) for r in rows] == [("acme:ledger", True)]
+    acts = [(e.act, e.rule, e.to_group) for e in store.where_used(sc.ref("glossary", "term", owned))]
+    assert ("change-owner", "group_replaced", "acme:ledger") in acts
+    # Delivered again: nothing left to move.
+    assert _replaced(table, "acme:finance", "acme:ledger")["objects"] == 0
+
+
+def test_rows_are_dropped_when_the_successor_is_the_whole_tenant(people, apis, table):
+    """A share with the whole tenant goes through the tenant step's approver group, so a
+    row never gives it; the deleted group's rows go, and its objects are the tenant's."""
+    from porth_common.shared_content.moves import GroupShare
+
+    p = people
+    store = sc.SharedContentStore(table, "e-test")
+    owned = _write(p, "Dunning")
+    legal = apis("acme", "u6", sharing=True, perms={"glossary.write"}, groups=("acme:legal",),
+                 default="acme:legal")
+    shared = legal.post("/shared/glossary", json={"title": "Accrual"}).json()["object_id"]
+    store.put_group_row("glossary", "term", shared, GroupShare("acme:finance", layout.flags("view"), False))
+
+    done = _replaced(table, "acme:finance", "acme:tenant")
+
+    assert done == {"applied": True, "objects": 1, "rows_moved": 0, "rows_dropped": 1}
+    assert store.get("glossary", "term", owned)["owner_group"] == "acme:tenant"
+    assert store.read("glossary", "term", shared)[1] == []
+    assert p["colleague"].put(f"/shared/glossary/{owned}", json={"title": "Dunning", "body": "x"}).status_code == 200
+
+
+def test_a_moved_tenants_terms_leave_the_old_organisation(people, apis, table):
+    p = people
+    store = sc.SharedContentStore(table, "e-test")
+    shared = _write(p, "Dunning", "Old")
+    for step, who in (("tenant", "a1"), ("organisation", "o1")):
+        p["writer"].post(f"/shared/glossary/{shared}/share", json={"group": step})
+        p[who].post(f"/shared/glossary/{shared}/approve", json={"group": step})
+    p["colleague"].post(f"/shared/glossary/{shared}/suggestions", json={"title": "Dunning", "body": "New"})
+    proposed = _write(p, "Accrual")
+    p["writer"].post(f"/shared/glossary/{proposed}/share", json={"group": "tenant"})
+    p["a1"].post(f"/shared/glossary/{proposed}/approve", json={"group": "tenant"})
+    p["writer"].post(f"/shared/glossary/{proposed}/share", json={"group": "organisation"})
+    assert _titles(p["globex"]) == ["Dunning"]
+    assert sorted(_desk(p["o1"])) == [("change", "organisation", "Dunning"),
+                                      ("proposal", "organisation", "Accrual")]
+
+    done = _deliver(table, "tenant.moved", {"tenant_id": "acme", "action": "moved", "data": {
+        "old_organization_id": "org-1", "new_organization_id": "org-3", "actor": "op"}})
+
+    assert done == {"applied": True, "objects": 2, "shares_cleared": 1, "proposals_cleared": 1,
+                    "edits_returned": 0}
+    # The old organisation's other tenants no longer read it, nor its approver group decide.
+    assert _titles(p["globex"]) == [] and _desk(p["o1"]) == []
+    # The held edit is now the tenant step's to decide; the tenant still reads the term.
+    assert _desk(p["a1"]) == [("change", "tenant", "Dunning")]
+    assert sorted(_titles(p["colleague"])) == ["Accrual", "Dunning"]
+    item = store.get("glossary", "term", shared)
+    assert item["owner_organization_id"] == "org-3"
+    assert sc.describe("glossary", "term", item)["shared"] == ["tenant"]
+    acts = [(e.act, e.rule, e.scope) for e in store.where_used(sc.ref("glossary", "term", shared))]
+    assert ("unshare", "tenant_moved", "org-1") in acts
+    # The tenant shares with its new organisation, on that organisation's desk.
+    writer = apis("acme", "u1", org="org-3", sharing=True, perms={"glossary.write"},
+                  groups=("acme:finance",), default="acme:finance")
+    again = writer.post(f"/shared/glossary/{shared}/share", json={"group": "organisation"})
+    assert again.status_code == 200 and again.json()["status"]["waiting"] == ["organisation"]
+    org3 = apis("hooli", "o3", org="org-3", sharing=True, groups=("hooli:editors",),
+                approving=(approves("organisation", "org-3", "hooli:editors"),))
+    assert _desk(org3) == [("proposal", "organisation", "Dunning")]
+    # Delivered again: nothing left to rewrite.
+    redo = _deliver(table, "tenant.moved", {"tenant_id": "acme", "action": "moved", "data": {
+        "old_organization_id": "org-1", "new_organization_id": "org-3", "actor": "op"}})
+    assert redo["objects"] == 0
+
+
+def test_an_event_for_another_environment_changes_nothing(people, table):
+    oid = _write(people)
+    done = _deliver(table, "group.replaced", {
+        "tenant_id": "acme", "group_id": "acme:finance", "actor": "admin", "action": "replaced",
+        "data": {"successor_id": "acme:ledger"}}, environment="porth-sample")
+    assert done == {"applied": False, "reason": "other_environment"}
+    assert sc.SharedContentStore(table, "e-test").get("glossary", "term", oid)["owner_group"] == "acme:finance"

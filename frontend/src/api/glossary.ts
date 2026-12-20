@@ -15,6 +15,12 @@ export const STEP_LABEL: Record<Step, string> = {
   everyone: 'everyone',
 }
 
+/** The root's desk (PORTH-770): readers' suggestions for terms already in the shared
+ * glossary, decided by the root's owner group. */
+export const ROOT_DESK = 'root'
+export type DeskStep = Step | typeof ROOT_DESK
+export const DESK_LABEL: Record<DeskStep, string> = { ...STEP_LABEL, root: 'everyone (the shared glossary)' }
+
 export interface Revision { title: string; body: string; edited_by?: string; at?: string }
 
 export interface Suggestion {
@@ -25,7 +31,7 @@ export interface Suggestion {
   by_user: string
   by_tenant: string
   at: string
-  step?: Step
+  step?: DeskStep
   reason?: string
   declined_by?: string
   declined_by_tenant?: string
@@ -43,6 +49,11 @@ export interface TermStatus {
   edits_decided_at: Step | null
   sent_back?: Decided | null
   taken_out?: Decided | null
+  /** Part of the shared glossary: approved at the last step, so its root's owner group
+   * looks after it (PORTH-770). */
+  in_root: boolean
+  /** The addition it was promoted from, on a root term. */
+  promoted_from?: { object_id: string; tenant_id: string | null; group: string | null } | null
 }
 
 export interface Term {
@@ -68,7 +79,7 @@ export interface Desk { repository_id: string; object_type: string; tributary: S
 
 export interface DeskEntry {
   kind: 'proposal' | 'change'
-  step: Step
+  step: DeskStep
   scope: string
   /** The caller's approver group that decides it. */
   group: string
@@ -85,6 +96,9 @@ export interface GlossaryMe {
   default_group: string
   may_write: boolean
   desks: Desk[]
+  /** One of the caller's groups owns the shared glossary's root: it edits root terms and
+   * decides what readers suggest for them. */
+  owns_root: boolean
   steps: { group: Step; after: Step | null; rights: string[]; requires_approval: boolean }[]
 }
 
