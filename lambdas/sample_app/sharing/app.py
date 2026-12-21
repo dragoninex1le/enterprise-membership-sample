@@ -83,6 +83,7 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
         "owner_organization_id": caller.organization_id,
         "owner_group": groups.whole_tenant(caller.tenant_id), "created_by": caller.user_id,
         "created_at": sc.now(), "source": object_id, "access_number": number,
+        "hands": [sc.hand_of(caller)],
     }, expect=None)
     store.append(tr.record("take-up", sc.ref(T_REPO, T_TYPE, copy["object_id"]), caller,
                            rule="allowed", number=number, group=decision.group,

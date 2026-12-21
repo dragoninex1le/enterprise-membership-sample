@@ -507,6 +507,71 @@ def facts_of(item: dict, group_rows: list[dict] = ()) -> ObjectFacts:
     )
 
 
+# ---- who had a hand: EMS's own rule, not Porth's (PORTH-786) -------------------------------
+#
+# Porth's check says which groups may decide; which person in them may is the
+# application's call. EMS's rule: nobody decides what they had a hand in. Its creator,
+# whoever proposed it and whoever had an edit applied to it since it was last approved
+# do not approve or decline it, and whoever made a held edit does not accept or reject
+# it; another member of the group does.
+
+#: The acts that give the person doing them a hand in the object.
+HAND_ACTS = ("create", "share", "edit", "accept-edit")
+
+#: The refusal EMS gives, beside Porth's reasons.
+HAD_A_HAND = "had_a_hand"
+
+
+def hand(tenant_id: str | None, user_id: str | None) -> str:
+    """A person, named with their tenant: ``{tenant}/{user}``."""
+    return f"{tenant_id}/{user_id}"
+
+
+def hand_of(caller: Caller) -> str:
+    return hand(caller.tenant_id, caller.user_id)
+
+
+def creator_of(item: dict) -> str:
+    """Who created the object: its owner tenant (for a root object, the tenant of the
+    addition it was promoted from) and ``created_by``."""
+    tenant = item.get("owner_tenant_id") or (item.get("promoted_from") or {}).get("tenant_id")
+    user = item.get("created_by")
+    return hand(tenant, user) if tenant and user else ""
+
+
+def hands_of(item: dict) -> set[str]:
+    """Who had a hand in the object. A row written before EMS kept them names its
+    creator only."""
+    creator = creator_of(item)
+    return set(item.get("hands") or ()) | ({creator} if creator else set())
+
+
+def hands(item: dict, act: str, who: str = "") -> list[str]:
+    """The object's hands after *act* by *who*, to store on its row. An approval clears
+    everyone but the creator; create, share, edit and an accepted held edit add *who*;
+    nothing else changes them."""
+    if act == "approve":
+        creator = creator_of(item)
+        return [creator] if creator else []
+    current = hands_of(item)
+    if act in HAND_ACTS and who:
+        current.add(who)
+    return sorted(current)
+
+
+def had_a_hand(item: dict, caller: Caller) -> bool:
+    return hand_of(caller) in hands_of(item)
+
+
+def refuse_own(what: str):
+    """EMS's refusal of someone deciding what they had a hand in (403)."""
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=403, detail={
+        "reason": HAD_A_HAND,
+        "detail": f"you {what}; another member of the deciding group decides it"})
+
+
 def describe(repo: str, object_type: str, item: dict) -> dict:
     """An object as the screens show it: its content plus where it sits, read from its
     access number by name."""

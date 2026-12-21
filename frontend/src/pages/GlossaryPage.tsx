@@ -148,6 +148,7 @@ function refusal(a: TermPermissions['you']['actions'][number]): string {
     case 'not_approver': return 'Refused: none of your groups approves this step'
     case 'nothing_to_decide': return `Refused: ${a.detail}`
     case 'action_undeclared': return 'Refused: not declared for this step'
+    case 'had_a_hand': return 'Refused by EMS: you created, proposed or edited this since it was last approved; another member of the group decides'
     default: return `Refused: ${a.reason}`
   }
 }

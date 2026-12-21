@@ -95,6 +95,7 @@ def create_template(body: TemplateBody, director: SampleAppDirector = Depends(po
             "owner_tenant_id": caller.tenant_id, "owner_organization_id": caller.organization_id,
             "owner_group": decision.group, "created_by": caller.user_id, "created_at": sc.now(),
             "access_number": number}
+    item["hands"] = sc.hands(item, "create", sc.hand_of(caller))
     try:
         return sc.describe(REPO, TYPE, store.put(REPO, TYPE, item, expect=None))
     except sc.Changed as exc:

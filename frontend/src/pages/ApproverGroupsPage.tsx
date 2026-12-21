@@ -52,7 +52,7 @@ function OperatorPicker({ step, orgs, onSet, busy }: {
     setTenants([]); setTenant(''); setGroup('')
     if (org) tenantsApi.listByOrg(org).then(setTenants).catch(() => setTenants([]))
   }, [org])
-  useEffect(() => { setGroup(tenant ? `${tenant}:tenant` : '') }, [tenant])
+  useEffect(() => { setGroup('') }, [tenant])
 
   return (
     <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={e => {
@@ -73,7 +73,7 @@ function OperatorPicker({ step, orgs, onSet, busy }: {
       </label>
       <label className="text-xs text-gray-500">Group
         <input aria-label="Group" value={group} disabled={!tenant} onChange={e => setGroup(e.target.value)}
-          className={`${input} block w-64 font-mono`} title="The tenant's whole-tenant group, or the id of a group its admin created" />
+          className={`${input} block w-64 font-mono`} title="The id of a group the tenant's admin created (the whole-tenant group never approves)" />
       </label>
       <button type="submit" className={primary} disabled={busy || !tenant || !group.trim()}>Set</button>
     </form>
@@ -99,7 +99,9 @@ export default function ApproverGroupsPage() {
       const v = await approverGroupsApi.list()
       setView(v)
       if (v.tributaries.some(t => t.scope_kind === 'tenant')) {
-        setOwnGroups((await groupsApi.list(tenantId)).filter(g => g.kind === 'tenant' || g.kind === 'created'))
+        // Only a group the tenant's administrator created approves (PORTH-785): the
+        // whole-tenant group is implied, never an approver group.
+        setOwnGroups((await groupsApi.list(tenantId)).filter(g => g.kind === 'created'))
       }
       if (v.tributaries.some(t => t.scope_kind !== 'tenant')) setOrgs(await organizationsApi.list())
     } catch (e) {

@@ -504,6 +504,58 @@ def test_edits_after_approval_are_held_for_the_widest_step(people):
     assert seen["my_suggestions"] == [] and seen["my_returned"][0]["reason"] == "Too vague"
 
 
+
+def test_nobody_decides_a_term_they_had_a_hand_in(people, apis):
+    """PORTH-786, EMS's own rule (Porth's check allows the group; EMS refuses the
+    person): whoever created a term, proposed it or edited it since its last approval
+    does not approve or decline it, and whoever made a held edit does not accept or
+    reject it; another member of the approver group does."""
+    p = people
+    both = apis("acme", "a2", sharing=True, perms={"glossary.write"},
+                groups=("acme:finance", "acme:approvers"), default="acme:finance",
+                approving=(approves("tenant", "acme", "acme:approvers"),))
+
+    def refused(response):
+        return response.status_code == 403 and response.json()["detail"]["reason"] == "had_a_hand"
+
+    # Created by a2, who also approves the tenant step: not theirs to decide.
+    own = both.post("/shared/glossary", json={"title": "Accrual", "body": "A"}).json()["object_id"]
+    both.post(f"/shared/glossary/{own}/share", json={"group": "tenant"})
+    assert refused(both.post(f"/shared/glossary/{own}/approve", json={"group": "tenant"}))
+    assert refused(both.post(f"/shared/glossary/{own}/decline", json={"group": "tenant", "reason": "x"}))
+    assert _desk(both) == [] and _desk(p["a1"]) == [("proposal", "tenant", "Accrual")]
+
+    # Written by u1, edited by a2 before it was proposed, proposed by u1: a2 edited it.
+    edited = _write(p, "Dunning", "Old")
+    both.put(f"/shared/glossary/{edited}", json={"title": "Dunning", "body": "Mine"})
+    p["writer"].post(f"/shared/glossary/{edited}/share", json={"group": "tenant"})
+    assert refused(both.post(f"/shared/glossary/{edited}/approve", json={"group": "tenant"}))
+
+    # Written by u1 and proposed by a2: a2 proposed it.
+    proposed = _write(p, "Remittance", "Note")
+    both.post(f"/shared/glossary/{proposed}/share", json={"group": "tenant"})
+    assert refused(both.post(f"/shared/glossary/{proposed}/approve", json={"group": "tenant"}))
+    panel = both.get(f"/shared/glossary/{proposed}/permissions").json()
+    assert panel["hands"] == ["acme/a2", "acme/u1"]
+    approve = next(a for a in panel["you"]["actions"] if a["action"] == "approve" and a["step"] == "tenant")
+    assert approve["reason"] == "had_a_hand"
+
+    # Another member of the approver group decides; approval leaves only the creator.
+    approved = p["a1"].post(f"/shared/glossary/{proposed}/approve", json={"group": "tenant"})
+    assert approved.status_code == 200 and approved.json()["hands"] == ["acme/u1"]
+
+    # A held edit: whoever made it does not accept it; another member does.
+    held = both.put(f"/shared/glossary/{proposed}", json={"title": "Remittance", "body": "New"})
+    assert held.status_code == 202
+    sid = held.json()["suggestion"]["id"]
+    assert [e[0] for e in _desk(both)] == []
+    assert refused(both.post(f"/shared/glossary/{proposed}/suggestions/{sid}/accept"))
+    assert refused(both.post(f"/shared/glossary/{proposed}/suggestions/{sid}/reject", json={"reason": "x"}))
+    accepted = p["a1"].post(f"/shared/glossary/{proposed}/suggestions/{sid}/accept")
+    assert accepted.status_code == 200 and accepted.json()["body"] == "New"
+    assert accepted.json()["hands"] == ["acme/a2", "acme/u1"]  # the edit's author, not a1
+    assert p["a1"].post(f"/shared/glossary/{proposed}/suggestions/nope/accept").status_code == 404
+
 def test_an_approver_group_takes_a_term_back_out(people):
     p = people
     oid = _write(p)
