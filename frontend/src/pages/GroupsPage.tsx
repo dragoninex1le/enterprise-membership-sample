@@ -14,9 +14,7 @@ import type { Group, GroupKind, User, UserGroups } from '../api/types'
 
 const KIND_LABEL: Record<GroupKind, string> = {
   created: 'Created',
-  tenant: 'Whole tenant',
-  organisation: 'Whole organisation',
-  everyone: 'Everyone',
+  tenant: 'Whole tenant (implied)',
   graveyard: 'Graveyard',
 }
 
@@ -24,13 +22,11 @@ const KIND_MEANS: Record<GroupKind, string> = {
   created: 'Its members are the people added to it here.',
   tenant: 'Everyone in this tenant. It is each person\'s default group until one is set, '
     + 'and a new object goes to it when its creator is in no group.',
-  organisation: 'Every user of every tenant in this tenant\'s organisation.',
-  everyone: 'Every user of every tenant.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
     + 'platform operators who look after them.',
 }
 
-/** Only these have members stored; the others follow from a person's tenant and organisation. */
+/** Only these have members stored; the whole tenant follows from a person's tenant. */
 const hasMembers = (kind: GroupKind) => kind === 'created' || kind === 'graveyard'
 
 function nameOf(u: User): string {

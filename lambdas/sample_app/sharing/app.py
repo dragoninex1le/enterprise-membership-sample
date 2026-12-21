@@ -87,6 +87,7 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
     }, expect=None)
     store.append(tr.record("take-up", sc.ref(T_REPO, T_TYPE, copy["object_id"]), caller,
                            rule="allowed", number=number, group=decision.group,
+                           tributary=decision.audience,
                            source=sc.ref(T_REPO, T_TYPE, object_id)))
     return sc.describe(T_REPO, T_TYPE, copy)
 

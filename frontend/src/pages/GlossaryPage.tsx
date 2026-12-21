@@ -30,11 +30,16 @@ function nameOf(u: User): string {
 /** A group id as people read it. */
 function groupName(id: string | null | undefined): string {
   if (!id) return '—'
-  if (id === 'everyone') return 'everyone'
   if (id.startsWith('root:')) return "the shared glossary's owner group"
-  if (id.startsWith('org:')) return `organisation ${id.slice(4)}`
   const [tenant, local] = id.split(':')
   return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
+}
+
+/** What reached a reader: a group, or an audience that is not a group. */
+function holderName(h: { group?: string | null; audience?: string | null }): string {
+  if (h.audience === 'organisation') return 'the whole organisation (an audience)'
+  if (h.audience === 'everyone') return 'everyone (an audience)'
+  return groupName(h.group)
 }
 
 /** Body text with [[Other term]] links that open that term. */
@@ -200,14 +205,14 @@ function PermissionsPanel({ p }: { p: TermPermissions }) {
       <div>
         <h4 className="text-sm font-medium text-gray-900">You</h4>
         <p>Your groups that reach it: {p.you.reach.length
-          ? p.you.reach.map(r => `${groupName(r.group)} (${r.rights.join(', ')})`).join('; ') : 'none'}</p>
+          ? p.you.reach.map(r => `${holderName(r)} (${r.rights.join(', ')})`).join('; ') : 'none'}</p>
         <table className="mt-1 w-full">
           <tbody>
             {p.you.actions.map(a => (
               <tr key={`${a.action}-${a.step ?? ''}`} className="border-t border-gray-100">
                 <td className="py-1 pr-3 font-mono">{a.action}{a.step ? ` (${a.step})` : ''}</td>
                 <td className={`py-1 ${a.allowed ? 'text-green-700' : 'text-gray-500'}`}>
-                  {a.allowed ? `Allowed, through ${groupName(a.group)}` : refusal(a)}</td>
+                  {a.allowed ? `Allowed, through ${holderName(a)}` : refusal(a)}</td>
               </tr>
             ))}
           </tbody>

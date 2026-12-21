@@ -266,7 +266,9 @@ export interface ClaimMappingConfig {
 // repository; it never carries permissions. Ids are `{tenant}:{id}` for a tenant's own
 // groups, `{tenant}:tenant`, `org:{organisation}`, `everyone`, and `graveyard` in the
 // platform tenant.
-export type GroupKind = 'created' | 'tenant' | 'organisation' | 'everyone' | 'graveyard'
+// One implied group (the whole tenant) and the graveyard; the whole organisation and
+// everyone are audiences, not groups (Richard, 20 December 2026).
+export type GroupKind = 'created' | 'tenant' | 'graveyard'
 export interface Group {
   id: string; tenant_id: string; name: string; kind: GroupKind; built_in: boolean
   created_at?: string | null; updated_at?: string | null

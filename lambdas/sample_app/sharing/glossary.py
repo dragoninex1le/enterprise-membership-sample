@@ -305,7 +305,7 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
         prepared = check.prepare(caller, _repo(), TYPE, action, step)
         d = prepared if isinstance(prepared, check.Decision) else prepared.evaluate(facts)
         entry = {"action": action, "step": step, "allowed": d.allowed, "reason": d.reason,
-                 "detail": d.detail, "group": d.group}
+                 "detail": d.detail, "group": d.group, "audience": d.audience}
         if d.allowed and own and action in ("approve", "decline"):
             # Porth's check allows the group; EMS's own rule refuses the person.
             entry.update(allowed=False, reason=sc.HAD_A_HAND,
@@ -332,8 +332,9 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
         "group_rows": group_rows,
         "you": {
             "groups": sorted(check.groups_held(caller)),
-            "reach": [{"group": g, "rights": [f for f, b in layout.OBJECT_FLAGS.items()
-                                              if layout.has(r, b)]} for g, r in reach],
+            "reach": [{**check.reached_through(g),
+                       "rights": [f for f, b in layout.OBJECT_FLAGS.items() if layout.has(r, b)]}
+                      for g, r in reach],
             "actions": decisions,
         },
     }

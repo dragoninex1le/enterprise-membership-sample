@@ -122,8 +122,9 @@ export interface TermPermissions {
   group_rows: { group_id: string; rights: number; pending: boolean }[]
   you: {
     groups: string[]
-    reach: { group: string; rights: string[] }[]
-    actions: { action: string; step: Step | null; allowed: boolean; reason: string; detail: string; group: string | null }[]
+    /** A group, or an audience (the whole organisation, everyone) that is not a group. */
+    reach: { group?: string; audience?: string; rights: string[] }[]
+    actions: { action: string; step: Step | null; allowed: boolean; reason: string; detail: string; group: string | null; audience: string | null }[]
   }
 }
 
