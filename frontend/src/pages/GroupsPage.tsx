@@ -4,13 +4,18 @@
 // glossary, invoice templates). It never carries permissions: those stay on roles.
 // Porth manages a tenant's groups only from inside that tenant, so this screen is
 // always about the signed-in admin's own tenant - the platform tenant for a
-// platform admin, whose only group with members is the graveyard.
+// platform admin. A platform group (one made there, or the graveyard) can have
+// people from any tenant as its members, each acting from their own (PORTH-787).
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { usePorthContext } from '../context/PorthContext'
 import { groupsApi } from '../api/groups'
+import { organizationsApi } from '../api/organizations'
+import { tenantsApi } from '../api/tenants'
 import { usersApi } from '../api/users'
 import { errorText } from '../api/shared'
-import type { Group, GroupKind, User, UserGroups } from '../api/types'
+import { NO_TENANT, TenantPicker, type PickedTenant } from '../components/TenantPicker'
+import { PLATFORM_TENANT_ID } from '../hooks/useManagedTenant'
+import type { Group, GroupKind, Organization, User, UserGroups } from '../api/types'
 
 const KIND_LABEL: Record<GroupKind, string> = {
   created: 'Created',
@@ -23,8 +28,14 @@ const KIND_MEANS: Record<GroupKind, string> = {
   tenant: 'Everyone in this tenant. It is each person\'s default group until one is set, '
     + 'and a new object goes to it when its creator is in no group.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
-    + 'platform operators who look after them.',
+    + 'people who look after them.',
 }
+
+const PLATFORM_CREATED_MEANS = 'Its members are the people added to it here, from any tenant. '
+  + 'Each one acts from their own tenant.'
+
+/** A person in a group: who they are, where known, and their own tenant. */
+interface Member { id: string; tenantId: string; user?: User }
 
 /** Only these have members stored; the whole tenant follows from a person's tenant. */
 const hasMembers = (kind: GroupKind) => kind === 'created' || kind === 'graveyard'
@@ -41,10 +52,20 @@ export default function GroupsPage() {
   const { currentUser } = usePorthContext()
   const self = currentUser?.porthUser
   const tenantId = self?.tenant_id ?? ''
+  const isPlatform = tenantId === PLATFORM_TENANT_ID
 
   const [groups, setGroups] = useState<Group[]>([])
   const [people, setPeople] = useState<User[]>([])
   const [memberships, setMemberships] = useState<Record<string, UserGroups>>({})
+  // Platform groups only: each group's members with their own tenant, as the group itself
+  // lists them, and the people of the other tenants those members or the picker name.
+  const [rosters, setRosters] = useState<Record<string, Record<string, string>>>({})
+  const [outsiders, setOutsiders] = useState<Record<string, User>>({})
+  const [tenantNames, setTenantNames] = useState<Record<string, string>>({})
+  const [orgs, setOrgs] = useState<Organization[]>([])
+  const [from, setFrom] = useState<PickedTenant>(NO_TENANT)
+  /** The people of the tenant chosen in the picker; null until they are read. */
+  const [candidates, setCandidates] = useState<User[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -60,6 +81,25 @@ export default function GroupsPage() {
     groupsApi.userGroups(tenantId, userId).then(ug => setMemberships(m => ({ ...m, [userId]: ug }))),
   [tenantId])
 
+  const rosterOf = useCallback((groupId: string) =>
+    groupsApi.get(tenantId, groupId).then(d => setRosters(r => ({ ...r, [groupId]: d.member_tenants }))),
+  [tenantId])
+
+  /** Who the members from other tenants are. A tenant that can't be read leaves its people
+   * shown by id, never missing. */
+  const nameOutsiders = useCallback(async (found: Record<string, string>[]) => {
+    const others = [...new Set(found.flatMap(r => Object.values(r)))].filter(t => t !== tenantId)
+    await Promise.all(others.map(async id => {
+      try {
+        const tenant = await tenantsApi.find(id)
+        if (!tenant) return
+        const users = await usersApi.listByTenant(tenant.org_id, id)
+        setTenantNames(n => ({ ...n, [id]: tenant.display_name || id }))
+        setOutsiders(o => ({ ...o, ...Object.fromEntries(users.map(u => [u.id, u])) }))
+      } catch { /* shown by id */ }
+    }))
+  }, [tenantId])
+
   const load = useCallback(async () => {
     if (!self) return
     setLoading(true)
@@ -74,18 +114,51 @@ export default function GroupsPage() {
       setPeople(sorted)
       const all = await Promise.all(sorted.map(u => groupsApi.userGroups(tenantId, u.id)))
       setMemberships(Object.fromEntries(all.map(ug => [ug.user_id, ug])))
+      if (isPlatform) {
+        const [details, organisations] = await Promise.all([
+          Promise.all(gs.filter(g => hasMembers(g.kind)).map(g => groupsApi.get(tenantId, g.id))),
+          organizationsApi.list(),
+        ])
+        setRosters(Object.fromEntries(details.map(d => [d.group.id, d.member_tenants])))
+        setOrgs(organisations)
+        void nameOutsiders(details.map(d => d.member_tenants))
+      }
     } catch (e) {
       setError(errorText(e))
     } finally {
       setLoading(false)
     }
-  }, [self, tenantId])
+  }, [self, tenantId, isPlatform, nameOutsiders])
 
   useEffect(() => { void load() }, [load])
 
+  // The people of the tenant chosen in the picker.
+  useEffect(() => {
+    let current = true
+    setCandidates(null)
+    setPick('')
+    if (from.tenant) {
+      usersApi.listByTenant(from.org, from.tenant)
+        .then(us => {
+          if (current) setCandidates([...us].sort((a, b) => nameOf(a).localeCompare(nameOf(b))))
+        })
+        .catch(e => { if (current) setPanelError(errorText(e)) })
+    }
+    return () => { current = false }
+  }, [from])
+
   const byId = useMemo(() => Object.fromEntries(groups.map(g => [g.id, g])), [groups])
-  const membersOf = useCallback((groupId: string) =>
-    people.filter(u => memberships[u.id]?.groups.includes(groupId)), [people, memberships])
+  const membersOf = useCallback((groupId: string): Member[] => {
+    if (!isPlatform) {
+      return people.filter(u => memberships[u.id]?.groups.includes(groupId))
+        .map(u => ({ id: u.id, tenantId, user: u }))
+    }
+    const own = Object.fromEntries(people.map(u => [u.id, u]))
+    const label = (m: Member) => (m.user ? nameOf(m.user) : m.id)
+    return Object.entries(rosters[groupId] ?? {})
+      .map(([id, home]) => ({ id, tenantId: home, user: own[id] ?? outsiders[id] }))
+      .sort((a, b) => label(a).localeCompare(label(b)))
+  }, [isPlatform, people, memberships, rosters, outsiders, tenantId])
   const wholeTenant = groups.find(g => g.kind === 'tenant')
   const open = openId ? byId[openId] : undefined
 
@@ -93,6 +166,7 @@ export default function GroupsPage() {
     setOpenId(g.id)
     setRename(g.name)
     setPick('')
+    setFrom(NO_TENANT)
     setPanelError(null)
   }
 
@@ -113,6 +187,7 @@ export default function GroupsPage() {
     await act(async () => {
       const g = await groupsApi.create(tenantId, newName.trim())
       setGroups(await groupsApi.list(tenantId))
+      setRosters(r => ({ ...r, [g.id]: {} }))
       setCreating(false)
       setNewName('')
       openGroup(g)
@@ -127,15 +202,23 @@ export default function GroupsPage() {
 
   const addMember = () => act(async () => {
     if (!open || !pick) return
-    await groupsApi.addMember(tenantId, open.id, pick)
-    await membershipOf(pick)
+    const outsider = isPlatform && from.tenant !== tenantId ? candidates?.find(u => u.id === pick) : undefined
+    await groupsApi.addMember(tenantId, open.id, pick, outsider?.tenant_id)
+    if (outsider) {
+      setOutsiders(o => ({ ...o, [outsider.id]: outsider }))
+      await nameOutsiders([{ [outsider.id]: outsider.tenant_id }])
+    } else {
+      await membershipOf(pick)
+    }
+    if (isPlatform) await rosterOf(open.id)
     setPick('')
   })
 
-  const removeMember = (userId: string) => act(async () => {
+  const removeMember = (m: Member) => act(async () => {
     if (!open) return
-    await groupsApi.removeMember(tenantId, open.id, userId)
-    await membershipOf(userId)
+    await groupsApi.removeMember(tenantId, open.id, m.id)
+    if (m.tenantId === tenantId) await membershipOf(m.id)
+    if (isPlatform) await rosterOf(open.id)
   })
 
   async function setDefault(userId: string, groupId: string) {
@@ -154,6 +237,12 @@ export default function GroupsPage() {
     return <span className="text-gray-700">{n === 1 ? '1 person' : `${n} people`}</span>
   }
 
+  /** Who can be added to the open group: the picker's tenant for a platform group. */
+  const addable = (g: Group) => {
+    const already = new Set(membersOf(g.id).map(m => m.id))
+    return (isPlatform ? candidates ?? [] : people).filter(u => u.status === 'active' && !already.has(u.id))
+  }
+
   if (!self) return null
 
   return (
@@ -167,6 +256,7 @@ export default function GroupsPage() {
       <p className="text-sm text-gray-500 mb-6 max-w-3xl">
         A group holds rights on objects in shared repositories, such as glossary terms. Groups never
         carry permissions: those stay on roles. These are the groups of <span className="font-mono">{tenantId}</span>.
+        {isPlatform && ' Their members can come from any tenant.'}
       </p>
 
       {error && (
@@ -208,6 +298,7 @@ export default function GroupsPage() {
 
           <h2 className="text-lg font-semibold text-gray-900 mb-1">People</h2>
           <p className="text-sm text-gray-500 mb-4 max-w-3xl">
+            {isPlatform && 'The people of the platform tenant itself. '}
             A person's default group owns the objects they create. It can be the whole tenant or a
             group they are in.
           </p>
@@ -283,7 +374,9 @@ export default function GroupsPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
-            <p className="text-sm text-gray-600">{KIND_MEANS[open.kind]}</p>
+            <p className="text-sm text-gray-600">
+              {isPlatform && open.kind === 'created' ? PLATFORM_CREATED_MEANS : KIND_MEANS[open.kind]}
+            </p>
 
             {!open.built_in && (
               <div>
@@ -303,31 +396,42 @@ export default function GroupsPage() {
                   <p className="text-sm text-gray-500">Nobody yet.</p>
                 ) : (
                   <ul className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
-                    {membersOf(open.id).map(u => (
-                      <li key={u.id} className="flex items-center justify-between px-3 py-2">
+                    {membersOf(open.id).map(m => (
+                      <li key={m.id} className="flex items-center justify-between px-3 py-2">
                         <div className="min-w-0">
-                          <div className="text-sm text-gray-900 truncate">{nameOf(u)}</div>
+                          <div className="text-sm text-gray-900 truncate">{m.user ? nameOf(m.user) : m.id}</div>
                           <div className="text-xs text-gray-400 truncate">
-                            {u.email}
-                            {memberships[u.id]?.default_group_id === open.id && <span className="ml-2 text-indigo-600">default</span>}
+                            {m.user?.email}
+                            {memberships[m.id]?.default_group_id === open.id && <span className="ml-2 text-indigo-600">default</span>}
                           </div>
+                          {isPlatform && (
+                            <div className="text-xs text-gray-500 truncate">
+                              {m.tenantId === tenantId ? 'Platform tenant' : tenantNames[m.tenantId] ?? m.tenantId}
+                            </div>
+                          )}
                         </div>
-                        <button onClick={() => void removeMember(u.id)} disabled={busy}
+                        <button onClick={() => void removeMember(m)} disabled={busy}
                           className="text-xs text-red-600 hover:underline disabled:opacity-50">Remove</button>
                       </li>
                     ))}
                   </ul>
                 )}
+                {isPlatform && (
+                  <div className="mt-4 space-y-2">
+                    <TenantPicker orgs={orgs} value={from} onChange={setFrom}
+                      className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm" />
+                  </div>
+                )}
                 <div className="flex gap-2 mt-3">
                   <select aria-label="Person to add" value={pick} onChange={e => setPick(e.target.value)}
-                    className="flex-1 border border-gray-300 rounded-lg px-2 py-1.5 text-sm">
+                    disabled={isPlatform && !from.tenant}
+                    className="flex-1 min-w-0 border border-gray-300 rounded-lg px-2 py-1.5 text-sm">
                     <option value="">Add a person…</option>
-                    {people.filter(u => u.status === 'active' && !memberships[u.id]?.groups.includes(open.id))
-                      .map(u => <option key={u.id} value={u.id}>{nameOf(u)}</option>)}
+                    {addable(open).map(u => <option key={u.id} value={u.id}>{nameOf(u)} ({u.email})</option>)}
                   </select>
                   <button onClick={() => void addMember()} disabled={busy || !pick} className={secondary}>Add</button>
                 </div>
-                {people.length === 0 && (
+                {(isPlatform ? candidates?.length === 0 : people.length === 0) && (
                   <p className="text-xs text-gray-400 mt-2">People appear here once they have signed in.</p>
                 )}
               </div>

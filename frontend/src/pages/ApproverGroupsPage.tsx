@@ -5,15 +5,15 @@
 //
 // A tenant admin sets the tenant step for their own tenant, from its own groups.
 // A platform admin sets the organisation step (per organisation, a group in one of
-// its tenants) and the everyone step (a group in any tenant). Porth lists only the
-// steps the signed-in person may set.
+// its tenants) and the everyone step (a platform group, whose members can come from
+// any tenant: PORTH-787). Porth lists only the steps the signed-in person may set.
 import { useCallback, useEffect, useState } from 'react'
 import { approverGroupsApi, type ApprovalStep, type ApproverGroup, type ApproverGroupsView } from '../api/approverGroups'
 import { groupsApi } from '../api/groups'
 import { organizationsApi } from '../api/organizations'
-import { tenantsApi } from '../api/tenants'
 import { errorText } from '../api/shared'
-import type { Group, Organization, Tenant } from '../api/types'
+import { NO_TENANT, TenantPicker, type PickedTenant } from '../components/TenantPicker'
+import type { Group, Organization } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 
 const input = 'border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500'
@@ -32,45 +32,29 @@ const STEP_MEANS: Record<string, string> = {
   'tenant-groups': 'Decides when an item is shared with another group of your tenant.',
   organisation: 'Decides, for one organisation, when an item becomes readable by every tenant in it. '
     + 'Set one per organisation, from a group in one of its tenants.',
-  everyone: 'Decides when an item becomes readable by every tenant. One group, in any tenant.',
+  everyone: 'Decides when an item becomes readable by every tenant. One platform group, whose '
+    + 'members can come from any tenant.',
 }
 
 const key = (s: { repository_id: string; object_type: string; tributary: string }) =>
   `${s.repository_id}/${s.object_type}/${s.tributary}`
 
-/** Choose a tenant (through its organisation) and one of its groups, for a platform admin. */
-function OperatorPicker({ step, orgs, onSet, busy }: {
-  step: ApprovalStep; orgs: Organization[]; busy: boolean
-  onSet: (body: { tenant_id: string; group_id: string; scope?: string }) => void
+/** For an organisation's step: choose one of its tenants and one of that tenant's groups. */
+function OrganisationStepForm({ orgs, onSet, busy }: {
+  orgs: Organization[]; busy: boolean
+  onSet: (body: { tenant_id: string; group_id: string; scope: string }) => void
 }) {
-  const [org, setOrg] = useState('')
-  const [tenants, setTenants] = useState<Tenant[]>([])
-  const [tenant, setTenant] = useState('')
+  const [picked, setPicked] = useState<PickedTenant>(NO_TENANT)
   const [group, setGroup] = useState('')
-
-  useEffect(() => {
-    setTenants([]); setTenant(''); setGroup('')
-    if (org) tenantsApi.listByOrg(org).then(setTenants).catch(() => setTenants([]))
-  }, [org])
-  useEffect(() => { setGroup('') }, [tenant])
+  const { org, tenant } = picked
 
   return (
     <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={e => {
       e.preventDefault()
-      onSet({ tenant_id: tenant, group_id: group.trim(), scope: step.scope_kind === 'organisation' ? org : undefined })
+      onSet({ tenant_id: tenant, group_id: group.trim(), scope: org })
     }}>
-      <label className="text-xs text-gray-500">Organisation
-        <select aria-label="Organisation" value={org} onChange={e => setOrg(e.target.value)} className={`${input} block`}>
-          <option value="">Choose…</option>
-          {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-        </select>
-      </label>
-      <label className="text-xs text-gray-500">Tenant
-        <select aria-label="Tenant" value={tenant} disabled={!org} onChange={e => setTenant(e.target.value)} className={`${input} block`}>
-          <option value="">Choose…</option>
-          {tenants.map(t => <option key={t.tenant_id} value={t.tenant_id}>{t.display_name || t.tenant_id}</option>)}
-        </select>
-      </label>
+      <TenantPicker orgs={orgs} value={picked} className={input}
+        onChange={next => { setPicked(next); setGroup('') }} />
       <label className="text-xs text-gray-500">Group
         <input aria-label="Group" value={group} disabled={!tenant} onChange={e => setGroup(e.target.value)}
           className={`${input} block w-64 font-mono`} title="The id of a group the tenant's admin created (the whole-tenant group never approves)" />
@@ -98,12 +82,13 @@ export default function ApproverGroupsPage() {
     try {
       const v = await approverGroupsApi.list()
       setView(v)
-      if (v.tributaries.some(t => t.scope_kind === 'tenant')) {
-        // Only a group the tenant's administrator created approves (PORTH-785): the
-        // whole-tenant group is implied, never an approver group.
+      if (v.tributaries.some(t => t.scope_kind !== 'organisation')) {
+        // The caller's own tenant's groups: for a tenant step, and, where that tenant is
+        // the platform's, the platform groups the everyone step is chosen from. Only a
+        // created group approves (PORTH-785): the whole-tenant group is implied.
         setOwnGroups((await groupsApi.list(tenantId)).filter(g => g.kind === 'created'))
       }
-      if (v.tributaries.some(t => t.scope_kind !== 'tenant')) setOrgs(await organizationsApi.list())
+      if (v.tributaries.some(t => t.scope_kind === 'organisation')) setOrgs(await organizationsApi.list())
     } catch (e) {
       setError(errorText(e))
     }
@@ -117,7 +102,7 @@ export default function ApproverGroupsPage() {
     try { await fn(); await load() } catch (e) { setError(errorText(e)) } finally { setBusy(false) }
   }
 
-  const groupLabel = (a: ApproverGroup) => {
+  const groupLabel = (a: Pick<ApproverGroup, 'tenant_id' | 'group_id'>) => {
     const own = a.tenant_id === tenantId ? ownGroups.find(g => g.id === a.group_id) : undefined
     return own ? own.name : `${a.group_id} (${a.tenant_id})`
   }
@@ -173,19 +158,19 @@ export default function ApproverGroupsPage() {
                   {current.length === 0 && <li className="text-gray-500">Not set: items wait at this step until it is.</li>}
                 </ul>
 
-                {step.scope_kind === 'tenant' ? (
+                {step.scope_kind !== 'organisation' ? (
                   <form className="mt-3 flex gap-2" onSubmit={e => {
                     e.preventDefault()
-                    void act(() => approverGroupsApi.set(step, { group_id: pick }).then(() => setPicks(p => ({ ...p, [key(step)]: '' }))))
+                    void act(() => approverGroupsApi.set(step, { tenant_id: tenantId, group_id: pick }).then(() => setPicks(p => ({ ...p, [key(step)]: '' }))))
                   }}>
                     <select aria-label="Group" value={pick} onChange={e => setPicks(p => ({ ...p, [key(step)]: e.target.value }))} className={input}>
-                      <option value="">Choose a group…</option>
+                      <option value="">{ownGroups.length ? 'Choose a group…' : 'Create a group under Groups first'}</option>
                       {ownGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                     </select>
                     <button type="submit" className={primary} disabled={busy || !pick}>{current.length ? 'Replace' : 'Set'}</button>
                   </form>
                 ) : (
-                  <OperatorPicker step={step} orgs={orgs} busy={busy}
+                  <OrganisationStepForm orgs={orgs} busy={busy}
                     onSet={body => void act(() => approverGroupsApi.set(step, body))} />
                 )}
               </div>
@@ -204,7 +189,7 @@ export default function ApproverGroupsPage() {
           <ul className="text-sm">
             {view.roots.map(r => (
               <li key={r.repository_id} className="py-1">
-                {r.repository_name}: {r.owner ? `${r.owner.group_id} (${r.owner.tenant_id})` : 'no owner group set'}
+                {r.repository_name}: {r.owner ? groupLabel(r.owner) : 'no owner group set'}
               </li>
             ))}
           </ul>

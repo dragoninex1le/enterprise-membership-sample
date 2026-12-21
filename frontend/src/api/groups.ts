@@ -13,13 +13,16 @@ export const groupsApi = {
     apiClient.get<Group[]>('/groups/', { params: { tenant_id: tenantId } }).then(r => r.data),
   create: (tenantId: string, name: string) =>
     apiClient.post<Group>('/groups/', { tenant_id: tenantId, name }).then(r => r.data),
-  /** A group and, for a created group or the graveyard, its members' user ids. */
+  /** A group and, for a created group or the graveyard, its members and their tenants. */
   get: (tenantId: string, groupId: string) =>
     apiClient.get<GroupMembers>(`/groups/${seg(tenantId)}/${seg(groupId)}`).then(r => r.data),
   rename: (tenantId: string, groupId: string, name: string) =>
     apiClient.patch<Group>(`/groups/${seg(tenantId)}/${seg(groupId)}`, { name }).then(r => r.data),
-  addMember: (tenantId: string, groupId: string, userId: string) =>
-    apiClient.put(`/groups/${seg(tenantId)}/${seg(groupId)}/members/${seg(userId)}`),
+  /** `memberTenantId` is the person's own tenant, when it is not the group's: only a
+   * platform group takes another tenant's people (PORTH-787). */
+  addMember: (tenantId: string, groupId: string, userId: string, memberTenantId?: string) =>
+    apiClient.put(`/groups/${seg(tenantId)}/${seg(groupId)}/members/${seg(userId)}`, undefined,
+      { params: memberTenantId ? { member_tenant_id: memberTenantId } : {} }),
   removeMember: (tenantId: string, groupId: string, userId: string) =>
     apiClient.delete(`/groups/${seg(tenantId)}/${seg(groupId)}/members/${seg(userId)}`),
   userGroups: (tenantId: string, userId: string) =>
