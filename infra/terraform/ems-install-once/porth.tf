@@ -45,8 +45,8 @@ module "porth_install_once" {
   # which nothing in EMS reads. It keeps infra/tenant-settings-key-arn (prawf's adapter).
   # porth-v0.5.2: an application ends an assigned role (porth-common 0.1.0); the module is unchanged.
   # porth-v0.5.3: approval points along a repository's path (porth-common 0.1.1); the module is unchanged.
-  # porth-v0.5.7: only created groups approve (porth-common 0.1.4); the module is unchanged since 0.5.3, so no apply is needed.
-  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.7"
+  # porth-v0.5.8: platform groups have members from any tenant (porth-common 0.1.5); the module is unchanged since 0.5.3, so no apply is needed.
+  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.8"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A
   # mismatch deploys cleanly and then cannot find its tables.
