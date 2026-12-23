@@ -13,7 +13,8 @@ const hatch = (hatch: string, more = {}) => {
   return { hatch, source, name, requires: [], on: true, stays_on: null, tenants: source === 'identity-provider' ? [] as string[] : null, ...more }
 }
 const idp = (idp_id: string, more: Record<string, unknown> = {}, config: Record<string, unknown> = {}) => ({
-  idp_id, display_name: idp_id, description: '', primary: false, enabled: true, shareable: false, connection: null, ...more,
+  idp_id, display_name: idp_id, description: '', primary: false, enabled: true, hatch_enabled: true, shareable: false,
+  shared: false, provider_id: idp_id, connection: null, ...more,
   config: {
     protocol: 'auth0', issuer: 'https://e2e.eu.auth0.com/', jwks_uri: 'https://e2e.eu.auth0.com/.well-known/jwks.json',
     client_id: 'e2e-client', surface: 'sample-app:admin', ...config,
@@ -78,7 +79,7 @@ async function mockPorth(page: Page, { idps = [STAFF, STORE] as Idp[], off = [] 
     else if (method === 'PUT') {
       const body = route.request().postDataJSON()
       const now = its.find(i => i.idp_id === id)
-      its = now ? its.map(i => i === now ? { ...i, ...body } : i) : [...its, idp(id, body, body.config)]
+      its = now ? its.map(i => i === now ? { ...i, ...body, hatch_enabled: body.enabled } : i) : [...its, idp(id, body, body.config)]
     }
     return json(route, { idps: its })
   })
@@ -181,7 +182,7 @@ test.describe("A tenant's hatches", () => {
     await mockPorth(page, { off: ['sample-app:admin identity-provider:keycloak'], idps: [
       STAFF, STORE,
       idp('waiting', { connection: { stage: 'waiting', code_expires_at: 1797727108, connected_at: null } }, { protocol: 'shopify', provider_org_id: 'b.myshopify.com' }),
-      idp('resting', { enabled: false }), idp('switched-off', {}, { protocol: 'keycloak' }),
+      idp('resting', { enabled: false, hatch_enabled: false }), idp('switched-off', {}, { protocol: 'keycloak' }),
       idp('generic', {}, { protocol: 'oidc', issuer: 'https://login.example/' }),
       idp('lost', {}, { surface: undefined }),
       idp('assistants', {}, { surface: 'sample-app:mcp' }),

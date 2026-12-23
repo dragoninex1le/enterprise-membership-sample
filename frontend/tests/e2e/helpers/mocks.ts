@@ -41,13 +41,6 @@ export const DEFAULT_TENANT: Tenant = {
   display_name: 'Acme Production',
   tenant_tier: 'production',
   status: 'active',
-  idp_config_override: {
-    protocol: 'auth0',
-    issuer: 'https://e2e.eu.auth0.com/',
-    jwks_uri: 'https://e2e.eu.auth0.com/.well-known/jwks.json',
-    client_id: 'e2e-client-id',
-    audience: 'https://e2e.api',
-  },
   created_at: '2024-01-01T00:00:00Z',
   updated_at: '2024-01-01T00:00:00Z',
 }
@@ -287,6 +280,10 @@ export async function mockTenants(page: Page, tenants: Tenant[] = [DEFAULT_TENAN
   await page.route(/\/tenants\/([^/]+\/idps$|idps\/hatches$)/, (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ idps: [], hatches: [] }) })
+  })
+  // No shared ones either; shared-providers.spec.ts has its own.
+  await page.route(/\/shared-idps$/, (route) => {
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ shared_idps: [], callback_addresses: { browser: null, mcp: null } }) })
   })
   await page.route(/\/tenants\/organization\//, (route) => {
     if (route.request().method() !== 'GET') return route.continue()

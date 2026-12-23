@@ -2,8 +2,9 @@ import { apiClient } from './client'
 import type { ClaimMappingConfig } from './types'
 
 export const claimConfigsApi = {
-  getLatest: (tenantId: string) =>
-    apiClient.get<ClaimMappingConfig>(`/claim-mapping-configs/${tenantId}/latest`).then(r => r.data),
+  /** The one in use: of the tenant's identity provider *idpId*, or its primary's. */
+  getLatest: (tenantId: string, idpId?: string) =>
+    apiClient.get<ClaimMappingConfig>(`/claim-mapping-configs/${tenantId}/latest`, { params: { idp_id: idpId } }).then(r => r.data),
   listVersions: (tenantId: string) =>
     apiClient.get<ClaimMappingConfig[]>(`/claim-mapping-configs/${tenantId}/versions`).then(r => r.data),
   getVersion: (tenantId: string, v: number) =>

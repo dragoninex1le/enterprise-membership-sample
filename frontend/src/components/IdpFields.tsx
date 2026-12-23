@@ -196,9 +196,9 @@ function domainOf(cfg?: TenantIdpConfig): string {
   return (cfg as unknown as { domain?: string }).domain ?? ''
 }
 
-const INPUT = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-500'
-const LABEL = 'block text-sm font-medium text-gray-700 mb-1'
-const HINT = 'mt-1 text-xs text-gray-400'
+export const INPUT = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-500'
+export const LABEL = 'block text-sm font-medium text-gray-700 mb-1'
+export const HINT = 'mt-1 text-xs text-gray-400'
 
 type Change = (fn: (f: IdpForm) => IdpForm) => void
 
@@ -245,8 +245,8 @@ export function IdpFields({ prefix, form, setForm, saved, tenantId, offered, tak
   )
 }
 
-/** Auth0 and Keycloak: where it is, and the client registered there. */
-function ClientFields({ prefix, form, setForm }: { prefix: string; form: IdpForm; setForm: Change }) {
+/** Auth0 and Keycloak: where it is. */
+export function AddressFields({ prefix, form, setForm }: { prefix: string; form: IdpForm; setForm: Change }) {
   const keycloak = form.idp_provider === 'keycloak'
   return (
     <>
@@ -265,19 +265,35 @@ function ClientFields({ prefix, form, setForm }: { prefix: string; form: IdpForm
             className={INPUT} />
         </div>
       )}
+    </>
+  )
+}
+
+export function AudienceField({ prefix, form, setForm }: { prefix: string; form: IdpForm; setForm: Change }) {
+  return (
+    <div>
+      <label htmlFor={`${prefix}-aud`} className={LABEL}>Audience <span className="text-gray-400 font-normal">(optional)</span></label>
+      <input id={`${prefix}-aud`} type="text" value={form.idp_audience}
+        onChange={e => setForm(f => ({ ...f, idp_audience: e.target.value }))}
+        placeholder="https://your-api.example.com"
+        className={INPUT} />
+    </div>
+  )
+}
+
+/** Auth0 and Keycloak: where it is, and the client registered there. */
+function ClientFields({ prefix, form, setForm }: { prefix: string; form: IdpForm; setForm: Change }) {
+  const keycloak = form.idp_provider === 'keycloak'
+  return (
+    <>
+      <AddressFields prefix={prefix} form={form} setForm={setForm} />
       <div>
         <label htmlFor={`${prefix}-cid`} className={LABEL}>Client ID</label>
         <input id={`${prefix}-cid`} type="text" required value={form.idp_client_id}
           onChange={e => setForm(f => ({ ...f, idp_client_id: e.target.value }))}
           className={INPUT} />
       </div>
-      <div>
-        <label htmlFor={`${prefix}-aud`} className={LABEL}>Audience <span className="text-gray-400 font-normal">(optional)</span></label>
-        <input id={`${prefix}-aud`} type="text" value={form.idp_audience}
-          onChange={e => setForm(f => ({ ...f, idp_audience: e.target.value }))}
-          placeholder="https://your-api.example.com"
-          className={INPUT} />
-      </div>
+      <AudienceField prefix={prefix} form={form} setForm={setForm} />
       {keycloak && (
         <div>
           <label htmlFor={`${prefix}-idp-org`} className={LABEL}>Organization alias</label>

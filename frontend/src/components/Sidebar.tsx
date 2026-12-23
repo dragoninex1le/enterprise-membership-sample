@@ -49,6 +49,9 @@ export default function Sidebar() {
             <NavLink to="/admin/platform/surfaces" className={linkClass}>
               <span>🚪</span>Surfaces
             </NavLink>
+            <NavLink to="/admin/platform/shared-providers" className={linkClass}>
+              <span>🔗</span>Shared providers
+            </NavLink>
             <NavLink to="/admin/tenant/approver-groups" className={linkClass}>
               <span>📖</span>Approver groups
             </NavLink>

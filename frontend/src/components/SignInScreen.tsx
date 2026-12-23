@@ -1,7 +1,9 @@
 // Multi-IdP sign-in (Porth >= 0.4.40, @estyn/porth-admin >= 0.2.2).
 //
-// The main button signs in through the tenant's primary IdP: the route most people
-// take. "Sign in another way" lists the tenant's other enabled IdPs by display name
+// This is the web admin's sign-in page, so it lists only the IdPs people come in to the web admin
+// with (Porth >= 0.5.10, @estyn/porth-admin >= 0.2.4). The main button signs in through the first
+// of them, the tenant's primary IdP when it is one: the route most people take. A tenant with none
+// for the web admin is offered its primary. "Sign in another way" lists the rest by display name
 // and description, each signing in through that IdP. The list comes from Porth's
 // tenant route /porth/auth/sign-in-options; where Porth does not answer it (not a
 // tenant API host), there are no other ways and only the main button shows.
@@ -14,12 +16,13 @@ import { useEffect, useState } from 'react'
 import { useAuth, useSignInOptions } from '@estyn/porth-admin/auth'
 import { usePorthContext } from '../context/PorthContext'
 import { siteName } from '../hooks/useTenantConfig'
+import { WEB_ADMIN_SURFACE } from './IdpFields'
 
 const OPTIONS_WAIT_MS = 3000
 
 export default function SignInScreen() {
   const { signinRedirect } = useAuth()
-  const { others, isLoading } = useSignInOptions()
+  const { primary, others, isLoading } = useSignInOptions({ surface: WEB_ADMIN_SURFACE })
   const { tenantConfig: { tenantId } } = usePorthContext()
   const [showOthers, setShowOthers] = useState(false)
   const [waitedLongEnough, setWaitedLongEnough] = useState(false)
@@ -43,7 +46,7 @@ export default function SignInScreen() {
           <>
             <button
               data-prawfid="signin.primary"
-              onClick={() => signinRedirect()}
+              onClick={() => signinRedirect(undefined, primary && !primary.primary ? { idp: primary.idpId } : undefined)}
               className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors font-medium"
             >
               Sign in

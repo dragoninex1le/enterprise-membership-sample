@@ -106,7 +106,8 @@ export interface ConnectionCode extends IdpConnection {
   code: string | null
   organization: string
 }
-/** One of a tenant's identity providers. Every kind is one of these: Auth0, Keycloak, Shopify. */
+/** One of a tenant's identity providers. Every kind is one of these: Auth0, Keycloak, Shopify.
+ * One it shares with other tenants is listed too, and is changed under Shared providers. */
 export interface TenantIdp {
   idp_id: string
   display_name: string
@@ -114,6 +115,11 @@ export interface TenantIdp {
   primary: boolean
   enabled: boolean
   shareable: boolean
+  /** Whether it is a shared one, and which: `idp_id` is this tenant's link to it (Porth >= 0.5.10). */
+  shared: boolean
+  provider_id: string
+  /** Whether this tenant has it on, whatever `enabled` says: a shared one can be off for everybody. */
+  hatch_enabled: boolean
   config: TenantIdpConfig
   /** null for a provider that never has to be connected. */
   connection: IdpConnection | null
@@ -136,19 +142,15 @@ export interface Tenant {
   display_name: string
   tenant_tier: TenantTier
   status: 'active' | 'suspended' | 'decommissioning' | 'deleted'
-  idp_config_override?: TenantIdpConfig
   created_at: string
   updated_at: string
 }
 export interface CreateTenantRequest {
   org_id: string; tenant_id: string; display_name: string; tenant_tier: TenantTier
   admin_role_source_key: string
-  idp_config_override?: TenantIdpConfig
 }
 export interface UpdateTenantRequest {
   display_name?: string
-  /** PATCH replaces the whole object — send every field that should survive. */
-  idp_config_override?: TenantIdpConfig
 }
 
 // Users

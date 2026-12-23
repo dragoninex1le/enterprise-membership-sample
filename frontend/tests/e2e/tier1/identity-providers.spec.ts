@@ -13,6 +13,7 @@ interface Sent { method: string; path: string; body: Record<string, unknown> }
 
 const AUTH0 = {
   idp_id: 'auth0', display_name: 'Acme login', description: 'For staff', primary: true, enabled: true, shareable: true,
+  shared: false, provider_id: 'auth0', hatch_enabled: true,
   connection: null,
   config: {
     protocol: 'auth0', issuer: 'https://e2e.eu.auth0.com/', jwks_uri: 'https://e2e.eu.auth0.com/.well-known/jwks.json',
@@ -27,6 +28,7 @@ async function mockIdps(page: Page, { auth0 = false, shopify = null as Stage, ap
   const connection = () => ({ stage: now, code_expires_at: 1797727108, connected_at: now === 'connected' ? 1797122360 : null })
   const store = () => ({
     idp_id: 'shopify', display_name: 'Shopify', description: '', primary: !auth0, enabled: true, shareable: false, connection: connection(),
+    shared: false, provider_id: 'shopify', hatch_enabled: true,
     config: { protocol: 'shopify', provider_org_id: 'acme.myshopify.com', client_id: 'app-1', surface: 'sample-app:admin' },
   })
   const note = (route: Route, path: string) => {

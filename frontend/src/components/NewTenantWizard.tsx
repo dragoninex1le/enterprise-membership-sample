@@ -5,7 +5,8 @@
 // step.
 //
 // Auth0, Keycloak and Shopify are the same kind of thing here: pick one, fill in what it
-// asks for (TenantIdps.tsx). A tenant can have more than one.
+// asks for (TenantIdps.tsx). A tenant can have more than one. Any of them can be a shared
+// provider instead, which only has to be picked: it has its own claim mapping already.
 //
 // Porth has no organization without a tenant. POST /organizations/ creates an
 // org and its first tenant together, and PUT /tenants/ adds a tenant to an org
@@ -15,7 +16,7 @@ import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
 import { SAMPLE_ROLES } from '../constants'
 import { detailsOf } from './IdpFields'
-import { CodesToGive, IdpList, RolesClaim, newEntry, ready, saveIdps, type IdpEntry } from './TenantIdps'
+import { CodesToGive, IdpList, RolesClaim, isShared, nameOf, newEntry, ready, saveIdps, type IdpEntry } from './TenantIdps'
 import type { Organization, TenantTier } from '../api/types'
 
 const TIERS: readonly TenantTier[] = ['production', 'staging', 'development', 'sandbox']
@@ -56,7 +57,9 @@ export default function NewTenantWizard({ orgs, initialOrgId, onClose }: {
   // twice; and once there is a tenant its details are fixed.
   const [tenantMade, setTenantMade] = useState(false)
   const [codes, setCodes] = useState<string[]>([])
-  const withClaim = idps.filter(e => detailsOf(e.form.idp_provider).rolesInToken)
+  const withClaim = idps.filter(e => !isShared(e) && detailsOf(e.form.idp_provider).rolesInToken)
+  const shared = idps.filter(isShared)
+  const withShopify = idps.length > withClaim.length + shared.length
 
   function next(e: React.FormEvent) {
     e.preventDefault()
@@ -203,7 +206,8 @@ export default function NewTenantWizard({ orgs, initialOrgId, onClose }: {
                 onChange={e => setForm(f => ({ ...f, admin_role_source_key: e.target.value }))}
                 placeholder="e.g. tenant-admin" className={`${INPUT} font-mono`} />
               {withClaim.length > 0 && <p className={HINT}>The value in that claim that makes someone this tenant's admin. Your identity provider must send it for them.</p>}
-              {withClaim.length < idps.length && <p className={HINT}>EMS's Shopify app gives its admins <span className="font-mono">{SAMPLE_ROLES.TENANT_ADMIN}</span>. With any other value here, nobody who signs in through it is an admin.</p>}
+              {shared.length > 0 && <p className={HINT}>For {shared.map(nameOf).join(' and ')}, the role name it gives people who are to be this tenant's admins. Its claim mapping is under Shared providers.</p>}
+              {withShopify && <p className={HINT}>EMS's Shopify app gives its admins <span className="font-mono">{SAMPLE_ROLES.TENANT_ADMIN}</span>. With any other value here, nobody who signs in through it is an admin.</p>}
             </div>
             {navigation}
           </form>

@@ -25,6 +25,7 @@ import TenantsPage from './pages/TenantsPage'
 import ClaimMappingConfigPage from './pages/ClaimMappingConfigPage'
 import TenantPage from './pages/TenantPage'
 import TenantHatchesPage from './pages/TenantHatchesPage'
+import SharedProvidersPage from './pages/SharedProvidersPage'
 import SurfacesPage from './pages/SurfacesPage'
 import { tenantPagePath } from './hooks/useManagedTenant'
 import PermissionsPage from './pages/PermissionsPage'
@@ -117,6 +118,7 @@ export const router = createBrowserRouter([
             ],
           },
           { path: 'surfaces', element: <SurfacesPage /> },
+          { path: 'shared-providers', element: <SharedProvidersPage /> },
           // The old per-person approvers page; approver groups replaced it (PORTH-766).
           { path: 'glossary-approvers', element: <Navigate to="/admin/tenant/approver-groups" replace /> },
           // legacy redirect
