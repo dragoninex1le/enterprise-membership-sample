@@ -12,7 +12,8 @@ Optionally compare against the datasets that were seeded, read from prawf's buck
 What it checks, each as its own line:
   * the organisation row exists under its slug, active, with the name the dataset gave it
   * the tenant row exists as Porth 0.3.1 writes it - both indexes (gsi2 is what lists it), active,
-    belonging to that organisation by id and name, with the dataset's display name, tier and IdP config
+    belonging to that organisation by id and name, with the dataset's display name and tier
+  * its main IdP, in Porth's identity provider table (0.5.10), has the dataset's config
   * the tenant-admin role exists, answers to the dataset's claim value, is a system role, and holds
     Porth's tenant permissions (TENANT_ADMIN_GRANTS) - tenant.claim_mappings.manage among them, without
     which Porth 0.4.10 refuses the tenant its own claim mapping
@@ -75,7 +76,21 @@ def check_org(org: dict | None, slug: str, expected_name: str | None) -> list[st
     return problems
 
 
-def check_tenant(tenant: dict | None, slot: str, tenant_id: str, org: dict | None, expected: dict | None) -> list[str]:
+def main_idp(rows: list[dict]) -> dict | None:
+    """A tenant's main IdP from its rows of Porth's identity provider table: the provider its primary hatch
+    links to, with the surface and organization the hatch gives it. A shared provider's row is not among
+    them, and comes back without a config."""
+    hatch = next((r for r in rows if r.get("entity") == "IdpHatch" and r.get("is_primary")), None)
+    if hatch is None:
+        return None
+    provider = next((r for r in rows if r.get("entity") == "IdpProvider" and r["idp_id"] == hatch["provider_id"]
+                     and r["tenant_id"] == hatch["provider_tenant_id"]), {})
+    own = {k: hatch[k] for k in ("surface", "provider_org_id") if hatch.get(k)}
+    return {"idp_id": hatch["provider_id"], "config": {**(provider.get("config") or {}), **own}}
+
+
+def check_tenant(tenant: dict | None, slot: str, tenant_id: str, org: dict | None, expected: dict | None,
+                 idp: dict | None = None) -> list[str]:
     if tenant is None:
         return [f"no tenant row ENV#{slot}#TENANT#{tenant_id}"]
     problems = readable(tenant)
@@ -97,10 +112,10 @@ def check_tenant(tenant: dict | None, slot: str, tenant_id: str, org: dict | Non
         want_idp = expected.get("idp_config_override")
         # A field the dataset holds as a secret reference is substituted by the runner, and not compared here.
         want_idp = {k: v for k, v in (want_idp or {}).items() if not _is_secret(v)} if want_idp is not None else None
-        if want_idp is not None and any((tenant.get("idp_config_override") or {}).get(k) != v for k, v in want_idp.items()):
+        have = (idp or {}).get("config") or {}
+        if want_idp is not None and any(have.get(k) != v for k, v in want_idp.items()):
             # Field names only - never the values, which are the testbed's.
             # The dataset's own fields, as written; a field Porth fills with its default (protocol) is not a difference.
-            have = tenant.get("idp_config_override") or {}
             differ = sorted(k for k in want_idp if have.get(k) != want_idp[k])
             problems.append(f"the IdP config differs from the dataset's in {differ or 'its presence'}")
     return problems
@@ -272,7 +287,9 @@ def main() -> int:
     roles = [r for r in ems.query(roles_t, "pk", f"ENV#{s}#TENANT#{args.tenant}") if str(r.get("sk", "")).startswith("ROLE#")]
     admin = next((r for r in roles if r.get("name") == "tenant-admin"), None)
     grants = [g["permission_key"] for g in ems.query(roles_t, "pk", f"ENV#{s}#TENANT#{args.tenant}#ROLE#{admin['id']}")] if admin else []
-    versions = ems.query(claims_t, "PK", f"ENV#{s}#TENANT#{args.tenant}")
+    idp = main_idp(ems.query(tables["TenantIdpsTableName"], "PK", f"ENV#{s}#TENANT#{args.tenant}"))
+    # A claim mapping is one IdP's; a tenant with no IdP of its own has it on the tenant.
+    versions = ems.query(claims_t, "PK", f"ENV#{s}#TENANT#{args.tenant}" + (f"#IDP#{idp['idp_id']}" if idp else ""))
     markers = {e: ems.get(AUDIT_TABLE, {"PK": f"ENV#{s}#ENTITY#{e}", "SK": "DATASET"})
                for e in ("porth-org", "porth-tenant", "porth-claim-mapping")}
     strays = ems.prawf_rows(tenants, s)
@@ -280,7 +297,7 @@ def main() -> int:
     directory = ems.directory(tenants)
     checks = [
         (f"organisation {args.org!r} in {s}", check_org(org, args.org, org_expected)),
-        (f"tenant {args.tenant!r} as Porth 0.3.1 writes it", check_tenant(tenant, s, args.tenant, org, tenant_expected)),
+        (f"tenant {args.tenant!r} as Porth 0.3.1 writes it", check_tenant(tenant, s, args.tenant, org, tenant_expected, idp)),
         ("tenant-admin role, claim value and grants", check_admin_role(
             roles, grants, tenant_expected["admin_role_source_key"] if tenant_expected else None)),
         ("the tenant's claim mapping, compiled and resolving roles", check_claim_mapping(versions, admin, claims_expected)),

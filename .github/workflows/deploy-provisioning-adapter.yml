@@ -159,7 +159,15 @@ jobs:
           # OrgUnitsTableName (Porth 0.4.x) to fit SAR's inline cap. Porth names every table
           # porth-{family}-{Environment}, so the tenants table's suffix is theirs too.
           suffix=$(out TenantsTableName); suffix=${suffix#porth-tenants-}
-          # Porth's Environment: names its tenant-settings table, data keys and key parameter too.
+          # Porth 0.5.10 keeps identity providers in their own table, and this adapter writes them there.
+          # On an older Porth it would seed providers nobody reads, so it stops here.
+          idps=$(out TenantIdpsTableName)
+          if [ "$idps" != "porth-tenant-idps-$suffix" ]; then
+            echo "::error::$PORTH_STACK_NAME's TenantIdpsTableName is '$idps', not porth-tenant-idps-$suffix: this adapter needs Porth 0.5.10 or later"
+            exit 1
+          fi
+          echo "TenantIdpsTableName: $idps"
+          # Porth's Environment: names its tenant-settings and tenant-idps tables and its key parameter too.
           echo "PorthEnvironment=$suffix" >> "$GITHUB_OUTPUT"
           # The version of the parameter naming Porth's tenant-settings key: pinned in the template, so a
           # new key (a new version) is a changed template and CloudFormation reads it.
@@ -326,7 +334,7 @@ jobs:
       # not implemented answered honestly - and three DRY RUNS, each writing nothing:
       #   * seed of a probe tenant: porth-common loads and reads Porth's tables on the one-slot
       #     session. It may be refused (no `ems` org in the slot, say); it must not fail.
-      #   * bootstrap porth (contract 1.1): describes and scans the slot's rows in Porth's six data
+      #   * bootstrap porth (contract 1.1): describes and scans the slot's rows in Porth's data
       #     tables - PRF-20's Scan grant, through the session policy. Must be ok. Only row counts are
       #     reported: this repository is public.
       #   * reset porth-session: the scan of the sessions table. Must be ok.

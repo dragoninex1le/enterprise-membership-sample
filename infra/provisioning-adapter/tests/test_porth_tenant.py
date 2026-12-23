@@ -1,5 +1,5 @@
 """`seed` and `teardown` on porth-tenant (PRF-12, PRF-15), through the real handler and the real
-porth-common 0.0.9 - the Porth EMS runs - against an in-memory AWS (moto).
+porth-common of the pinned release - the Porth EMS runs - against an in-memory AWS (moto).
 
 Not fakes: the point of this slice is that the rows are exactly Porth's, and only Porth's own code
 can say that. So the tests read every seeded row back through porth-common's repositories, and run
@@ -21,7 +21,8 @@ from test_adapter import aws, handler  # noqa: F401 - the adapter's modules, on 
 SLOT = "porth-dau"
 TABLES = {"tenants": "porth-tenants-dev", "roles": "porth-roles-dev", "permissions": "porth-permissions-dev",
           "claims": "porth-claim-mapping-configs-dev", "users": "porth-users-dev", "org_units": "porth-org-units-dev",
-          "sessions": "porth-sessions-dev", "tenant_settings": "porth-tenant-settings-dev"}
+          "sessions": "porth-sessions-dev", "tenant_settings": "porth-tenant-settings-dev",
+          "tenant_idps": "porth-tenant-idps-dev"}
 #: Porth's audit trail: porth-common appends to it and nothing reads it back, so it is not one of the
 #: tables a slot is made of (teardown and reset leave it, as Porth's own deletes do).
 PORTH_AUDIT_LOG = "porth-audit-log-dev"
@@ -77,6 +78,7 @@ def porth(monkeypatch):
         _table(ddb, TABLES["users"], "PK", "SK", [("gsi3", "gsi3pk", "gsi3sk")])
         _table(ddb, TABLES["org_units"], "PK", "SK", [])
         _table(ddb, TABLES["tenant_settings"], "pk", "sk", [])
+        _table(ddb, TABLES["tenant_idps"], "PK", "SK", [("gsi1", "gsi1pk", "gsi1sk")])
         ddb.create_table(TableName=TABLES["sessions"], BillingMode="PAY_PER_REQUEST",
                          KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
                          AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}])
@@ -116,6 +118,7 @@ def porth(monkeypatch):
         monkeypatch.setenv("PORTH_ORG_UNITS_TABLE", TABLES["org_units"])
         monkeypatch.setenv("PORTH_SESSIONS_TABLE", TABLES["sessions"])
         monkeypatch.setenv("PORTH_TENANT_SETTINGS_TABLE", TABLES["tenant_settings"])
+        monkeypatch.setenv("PORTH_TENANT_IDPS_TABLE", TABLES["tenant_idps"])
         monkeypatch.setenv("PORTH_AUDIT_LOG_TABLE", PORTH_AUDIT_LOG)
         monkeypatch.setenv("PRAWF_AUDIT_TABLE", AUDIT)
         monkeypatch.setenv("PRAWF_SNAPSHOT_BUCKET", SNAPSHOTS)
@@ -211,7 +214,7 @@ def test_seed_provisions_the_tenant_admin_role_as_porth_does(porth):
     granted = set(roles.get_role_permissions("ems-test", role.id))
     # Porth's tenant namespace, from its static catalogue - never a platform permission.
     assert granted == {"tenant.roles.create", "tenant.roles.update", "tenant.roles.delete",
-                       "tenant.claim_mappings.manage"}
+                       "tenant.claim_mappings.manage", "tenant.groups.manage"}
 
 
 def test_porths_audit_trail_records_the_seed_in_the_slot(porth):
@@ -239,15 +242,17 @@ IDP = {"issuer": "https://idp.synthetic.test/", "jwks_uri": "https://idp.synthet
 
 
 def test_the_tenants_idp_config_is_seeded_with_it_and_porth_reads_it(porth):
-    """Richard, 2026-10-25: the IdP config is part of the tenant - an attribute of its row."""
+    """Richard, 2026-10-25: the IdP config is part of the tenant. From Porth 0.5.10 it is a row of Porth's
+    table for identity providers, the tenant's main one, and nothing about it is on the tenant's row."""
     response = call("seed", {"dataset": ems_test(idp_config_override=IDP)})
     assert response["outcome"] == "ok", response
-    tenants, _, _ = repos()
-    tenant = tenants.get_by_id("ems-test")
-    assert tenant.idp_config_override.model_dump(exclude_none=True) == IDP
+    (idp,) = _idp_repo().list("ems-test")
+    assert (idp.idp_id, idp.display_name, idp.primary) == ("oidc", "Single sign-on", True)
+    assert idp.config.model_dump(exclude_none=True) == IDP
     row = boto3.resource("dynamodb").Table(TABLES["tenants"]).get_item(
         Key={"PK": f"ENV#{SLOT}#TENANT#ems-test", "SK": "METADATA"})["Item"]
-    assert row["idp_config_override"] == IDP, "stored as a map, unset fields left out - as PATCH stores it"
+    assert "idp_config_override" not in row
+    assert not any("IDP" in str(sk) for kind, _, sk in rows() if kind == "tenants")
 
 
 def test_porths_tenant_directory_resolves_a_token_to_the_seeded_tenant(porth, monkeypatch):
@@ -266,10 +271,11 @@ def test_porths_tenant_directory_resolves_a_token_to_the_seeded_tenant(porth, mo
     assert found is not None and found.get("tenant_id") == "ems-test", found
 
 
-def test_the_idp_config_publishes_the_update_porth_would(porth):
+def test_the_idp_config_publishes_the_events_porth_would(porth):
     call("seed", {"dataset": ems_test(idp_config_override=IDP)})
     published = porth["published"]()
-    assert {"Tenant.created", "Tenant.updated", "tenant.updated"} <= set(published), published
+    assert {"Tenant.created", "tenant.created"} <= set(published), published
+    assert [e for e in published if "idp" in e.lower()], f"the provider's own event: {published}"
 
 
 def test_an_idp_config_porth_would_reject_is_refused_before_anything_is_written(porth):
@@ -380,7 +386,7 @@ def test_another_version_moves_a_tenant_to_another_org_and_keeps_what_is_under_i
     assert "ems-test" not in [t.tenant_id for t in tenants.list_by_org(ORG_ID)]
     assert rows() == keys, "the same rows: the tenant row recreated, its IdP and roles where they were"
     assert {r.id for r in roles.list_roles("ems-test")} == role_ids
-    assert moved.idp_config_override is not None
+    assert _idp_repo().list("ems-test")[0].config.model_dump(exclude_none=True) == IDP
 
     # Still the seeding run's: its teardown takes the moved tenant with it.
     call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
@@ -401,19 +407,41 @@ def test_a_tenant_whose_row_holds_more_than_create_writes_is_not_moved(porth):
     assert rows() == before
 
 
-def test_a_move_drops_the_idp_revision_newer_porth_stamps_on_the_row(porth):
-    """Porth 0.5.x writes idps_revision on the tenant row at each IdP write; a move recreates the row
-    without it, which reads as no IdP write yet - not a reason to refuse."""
+def test_a_move_drops_what_an_older_porth_kept_about_idps_on_the_row(porth):
+    """Porth before 0.5.10 kept the main IdP and a revision on the tenant's row. Its upgrade copies them to
+    their own table and nothing reads them since; a move recreates the row without them."""
     other_org()
     call("seed", {"dataset": ems_test(idp_config_override=IDP)})
     boto3.resource("dynamodb").Table(TABLES["tenants"]).update_item(
         Key={"PK": f"ENV#{SLOT}#TENANT#ems-test", "SK": "METADATA"},
-        UpdateExpression="SET idps_revision = :r", ExpressionAttributeValues={":r": "rev-1"})
+        UpdateExpression="SET idps_revision = :r, idp_config_override = :i",
+        ExpressionAttributeValues={":r": "rev-1", ":i": IDP})
     response = call("seed", {"dataset": ems_test(version="1.1.0", org="ems-test", idp_config_override=IDP)},
                     run_id="run-seed-2")
     assert response["outcome"] == "ok", response
     tenants, _, _ = repos()
     assert tenants.get_by_id("ems-test").org_id == OTHER_ORG_ID
+    assert len(_idp_repo().list("ems-test")) == 1
+
+
+def test_another_version_changes_the_main_idp_where_it_is(porth):
+    """The main IdP keeps its id, which its claim mapping hangs from, whatever the new version calls it."""
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    changed = {**IDP, "client_id": "another-client", "protocol": "keycloak"}
+    response = call("seed", {"dataset": ems_test(version="1.1.0", idp_config_override=changed)}, run_id="run-seed-2")
+    assert response["outcome"] == "ok", response
+    assert any("ems-test: idp_config_override" in m for m in response["diagnostics"]["messages"]), response
+    (idp,) = _idp_repo().list("ems-test")
+    assert (idp.idp_id, idp.primary, idp.config.client_id) == ("oidc", True, "another-client")
+
+
+def test_a_version_that_drops_the_main_idp_is_refused(porth):
+    call("seed", {"dataset": ems_test(idp_config_override=IDP)})
+    before = rows()
+    response = call("seed", {"dataset": ems_test(version="1.1.0")}, run_id="run-seed-2")
+    assert (response["outcome"], response["reason_code"]) == ("refused", "dataset_conflict")
+    assert "main IdP" in response["diagnostics"]["messages"][0]
+    assert rows() == before
 
 
 def test_another_version_adds_and_removes_tenants_and_teardown_still_takes_all(porth):
@@ -514,8 +542,8 @@ def test_c7_teardown_leaves_nothing_labelled_with_the_run(porth):
 
 
 def test_teardown_removes_the_tenants_idps_and_their_claims(porth):
-    """porth-common 0.0.39 writes the override as the tenant's primary IdP row, and a claim on its
-    (issuer, client_id, provider_org_id). Teardown takes both, through porth-common."""
+    """The main IdP is a provider row, its hatch and a claim on its (issuer, client_id, provider_org_id).
+    Teardown takes them all, through porth-common."""
     before = rows()
     call("seed", {"dataset": ems_test(idp_config_override=IDP)})
     assert any(str(sk).startswith("IDP#") for _, _, sk in rows()), "the primary IdP row is written"
@@ -619,7 +647,6 @@ def settings(porth, monkeypatch):
     kms = FakeKms()
     real = aws.client
     monkeypatch.setattr(aws, "client", lambda service, **kw: kms if service == "kms" else real(service, **kw))
-    monkeypatch.setenv("PORTH_BRANCH", "dev")
     monkeypatch.setenv("PORTH_TENANT_SETTINGS_TABLE", SETTINGS)
     monkeypatch.setenv("PORTH_TENANT_SETTINGS_KEY_ARN", KEY_ARN)
     tenant_settings.reset()
@@ -628,7 +655,8 @@ def settings(porth, monkeypatch):
 
 
 def _settings_rows():
-    return boto3.resource("dynamodb").Table(SETTINGS).scan()["Items"]
+    """The sealed settings. A tenant's data key is a row beside them (Porth 0.4.50), and outlives them."""
+    return [r for r in boto3.resource("dynamodb").Table(SETTINGS).scan()["Items"] if r["sk"] != "DATAKEY"]
 
 
 def _idp_repo():
@@ -653,19 +681,20 @@ def test_the_client_secret_is_sealed_where_porths_sign_in_reads_it(settings):
     from porth_common.tenants import idp_secrets
     call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])})
     idp_secrets.reset()
-    assert idp_secrets.client_secret("ems-test", SLOT, "keycloak") == CLIENT_SECRET
+    assert idp_secrets.client_secret("ems-test", SLOT, "porth.idp.keycloak.client_secret") == CLIENT_SECRET
     (row,) = _settings_rows()
     assert row["pk"] == f"ENV#{SLOT}#TENANT#ems-test" and row["sensitive"] is True
     assert CLIENT_SECRET not in json.dumps(row, default=str), "sealed, never stored as it is"
-    tenant_rows = boto3.resource("dynamodb").Table(TABLES["tenants"]).scan()["Items"]
-    assert CLIENT_SECRET not in json.dumps(tenant_rows, default=str)
+    for table in ("tenants", "tenant_idps"):
+        stored = boto3.resource("dynamodb").Table(TABLES[table]).scan()["Items"]
+        assert CLIENT_SECRET not in json.dumps(stored, default=str), table
 
 
 def test_teardown_removes_the_other_idps_and_their_sealed_secrets(settings):
     before = rows()
     call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])})
     call("teardown", {"run_id": "run-seed-1"}, run_id="run-teardown-1")
-    assert rows() == before
+    assert {r for r in rows() if r[2] != "DATAKEY"} == before
     assert _settings_rows() == []
     response = call("seed", {"dataset": ems_test(idp_config_override=IDP, idps=[KEYCLOAK])}, run_id="run-seed-2")
     assert response["outcome"] == "ok", "the tenant's data key is still there, and used again"
@@ -682,6 +711,7 @@ def test_no_response_carries_the_client_secret(settings):
     ([{**KEYCLOAK, "copy_from": {"tenant_id": "x", "idp_id": "y"}}], "['copy_from']"),
     ([{**KEYCLOAK, "idp_id": "Not An Id"}], "not an IdP id"),
     ([KEYCLOAK, KEYCLOAK], "named twice"),
+    ([{**KEYCLOAK, "idp_id": "oidc"}], "the main IdP's"),
     ([{**KEYCLOAK, "config": {**KEYCLOAK["config"], "userinfo_endpoint": "https://x/"}}], "['userinfo_endpoint']"),
     ([{**KEYCLOAK, "config": {"issuer": KC}}], "not valid for Porth"),
     ([{**KEYCLOAK, "client_secret": ""}], "client_secret"),

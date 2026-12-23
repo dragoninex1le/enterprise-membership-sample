@@ -14,7 +14,7 @@ import boto3
 import pytest
 
 from test_porth_tenant import AUDIT, ORG_ID, SLOT, SNAPSHOTS, TABLES, call, porth, signed  # noqa: F401 - porth is a fixture
-from porth_install import APP_GRANT, install, role_id, slot_rows
+from porth_install import APP_GRANT, install, platform_idp, role_id, slot_rows
 
 import snapshot  # noqa: E402 - on the path through test_adapter
 
@@ -237,9 +237,7 @@ def test_reset_leaves_exactly_what_was_bootstrapped(testbed):
 
 def test_reset_undoes_a_change_to_the_install_itself(testbed):
     """An IdP config set on the platform tenant by a seed or a test goes; a test that needs it seeds it again."""
-    boto3.resource("dynamodb").Table(TABLES["tenants"]).update_item(
-        Key={"PK": f"ENV#{SLOT}#TENANT#platform", "SK": "METADATA"},
-        UpdateExpression="SET idp_config_override = :i", ExpressionAttributeValues={":i": {"issuer": "https://changed.test/"}})
+    platform_idp({"issuer": "https://changed.test/", "jwks_uri": "https://changed.test/jwks", "client_id": "changed"})
     boto3.resource("dynamodb").Table(TABLES["roles"]).delete_item(
         Key={"pk": f"ENV#{SLOT}#TENANT#platform#ROLE#{role_id()}", "sk": f"PERM#{APP_GRANT}"})
     assert reset(baseline=testbed["baseline"], expected_current_digest="sha256:" + "0" * 64)["outcome"] == "ok"
@@ -312,6 +310,32 @@ def test_reset_removes_a_seeded_tenants_settings_and_keeps_the_installs(installe
     assert response["outcome"] == "ok", response
     assert settings_of() == {("platform", "SETTING#porth.idp.corp.client_secret")}
     assert settings_of(OTHER) == {("acme-test", "SETTING#porth.idp.keycloak.client_secret")}, "another slot's stay"
+
+
+def test_reset_takes_every_provider_and_link_the_baseline_does_not_hold(testbed):
+    """A shared provider the platform defined, and the tenant's link to it (Porth 0.5.10), go with the
+    tenants; the platform's own provider, from the install, stays as it was."""
+    from porth_common.models.tenant_idp import HatchWrite, SharedIdpWrite
+    from porth_common.providers.aws.repositories.tenant_idp_repo import TenantIdpRepository
+    from porth_common.providers.aws.document_table import DocumentTable
+    from porth_common.surfaces import Surface, SurfaceRepository
+    from porth_common.tenants.idps import link_hatch, put_shared_idp
+    resource = boto3.resource("dynamodb")
+    surface = "sample-app:admin"
+    SurfaceRepository(DocumentTable(boto3.client("dynamodb"), TABLES["permissions"]), SLOT).put("sample-app", Surface(
+        namespace="sample-app", key="admin", display_name="Web admin", permissions=["sample-app.things.read"],
+        hatches=[{"source": "identity-provider", "protocol": "oidc"}]))
+    repo = TenantIdpRepository(TABLES["tenants"], lambda: resource, environment=SLOT,
+                               permissions_table=TABLES["permissions"])
+    put_shared_idp(repo, lambda t: None, "support", SharedIdpWrite(
+        display_name="Support partner", config={"issuer": "https://support.test/", "client_id": "support",
+                                                "jwks_uri": "https://support.test/jwks", "surface": surface}), actor="test")
+    link_hatch(repo, lambda t: None, "ems-test", "support",
+               HatchWrite(provider={"shared": "support"}, surface=surface), actor="test")
+    assert {i.idp_id for i in repo.list("ems-test")} >= {"support"} and slot_rows() != testbed["captured"]
+    assert reset(baseline=testbed["baseline"])["outcome"] == "ok"
+    assert slot_rows() == testbed["captured"]
+    assert [i.tenant_id for i in repo.list_all()] == ["platform"] and repo.shared() == []
 
 
 def test_a_baseline_from_before_tenant_settings_restores_without_them(installed):

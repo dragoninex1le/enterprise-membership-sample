@@ -5,7 +5,7 @@ Each of these has cost a deploy somewhere in this system, or would have:
 * **aws:SourceAccount** in a resource policy for a role principal denies every call (the key only
   exists for service-to-service requests). PROVISIONING-CONTRACT §1.1's own example carries it.
 * **Scan through a LeadingKeys condition** reads every slot: ForAllValues over an absent key is true.
-  So Scan is granted on Porth's six data tables alone, for bootstrap and reset of `porth` (PRF-20),
+  So Scan is granted on Porth's data tables alone, for bootstrap and reset of `porth` (PRF-20),
   and on the sessions table to clear it - and denied on everything else.
 * **porth-* as a table wildcard** also matches the sample app's own table on main.
 * **Non-ASCII** in an IAM description once rolled back the whole ffug stack.
@@ -108,7 +108,8 @@ def test_only_porths_tables_may_ever_be_scanned(tpl):
                 assert _actions(st) == ["dynamodb:Scan"], "the scan grant carries nothing else"
                 assert all(f"table/${{{t}}}" in str(st["Resource"]) for t in DATA_TABLES)
                 assert "table/porth-tenant-settings-${PorthEnvironment}" in str(st["Resource"]), "bootstrap captures tenant settings"
-                assert len(st["Resource"]) == 7 and "Sessions" not in str(st["Resource"]) and "Audit" not in str(st["Resource"])
+                assert "table/porth-tenant-idps-${PorthEnvironment}" in str(st["Resource"]), "and its identity providers"
+                assert len(st["Resource"]) == 8 and "Sessions" not in str(st["Resource"]) and "Audit" not in str(st["Resource"])
             else:
                 assert sorted(_actions(st)) == ["dynamodb:DeleteItem", "dynamodb:DescribeTable", "dynamodb:Scan"], "find and delete, nothing else"
                 assert "table/${PorthSessionsTable}" in str(st["Resource"])
@@ -117,7 +118,25 @@ def test_only_porths_tables_may_ever_be_scanned(tpl):
     assert deny["Effect"] == "Deny" and _actions(deny) == ["dynamodb:Scan"]
     assert all(f"table/${{{t}}}" in str(deny["NotResource"]) for t in DATA_TABLES + ["PorthSessionsTable"])
     assert "table/porth-tenant-settings-${PorthEnvironment}" in str(deny["NotResource"])
-    assert len(deny["NotResource"]) == 8
+    assert "table/porth-tenant-idps-${PorthEnvironment}" in str(deny["NotResource"])
+    assert len(deny["NotResource"]) == 9
+
+
+def test_the_identity_provider_table_is_granted_as_the_other_tables_are(tpl):
+    """Porth 0.5.10 (PORTH-669). porth-common writes a tenant's IdPs in one transaction, which also checks
+    that the tenant's row is still there - a ConditionCheckItem, on the tenants table and no other."""
+    table = "table/porth-tenant-idps-${PorthEnvironment}"
+    by_sid = {st.get("Sid"): st for n, st in _statements(tpl) if n == "DataRole"}
+    for sid in ("ReadPorthTables", "WritePorthTables", "ScanPorthTables"):
+        assert any(table in str(r) for r in by_sid[sid]["Resource"]), sid
+    assert any(f"{table}/index/*" in str(r) for r in by_sid["ReadPorthTables"]["Resource"]), "who uses a provider"
+    checks = [st for n, st in _statements(tpl) if "dynamodb:ConditionCheckItem" in _actions(st)]
+    assert [st["Sid"] for st in checks] == ["TheTenantIsStillThere"]
+    assert _actions(checks[0]) == ["dynamodb:ConditionCheckItem"]
+    assert str(checks[0]["Resource"]).count("table/") == 1 and "${PorthTenantsTable}" in str(checks[0]["Resource"])
+    env = tpl["Resources"]["AdapterFunction"]["Properties"]["Environment"]["Variables"]
+    assert table.split("/")[1] in str(env["PORTH_TENANT_IDPS_TABLE"])
+    assert "secretsmanager" not in TEMPLATE.read_text(), "a tenant's data key is a row (Porth 0.4.50)"
 
 
 def test_porths_audit_log_is_append_only(tpl):
@@ -150,15 +169,16 @@ def test_the_data_role_reads_porth_writes_single_items_and_denies_partiql(tpl):
     allowed = {a for st in stmts if st["Effect"] == "Allow" for a in _actions(st) if a.startswith("dynamodb:")}
     denied = {a for st in stmts if st["Effect"] == "Deny" for a in _actions(st)}
     assert allowed == {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:DescribeTable",
-                       "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Scan"}
+                       "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Scan",
+                       "dynamodb:ConditionCheckItem"}
     assert not any(a.startswith(("dynamodb:BatchWrite", "dynamodb:Transact")) for a in allowed)
     assert {"dynamodb:Scan", "dynamodb:PartiQLSelect", "dynamodb:ExecuteStatement"} <= denied
 
 
-def test_the_data_role_writes_porths_six_tables_and_no_index(tpl):
+def test_the_data_role_writes_porths_seven_tables_and_no_index(tpl):
     (writes,) = [st for n, st in _statements(tpl) if n == "DataRole" and st.get("Sid") == "WritePorthTables"]
     tables = {str(r) for r in writes["Resource"]}
-    assert len(tables) == 6
+    assert len(tables) == 7
     assert any("Users" in t for t in tables) and any("OrgUnits" in t for t in tables), "reset restores every table of the slot"
     assert any("ClaimMapping" in t for t in tables), "the claim-mapping seed writes it; reset restores it"
     assert not any("index" in t for t in tables), "writes go to tables; indexes are read"

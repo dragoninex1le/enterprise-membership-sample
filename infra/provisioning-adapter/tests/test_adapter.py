@@ -46,7 +46,8 @@ SESSIONS = "porth-sessions-test"
 PORTH_TABLES = {"PORTH_ROLES_TABLE": "porth-roles-test", "PORTH_PERMISSIONS_TABLE": "porth-permissions-test",
                 "PORTH_CLAIM_MAPPING_CONFIGS_TABLE": "porth-claim-mapping-configs-test",
                 "PORTH_USERS_TABLE": "porth-users-test", "PORTH_ORG_UNITS_TABLE": "porth-org-units-test",
-                "PORTH_TENANT_SETTINGS_TABLE": "porth-tenant-settings-test"}
+                "PORTH_TENANT_SETTINGS_TABLE": "porth-tenant-settings-test",
+                "PORTH_TENANT_IDPS_TABLE": "porth-tenant-idps-test"}
 BUCKET = "prawf-adapter-snapshots-111111111111"
 FAKE_CREDS = {"AccessKeyId": "FAKEKEYID", "SecretAccessKey": "FAKE-SECRET-VALUE", "SessionToken": "FAKE-TOKEN"}
 
@@ -399,29 +400,23 @@ def test_the_session_policy_admits_one_slot_and_not_its_prefix_extension(world):
     assert not iam_string_like(pattern, "TENANT#platform"), "an unscoped key is another slot's, not ours"
 
 
-def test_the_session_policy_reaches_the_slots_data_keys_and_no_others(world, monkeypatch):
-    """Multi-IdP: a seeded IdP's client secret is sealed under its tenant's data key,
-    porth/{branch}/tenant-data-key/{slot}/{tenant}. The session reaches its own slot's keys only; the
-    settings rows are DynamoDB, already held to ENV#{slot}# by OneSlotOnly."""
+def test_the_session_policy_reaches_the_install_key_and_no_secrets(world, monkeypatch):
+    """Multi-IdP: a seeded IdP's client secret is sealed under its tenant's data key, a row of the
+    tenant's partition (Porth 0.4.50), held to ENV#{slot}# by OneSlotOnly like every settings row. The
+    session needs the install key to unwrap it, and no Secrets Manager at all."""
     key = "arn:aws:kms:us-east-1:111111111111:key/0f1e2d3c"
-    monkeypatch.setenv("PORTH_BRANCH", "main")
     monkeypatch.setenv("PORTH_TENANT_SETTINGS_KEY_ARN", key)
     policy = json.loads(slots.session_policy("porth-dau"))
     by_sid = {s["Sid"]: s for s in policy["Statement"]}
-    (pattern,) = [by_sid["TheSlotsDataKeys"]["Resource"]]
-    secret = "arn:aws:secretsmanager:us-east-1:111111111111:secret:porth/main/tenant-data-key/{}/ems-test-AbCdEf"
-    assert iam_string_like(pattern, secret.format("porth-dau"))
-    assert not iam_string_like(pattern, secret.format("porth-sample"))
-    assert not iam_string_like(pattern, secret.format("porth-dau-probe"))
-    assert set(by_sid["TheSlotsDataKeys"]["Action"]) == set(slots.DATA_KEY_ACTIONS)
+    assert "secretsmanager" not in json.dumps(policy)
     assert by_sid["UnwrapWithTheInstallKey"] == {"Sid": "UnwrapWithTheInstallKey", "Effect": "Allow",
                                                  "Action": list(slots.UNWRAP_ACTIONS), "Resource": key}
 
 
-def test_the_session_policy_has_no_data_keys_without_tenant_settings(world, monkeypatch):
+def test_the_session_policy_has_no_install_key_without_tenant_settings(world, monkeypatch):
     monkeypatch.delenv("PORTH_TENANT_SETTINGS_KEY_ARN", raising=False)
     sids = {s["Sid"] for s in json.loads(slots.session_policy("porth-dau"))["Statement"]}
-    assert not {"TheSlotsDataKeys", "UnwrapWithTheInstallKey"} & sids
+    assert "UnwrapWithTheInstallKey" not in sids
 
 
 def test_the_session_policy_writes_single_items_in_one_slot_and_scans_only_porths_tables(world):
@@ -436,9 +431,9 @@ def test_the_session_policy_writes_single_items_in_one_slot_and_scans_only_porth
     assert not any(a.startswith(("dynamodb:BatchWrite", "dynamodb:Transact")) for a in allowed)
     assert {"dynamodb:PartiQLSelect", "dynamodb:ExecuteStatement"} <= denied
 
-    # Scan: Porth's six data tables and the sessions table, exactly - not an index, not the audit
+    # Scan: Porth's data tables and the sessions table, exactly - not an index, not the audit
     # table. Sessions are the one thing reached beyond the slot, and only to find and delete rows.
-    arn = "arn:aws:dynamodb:us-east-1:111111111111:table/{}"
+    arn = "arn:aws:dynamodb:*:*:table/{}"  # the role names the region and account; this only narrows it
     data = sorted(arn.format(t) for t in [TENANTS, *PORTH_TABLES.values()])
     scans = {s["Sid"]: s for s in policy["Statement"] if "dynamodb:Scan" in s["Action"]}
     assert set(scans) == {"ScanTheSlotsTables", "ClearTheSessionsTable"}

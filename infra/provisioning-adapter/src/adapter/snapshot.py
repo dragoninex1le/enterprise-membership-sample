@@ -23,6 +23,11 @@ baseline does not hold - a seeded tenant's secrets go with the tenant - and keep
 A row is stored sealed, so a baseline holds ciphertext only. A baseline captured before this table was
 in the list restores the tables it holds and leaves this one as it is: bootstrap again.
 
+**So are identity providers** (Porth 0.5.10, PORTH-669): the slot's rows of porth-tenant-idps - its
+tenants' providers and hatches, the platform's shared providers, and the uniqueness rows beside them. A
+baseline taken before 0.5.10 holds none, so restoring one leaves the providers of tenants it removes
+behind: bootstrap again straight after that install, before the first reset.
+
 **Sessions are not in it.** Their keys carry no environment, so a slot's sessions cannot be told from
 another's; `porth-session` clears them on its own.
 
@@ -62,6 +67,7 @@ TABLES: dict[str, str] = {
     "users": "PORTH_USERS_TABLE",
     "org-units": "PORTH_ORG_UNITS_TABLE",
     "tenant-settings": "PORTH_TENANT_SETTINGS_TABLE",
+    "tenant-idps": "PORTH_TENANT_IDPS_TABLE",
 }
 
 #: An item may be 400 KB. Inline payloads stay well under it, leaving room for the other attributes.

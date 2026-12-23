@@ -1,10 +1,10 @@
-# porth-common 0.0.39 is the release Porth 0.4.41 ships. The seed entities write Porth's rows with
+# porth-common 0.1.7 is the release Porth 0.5.10 ships. The seed entities write Porth's rows with
 # Porth's own code. Move this pin when a Porth change affects what they write - a minor porth-common
-# release does not always need an adapter change (Richard, 2026-11-05). 0.0.39 because a claim mapping
-# is one IdP's from Porth 0.4.40 on: 0.0.21 wrote every mapping to the tenant lineage, which a tenant
-# with an IdP of its own never reads. bootstrap, reset and prune of `porth` use none of it: they copy
-# rows, whatever Porth wrote.
-porth-common==0.0.39
+# release does not always need an adapter change (Richard, 2026-11-05). 0.1.7 because identity providers
+# have their own table from Porth 0.5.10 (PORTH-669): what an older one writes for a tenant's IdPs is
+# never read. It also keeps a tenant's settings data key as a row (Porth 0.4.50), not a secret.
+# bootstrap, reset and prune of `porth` use none of it: they copy rows, whatever Porth wrote.
+porth-common==0.1.7
 # porth-common reads some of its rules from the application's settings table (ems-settings) - the
 # reserved tenant ids, the tenant-admin role name. The same pin as porth-install's `settings` extra;
 # published in estyn-platform-py.
