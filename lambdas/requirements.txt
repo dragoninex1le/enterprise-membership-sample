@@ -55,7 +55,11 @@ fastapi==0.111.0
 #           organisation and everyone reported as audiences (Decision.audience).
 #   0.1.5   the release Porth 0.5.8 ships (PORTH-787): a platform group has members from
 #           any tenant, each counted only in the tenant their membership records.
-porth-common==0.1.5
+#   0.1.6   the release Porth 0.5.9 ships (PORTH-788): a Shopify store's role names go
+#           through its provider's claim mapping. EMS went from 0.1.5 to 0.1.7.
+#   0.1.7   the release Porth 0.5.10 ships (PORTH-669): identity providers in a table of
+#           their own, linked to hatches; Tenant.idp_config_override is gone.
+porth-common==0.1.7
 # porth-common reads settings through estyn-settings, which it imports lazily and
 # does not require. CodeArtifact's estyn-platform-py, like shopify_app's.
 estyn-settings==0.1.0
