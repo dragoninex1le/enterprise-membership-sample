@@ -46,7 +46,9 @@ module "porth_install_once" {
   # porth-v0.5.2: an application ends an assigned role (porth-common 0.1.0); the module is unchanged.
   # porth-v0.5.3: approval points along a repository's path (porth-common 0.1.1); the module is unchanged.
   # porth-v0.5.8: platform groups have members from any tenant (porth-common 0.1.5); the module is unchanged since 0.5.3, so no apply is needed.
-  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.8"
+  # PORTH-669: adds the table porth-tenant-idps-dev. On a Components commit until porth-v0.5.10 is tagged,
+  # so the table is there before the install that needs it; then this becomes the tag, with no further apply.
+  source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=c975f0d43e9fb89c9f018c1e857d1e5e018a626e"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A
   # mismatch deploys cleanly and then cannot find its tables.
