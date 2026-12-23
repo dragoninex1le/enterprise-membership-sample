@@ -1,5 +1,6 @@
 {
   "/porth/organizations": "platform-admin-only",
+  "/porth/shared-idps": "platform-admin-only",
   "/porth/tenants": "tenant-scoped-rbac",
   "/porth/users": "tenant-scoped-user",
   "/porth/roles": "tenant-scoped-rbac",
