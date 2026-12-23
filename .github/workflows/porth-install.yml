@@ -83,7 +83,8 @@ on:
         # kind of identity provider off on a surface (the Surfaces page needs it).
         # 0.4.46 a tenant can have its own identity provider for AI assistants, and a
         # surface a minimum (PORTH-717): the deploy's MCP surface needs it.
-        # 0.4.47 the development key pool: keys_changed, below.
+        # 0.4.47 the development key pool: keys_changed, below. 0.5.10 identity
+        # providers in a table of their own (PORTH-669): apply ems-install-once first.
         description: 'Porth release version to install/upgrade to, e.g. 0.4.24 (must be published: s3://porth-releases-084847995635/porth/<version>/manifest.json)'
         required: true
         type: string
@@ -198,11 +199,6 @@ jobs:
       permissions_table: ${{ steps.tables.outputs.permissions_table }}
       roles_table: ${{ steps.tables.outputs.roles_table }}
       claim_mapping_table: ${{ steps.tables.outputs.claim_mapping_table }}
-      idp_issuer: ${{ steps.tables.outputs.idp_issuer }}
-      idp_jwks_uri: ${{ steps.tables.outputs.idp_jwks_uri }}
-      idp_client_id: ${{ steps.tables.outputs.idp_client_id }}
-      idp_audience: ${{ steps.tables.outputs.idp_audience }}
-      idp_protocol: ${{ steps.tables.outputs.idp_protocol }}
 
     steps:
       - uses: actions/checkout@v4
@@ -354,6 +350,14 @@ jobs:
           ESTYN_SETTINGS_SECRET: ${{ vars.ESTYN_SETTINGS_SECRET || 'ems-settings/key' }}
         run: scripts/porth-settings-apply.sh
 
+      # Porth 0.5.10 (PORTH-669): identity providers get a table of their own. Copied
+      # there before anything below writes one, and before the new Porth, which reads
+      # them from nowhere else. ems-install-once creates the table: apply it first.
+      - name: Copy identity providers to their own table (porth-install idps copy)
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+        run: scripts/porth-idps.sh copy
+
       # Porth 0.4.43 (PORTH-698): nobody signs in to an environment with no surfaces,
       # or through an identity provider on none. Ready before the new Porth runs; again
       # after the bootstrap (porth-reconcile.yml) for an environment new to this run.
@@ -465,6 +469,13 @@ jobs:
           RECREATE_MISSING: ${{ inputs.recreate_missing }}
         run: scripts/porth-deploy.sh
 
+      # Straight after the stack update, which reads the copy: anything changed since is
+      # brought over, every provider checked, and the conversion closed.
+      - name: Finish moving identity providers (porth-install idps finish)
+        env:
+          CA_OWNER: ${{ vars.PORTH_CODEARTIFACT_OWNER || '084847995635' }}
+        run: scripts/porth-idps.sh finish
+
       # Straight after the stack update: until it runs, Porth cannot open any tenant's
       # sealed settings.
       - name: Move Porth's data onto its new keys
@@ -547,20 +558,6 @@ jobs:
             echo "claim_mapping_table=$CLAIM_TABLE"
           } >> "$GITHUB_OUTPUT"
 
-          # The platform sign-in provider, for the bootstrap's platform tenant: the
-          # auth.* settings `settings apply` keeps (until 0.4.50 the bootstrap read
-          # /porth/auth). Not secrets: a client id is public.
-          idp() {
-            porth-install settings get --table "$ESTYN_SETTINGS_TABLE" --component porth \
-              --item "auth.$1" 2>/dev/null || true
-          }
-          {
-            echo "idp_issuer=$(idp issuer)"
-            echo "idp_jwks_uri=$(idp jwks_uri)"
-            echo "idp_client_id=$(idp interactive_client_id)"
-            echo "idp_audience=$(idp audience)"
-            echo "idp_protocol=$(idp protocol)"
-          } >> "$GITHUB_OUTPUT"
           echo "✅ Resolved Porth outputs (API: $PORTH_API_URL, execute-api: $EXECUTE_API_URL)"
           if [ -n "$SESSIONS_TABLE" ] && [ "$SESSIONS_TABLE" != "None" ]; then
             echo "✅ BFF session spine: sessions table $SESSIONS_TABLE"
@@ -779,12 +776,6 @@ jobs:
       permissions_table: ${{ needs.install-or-upgrade.outputs.permissions_table }}
       roles_table: ${{ needs.install-or-upgrade.outputs.roles_table }}
       claim_mapping_table: ${{ needs.install-or-upgrade.outputs.claim_mapping_table }}
-      # The platform sign-in provider, from Porth's settings (Porth 0.4.50).
-      idp_issuer: ${{ needs.install-or-upgrade.outputs.idp_issuer }}
-      idp_jwks_uri: ${{ needs.install-or-upgrade.outputs.idp_jwks_uri }}
-      idp_client_id: ${{ needs.install-or-upgrade.outputs.idp_client_id }}
-      idp_audience: ${{ needs.install-or-upgrade.outputs.idp_audience }}
-      idp_protocol: ${{ needs.install-or-upgrade.outputs.idp_protocol }}
 
   # ── PORTH-656: is the install complete for every declared environment? ────
   # Read-only, and last: it checks what the steps above wrote, including each

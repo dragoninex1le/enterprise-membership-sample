@@ -33,6 +33,7 @@ on:
           - backfill-tenant-index
           - auth-config
           - retire-old-entries
+          - remove-old-identity-providers
       environment_name:
         description: 'Table-name suffix (the Environment stack parameter)'
         required: false
@@ -177,6 +178,16 @@ jobs:
                 --settings-table "$ESTYN_SETTINGS_TABLE" \
                 --environment "$ENV_NAME" \
                 $RETIRE_APPLY
+              ;;
+            remove-old-identity-providers)
+              # The move to the providers' own table, last step (Porth 0.5.10, PORTH-669):
+              # one environment's old rows and settings go from porth-tenants. Run it once
+              # sign-in has been checked there. After it, going back to 0.5.9 means
+              # restoring that table from its backup.
+              porth-install idps remove-old \
+                --tenants-table "porth-tenants-${ENV_NAME}" \
+                --environment "$ENV_SCOPE" \
+                $DRY
               ;;
             backfill-tenant-index)
               porth-install backfill-tenant-index \

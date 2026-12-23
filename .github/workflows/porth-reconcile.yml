@@ -84,3 +84,9 @@ jobs:
           ENV_NAME: ${{ inputs.environment_name }}
           ENV_SCOPES: ${{ inputs.env_scopes }}
         run: scripts/porth-surfaces.sh
+      # PORTH-669 (Porth 0.5.10). After the surfaces: a provider is saved on one.
+      - name: Write what the platform tenant signs in through (porth-install tenants apply)
+        env:
+          ENV_NAME: ${{ inputs.environment_name }}
+          ENV_SCOPES: ${{ inputs.env_scopes }}
+        run: scripts/porth-platform-sign-in.sh

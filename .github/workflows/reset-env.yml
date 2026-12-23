@@ -102,7 +102,7 @@ jobs:
           # Porth names every table porth-{family}-{Environment}; several have no stack output.
           tables = [f"porth-{family}-{suffix}" for family in (
               "tenants", "roles", "permissions", "claim-mapping-configs", "users", "org-units",
-              "sessions", "audit-log")]
+              "sessions", "audit-log", "tenant-idps")]
           tables += [f"ems-{family}-{slot}" for slot in slots for family in ("sample-app", "supplier-links", "ffug")]
           tables += ["prawf-adapter-audit"]
 

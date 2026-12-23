@@ -28,10 +28,10 @@ DECLARATION="$here/../deploy/sample-app/permissions.json"
 : "${ENV_NAME:?ENV_NAME is empty — cannot resolve the table names}"
 : "${ENV_SCOPES:?ENV_SCOPES is empty — no declared environments}"
 
-# porth-install 0.4.33 is the one Porth 0.4.43 is released with.
-if ! "$here/porth-version-at-least.sh" 0.4.33 "$PORTH_INSTALL_VERSION"; then
-  echo "porth-install ${PORTH_INSTALL_VERSION}: this Porth has no surfaces; nothing to do."
-  exit 0
+# `tenants attach-providers` came with porth-install 0.4.46 (Porth 0.5.3).
+if ! "$here/porth-version-at-least.sh" 0.4.46 "$PORTH_INSTALL_VERSION"; then
+  echo "::error::porth-install ${PORTH_INSTALL_VERSION} can't put sign-ins on a surface. Install Porth 0.5.3 or later."
+  exit 1
 fi
 
 "$here/porth-install-pip.sh" "$PORTH_INSTALL_VERSION"
@@ -46,6 +46,8 @@ for SCOPE in $(tr -d '[]" ' <<<"$ENV_SCOPES" | tr ',' ' '); do
     --roles-table "porth-roles-${ENV_NAME}" --tenants all
 
   echo "── ${SCOPE}: sign-ins with no surface go on ${SURFACE} ──"
-  python3 "$here/sign_ins_on_surface.py" "${TABLES[@]}" --surface "$SURFACE" --dry-run
-  python3 "$here/sign_ins_on_surface.py" "${TABLES[@]}" --surface "$SURFACE"
+  ATTACH=(porth-install tenants attach-providers --surface "$SURFACE" "${TABLES[@]}"
+          --audit-table "porth-audit-log-${ENV_NAME}" --event-bus "porth-events-${ENV_NAME}")
+  "${ATTACH[@]}" --dry-run
+  "${ATTACH[@]}"
 done

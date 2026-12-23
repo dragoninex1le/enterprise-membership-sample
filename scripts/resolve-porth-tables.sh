@@ -19,3 +19,7 @@ for pair in TenantsTableName:PORTH_TENANTS_TABLE PermissionsTableName:PORTH_PERM
   fi
   echo "${pair#*:}=$value"
 done
+
+# Porth 0.5.10 (PORTH-669); an older one has no such table.
+value=$(out TenantIdpsTableName)
+[ -z "$value" ] || [ "$value" = "None" ] || echo "PORTH_TENANT_IDPS_TABLE=$value"

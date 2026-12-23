@@ -63,6 +63,11 @@ def plan(scope: str, tables: dict) -> list[tuple[str, object, dict]]:
         if str(r["sk"]).startswith("ROLE#"):
             collect("roles", "pk", "sk", f"{p}TENANT#platform#ROLE#{r['sk'][len('ROLE#'):]}")
 
+    # What it signs in through (Porth 0.5.10): its providers and hatches. Its claims to
+    # them (IDPKEY#…) are named by a hash; a claim whose provider is gone holds nothing.
+    if "tenant_idps" in tables:
+        collect("tenant_idps", "PK", "SK", f"{p}TENANT#platform")
+
     # Upper-case keys, like tenants (bootstrap_claim_mapping_config writes PK/SK).
     collect("claim_mapping", "PK", "SK", f"{p}TENANT#platform")
 
@@ -88,6 +93,8 @@ def main(argv: list[str]) -> int:
         "roles": ddb.Table(os.environ["PORTH_ROLES_TABLE"]),
         "claim_mapping": ddb.Table(os.environ["PORTH_CLAIM_MAPPING_CONFIGS_TABLE"]),
     }
+    if os.environ.get("PORTH_TENANT_IDPS_TABLE"):
+        tables["tenant_idps"] = ddb.Table(os.environ["PORTH_TENANT_IDPS_TABLE"])
 
     items = plan(scope, tables)
     print(f"{len(items)} item(s) under ENV#{scope}#:")

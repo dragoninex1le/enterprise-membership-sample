@@ -1,8 +1,9 @@
 name: Porth — bootstrap platform tenant
 
 # Creates the reserved `platform` tenant: org, tenant, permissions, the platform-admin role
-# with its source_key, the role-permission links, the claim-mapping config, and the
-# idp_config_override the authorizer resolves against.
+# with its source_key, the role-permission links and the claim-mapping config. Not what it
+# signs in through: from Porth 0.5.10 (PORTH-669) that is in a table only Porth's own code
+# writes, so porth-reconcile.yml does it next (scripts/porth-platform-sign-in.sh).
 #
 # A REUSABLE workflow rather than steps inlined into its callers, for two reasons:
 #
@@ -60,26 +61,6 @@ on:
       claim_mapping_table:
         required: true
         type: string
-      # The platform sign-in provider: Porth's auth.* settings, read by the install
-      # job (Porth 0.4.50; until then this workflow read /porth/auth).
-      idp_issuer:
-        required: true
-        type: string
-      idp_jwks_uri:
-        required: true
-        type: string
-      idp_client_id:
-        required: false
-        type: string
-        default: ''
-      idp_audience:
-        required: false
-        type: string
-        default: ''
-      idp_protocol:
-        required: false
-        type: string
-        default: oidc
       aws_region:
         required: false
         type: string
@@ -158,14 +139,7 @@ jobs:
           python3 scripts/bootstrap_platform_tenant.py
           echo "✅ Platform tenant bootstrapped under ENV#${PORTH_ENV_SCOPE}#"
 
-      - name: Patch platform tenant IdP config
-        # The platform sign-in provider's values, from Porth's auth.* settings,
-        # read by the install job and passed in (Porth 0.4.50; until then read
-        # back from /porth/auth). Reading them back rather than re-deriving
-        # guarantees the authorizer (which reads this DynamoDB record) and the BFF
-        # proxy (which reads the settings) agree on the issuer — a mismatch
-        # between them is an opaque token-validation rejection.
-        #
+      - name: Set the platform tenant's tier and role type
         # Written directly to DynamoDB rather than through the Porth API, which requires
         # EventBridge PutEvents the Lambda execution role may not have — and which is
         # circular anyway, since the API asserts the platform tenant already exists.
@@ -173,19 +147,8 @@ jobs:
           AWS_REGION: ${{ inputs.aws_region }}
           PORTH_TENANTS_TABLE: ${{ inputs.tenants_table || env.RESOLVED_TENANTS_TABLE }}
           ENV_SCOPE: ${{ inputs.env_scope }}
-          IDP_ISSUER: ${{ inputs.idp_issuer }}
-          IDP_JWKS_URI: ${{ inputs.idp_jwks_uri }}
-          IDP_CLIENT_ID: ${{ inputs.idp_client_id }}
-          IDP_AUDIENCE: ${{ inputs.idp_audience }}
-          IDP_PROTOCOL: ${{ inputs.idp_protocol || 'oidc' }}
         run: |
           set -euo pipefail
-          if [ -z "${IDP_ISSUER:-}" ] || [ -z "${IDP_JWKS_URI:-}" ]; then
-            echo "::error::No platform sign-in provider was passed in. It comes from Porth's"
-            echo "::error::auth.issuer and auth.jwks_uri settings: run porth-install.yml,"
-            echo "::error::which reads them and runs this bootstrap."
-            exit 1
-          fi
 
           # Built in Python and passed by file: the DynamoDB attribute-value JSON is too
           # quoting-hostile to assemble inline, and a shell heredoc that silently produces
@@ -194,20 +157,8 @@ jobs:
           import json, os
           from datetime import datetime, timezone
 
-          idp = {
-              "issuer": os.environ["IDP_ISSUER"],
-              "jwks_uri": os.environ["IDP_JWKS_URI"],
-              "client_id": os.environ.get("IDP_CLIENT_ID", ""),
-              "audience": os.environ.get("IDP_AUDIENCE", ""),
-              "protocol": os.environ.get("IDP_PROTOCOL") or "oidc",
-              # PORTH-698 (Porth >= 0.4.43): operators sign in to the web admin, the
-              # admin area in deploy/sample-app/permissions.json. This write replaces
-              # the whole configuration, so leaving it out would take it off.
-              "surface": "sample-app:admin",
-          }
           json.dump(
               {
-                  ":idp": {"M": {k: {"S": v} for k, v in idp.items()}},
                   ":tier": {"S": "production"},
                   # PORTH-585 — see bootstrap_platform_tenant.py. Set here as
                   # well as at creation because the creation path early-returns
@@ -217,22 +168,22 @@ jobs:
                   ":rt": {"S": "platform-admin"},
                   ":ua": {"S": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
               },
-              open("/tmp/idp-values.json", "w"),
+              open("/tmp/platform-values.json", "w"),
           )
           json.dump(
               {"PK": {"S": os.environ["PLATFORM_PK"]}, "SK": {"S": "METADATA"}},
-              open("/tmp/idp-key.json", "w"),
+              open("/tmp/platform-key.json", "w"),
           )
-          print(f"pk={os.environ['PLATFORM_PK']} issuer={idp['issuer']}")
+          print(f"pk={os.environ['PLATFORM_PK']}")
           PY
 
           aws dynamodb update-item \
             --table-name "$PORTH_TENANTS_TABLE" \
-            --key file:///tmp/idp-key.json \
-            --update-expression "SET idp_config_override = :idp, tenant_tier = :tier, role_type = :rt, updated_at = :ua" \
-            --expression-attribute-values file:///tmp/idp-values.json \
+            --key file:///tmp/platform-key.json \
+            --update-expression "SET tenant_tier = :tier, role_type = :rt, updated_at = :ua" \
+            --expression-attribute-values file:///tmp/platform-values.json \
             --region "$AWS_REGION"
-          echo "✅ Platform tenant IdP config + tenant_tier + role_type updated"
+          echo "✅ Platform tenant tenant_tier + role_type updated"
 
       - name: Verify the authorizer can resolve it
         # The whole failure mode this guards against is silent: a record at the wrong key
@@ -245,22 +196,8 @@ jobs:
         run: |
           set -euo pipefail
           PK="ENV#${ENV_SCOPE}#TENANT#platform"
-          FOUND=$(aws dynamodb get-item \
-            --table-name "$PORTH_TENANTS_TABLE" \
-            --key "{\"PK\":{\"S\":\"$PK\"},\"SK\":{\"S\":\"METADATA\"}}" \
-            --query "Item.idp_config_override.M.issuer.S" --output text \
-            --region "$AWS_REGION" 2>/dev/null || echo "")
-
-          if [ -z "$FOUND" ] || [ "$FOUND" = "None" ]; then
-            echo "::error::No platform tenant with an idp_config_override at $PK."
-            echo "::error::Records written at a different scope are invisible to an authorizer"
-            echo "::error::pinned to '${ENV_SCOPE}' — check FixedEnvironment matches."
-            exit 1
-          fi
-          # PORTH-585: and that it carries its role type. Reading it back at the
-          # key the authorizer uses is the only thing that proves it, for the
-          # same reason the issuer check exists — a record without it resolves
-          # perfectly well and quietly gets tenant-scoped credentials.
+          # PORTH-585: with its role type. A record without it resolves perfectly
+          # well and quietly gets tenant-scoped credentials.
           ROLE_TYPE=$(aws dynamodb get-item \
             --table-name "$PORTH_TENANTS_TABLE" \
             --key "{\"PK\":{\"S\":\"$PK\"},\"SK\":{\"S\":\"METADATA\"}}" \
@@ -269,12 +206,14 @@ jobs:
 
           if [ "$ROLE_TYPE" != "platform-admin" ]; then
             echo "::error::$PK has role_type=${ROLE_TYPE:-<absent>}, expected platform-admin."
+            echo "::error::Absent can mean the record is not there: one written at another"
+            echo "::error::scope is invisible to an authorizer pinned to '${ENV_SCOPE}'."
             echo "::error::Porth 0.3.0 resolves the base role from this field. Absent, it"
             echo "::error::falls back to 'tenant' and the platform operator is silently"
             echo "::error::demoted — the admin UI loads with nothing in it and no error."
             exit 1
           fi
-          echo "✅ $PK resolves, issuer=$FOUND role_type=$ROLE_TYPE"
+          echo "✅ $PK resolves, role_type=$ROLE_TYPE"
 
       - name: Summary
         run: |
