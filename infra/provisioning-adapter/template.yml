@@ -65,8 +65,8 @@ Parameters:
     Type: String
     AllowedPattern: '^[a-z][a-z0-9-]*$'
     Description: >
-      Porth's Environment (its tables' suffix; the deploy derives it). Names the tenant-settings table,
-      the tenants' data-key secrets and the SSM parameter holding the install's tenant-settings key.
+      Porth's Environment (its tables' suffix; the deploy derives it). Names the tenant-settings and
+      tenant-idps tables and the SSM parameter holding the install's tenant-settings key.
   TenantSettingsKeyArnVersion:
     Type: String
     AllowedPattern: '^[1-9][0-9]*$'
@@ -171,9 +171,12 @@ Resources:
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthUsersTable}/index/*
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}/index/*
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-idps-${PorthEnvironment}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-idps-${PorthEnvironment}/index/*
               # PRF-12 and PRF-13: the seed entities write tenants, roles, grants, permissions and claim
               # mappings. PRF-20: reset of porth removes every row of the slot and writes the baseline
-              # back, in all six. Single items only - no BatchWrite, no transactions.
+              # back, in every one. From Porth 0.5.10 a tenant's IdPs are rows of porth-tenant-idps, which
+              # porth-common writes in one transaction: IAM checks its puts, updates and deletes one by one.
               - Sid: WritePorthTables
                 Effect: Allow
                 Action:
@@ -187,6 +190,12 @@ Resources:
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthClaimMappingConfigsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthUsersTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-idps-${PorthEnvironment}
+              # That transaction checks the tenant's row still exists. Nothing is read or written by it.
+              - Sid: TheTenantIsStillThere
+                Effect: Allow
+                Action: dynamodb:ConditionCheckItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthTenantsTable}
               # PRF-20 (Richard, 2026-11-05): bootstrap captures every row of the slot in these tables and
               # reset restores them. These tables only, never an index, the sessions or the audit table.
               # IAM cannot hold a Scan to one slot - DynamoDB may READ other slots' rows, never write
@@ -202,6 +211,7 @@ Resources:
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthUsersTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthEnvironment}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-idps-${PorthEnvironment}
               # reset of porth-session clears Porth's sessions, whose keys carry no environment, so
               # LeadingKeys can't hold them to a slot. Find rows and delete them; nothing else.
               - Sid: ClearTheSessionsTable
@@ -242,7 +252,7 @@ Resources:
                 Resource: !Sub ${SnapshotBucket.Arn}/*
               # Multi-IdP (2026-12-08): a seeded IdP's client secret is a sealed tenant setting, as Porth
               # seals one - Porth's porth-tenant-settings-access ceiling, statement for statement. The
-              # session policy holds the rows to ENV#{slot}# and the data keys to the slot's tenants.
+              # session policy holds the rows to ENV#{slot}#, the tenants' data keys among them.
               # Bootstrap reads the slot's rows and reset writes the baseline's back (DescribeTable, PutItem),
               # as for Porth's other tables; its Scan is ScanPorthTables'.
               - Sid: TenantSettingsRows
@@ -259,13 +269,6 @@ Resources:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys:
                       - ENV#*#TENANT#*
-              - Sid: TenantDataKeys
-                Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                  - secretsmanager:CreateSecret
-                  - secretsmanager:TagResource
-                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/${PorthEnvironment}/tenant-data-key/*
               - Sid: UnwrapWithTheInstallKey
                 Effect: Allow
                 Action:
@@ -284,6 +287,7 @@ Resources:
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthOrgUnitsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PorthSessionsTable}
                   - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-settings-${PorthEnvironment}
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/porth-tenant-idps-${PorthEnvironment}
               - Sid: NeverPartiQL
                 Effect: Deny
                 Action:
@@ -428,9 +432,11 @@ Resources:
           ESTYN_SETTINGS_PROVIDER: aws
           ESTYN_SETTINGS_TABLE: !Ref SettingsTableName
           # porth-common's tenant settings (porth_common.tenant_settings): where a seeded IdP's client
-          # secret is sealed. PORTH_BRANCH names the data-key secrets, porth/{branch}/tenant-data-key/...
-          PORTH_BRANCH: !Ref PorthEnvironment
+          # secret is sealed.
           PORTH_TENANT_SETTINGS_TABLE: !Sub porth-tenant-settings-${PorthEnvironment}
+          # Porth's table for identity providers (0.5.10). porth-common works its name out from the tenants
+          # table; this names it for bootstrap, reset and the session policy.
+          PORTH_TENANT_IDPS_TABLE: !Sub porth-tenant-idps-${PorthEnvironment}
           PORTH_TENANT_SETTINGS_KEY_ARN: !Sub '{{resolve:ssm:/porth/${PorthEnvironment}/infra/tenant-settings-key-arn:${TenantSettingsKeyArnVersion}}}'
           PRAWF_AUDIT_TABLE: !Ref AuditTable
           PRAWF_SNAPSHOT_BUCKET: !Ref SnapshotBucket

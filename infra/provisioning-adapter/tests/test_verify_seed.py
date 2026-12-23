@@ -41,6 +41,10 @@ def read(slug="ems-fixtures", tenant_id="ems-test"):
     return org, tenant, roles, grants, directory
 
 
+def read_idp(tenant_id="ems-test"):
+    return verify.main_idp(raw_query(TABLES["tenant_idps"], "PK", f"ENV#{SLOT}#TENANT#{tenant_id}"))
+
+
 def seed_both():
     call("seed", {"dataset": ems_org()}, entity="porth-org")
     call("seed", {"dataset": ems_test(org="ems-fixtures")})
@@ -62,13 +66,14 @@ def test_the_idp_config_is_checked_against_the_dataset_naming_fields_never_value
     call("seed", {"dataset": ems_test(org="ems-fixtures", idp_config_override=IDP)})
     org, tenant, *_ = read()
     expected = {"display_name": "EMS Test Tenant", "tenant_tier": "development", "idp_config_override": IDP}
-    assert verify.check_tenant(tenant, SLOT, "ems-test", org, expected) == []
+    assert verify.check_tenant(tenant, SLOT, "ems-test", org, expected, read_idp()) == []
+    assert verify.check_tenant(tenant, SLOT, "ems-test", org, expected) != [], "a tenant with no provider is caught"
     moved = {**IDP, "issuer": "https://elsewhere.test/"}
-    problems = verify.check_tenant(tenant, SLOT, "ems-test", org, {**expected, "idp_config_override": moved})
+    problems = verify.check_tenant(tenant, SLOT, "ems-test", org, {**expected, "idp_config_override": moved}, read_idp())
     assert problems == ["the IdP config differs from the dataset's in ['issuer']"]
     assert not any("elsewhere" in p or "synthetic" in p for p in problems), "values never printed"
     no_protocol = {k: v for k, v in IDP.items() if k != "protocol"}
-    assert verify.check_tenant(tenant, SLOT, "ems-test", org, {**expected, "idp_config_override": no_protocol}) == [], \
+    assert verify.check_tenant(tenant, SLOT, "ems-test", org, {**expected, "idp_config_override": no_protocol}, read_idp()) == [], \
         "a field the dataset leaves to Porth's default is not a difference"
 
 
@@ -135,7 +140,7 @@ def test_a_secret_reference_in_the_dataset_is_not_reported_as_a_difference(porth
     org, tenant, *_ = read()
     referenced = {**IDP, "client_id": {"$secret": "ems/porth-dau/ems-test/idp/client_id"}}
     expected = {"display_name": "EMS Test Tenant", "tenant_tier": "development", "idp_config_override": referenced}
-    assert verify.check_tenant(tenant, SLOT, "ems-test", org, expected) == []
+    assert verify.check_tenant(tenant, SLOT, "ems-test", org, expected, read_idp()) == []
 
 
 def test_admin_identity_on_a_tenant_row_fails_naming_the_field_not_its_value(porth):

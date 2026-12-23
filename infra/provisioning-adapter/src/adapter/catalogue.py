@@ -25,8 +25,8 @@ what clears every seeded entity (Richard, 2026-11-05), so they no longer reset o
 **`porth-org` is its own entity** - the porth-org ruling, Option A (Richard, 2026-10-23). An
 organisation is seeded before the tenants that belong to it, and torn down after them.
 
-**A tenant's IdP config is part of the tenant**, not an entity of its own (Richard, 2026-10-25): it
-is an attribute of the tenant row (`idp_config_override`), set with the tenant.
+**A tenant's IdPs are part of the tenant**, not an entity of their own (Richard, 2026-10-25): they are
+set with the tenant. From Porth 0.5.10 they are rows of Porth's own table for them, not of the tenant's.
 """
 from __future__ import annotations
 
@@ -73,7 +73,8 @@ ENTITIES: tuple[Entity, ...] = (
         destructive=True,
         resources=tuple(
             f"{t}: every row whose partition key starts ENV#{{s}}#, verbatim"
-            for t in ("tenants", "roles", "permissions", "claim-mapping-configs", "users", "org-units")
+            for t in ("tenants", "roles", "permissions", "claim-mapping-configs", "users", "org-units",
+                      "tenant-settings", "tenant-idps")
         ),
         verbs=("bootstrap", "reset", "prune"),
         baseline_kind="snapshot",
@@ -89,7 +90,7 @@ ENTITIES: tuple[Entity, ...] = (
         destructive=True,
         resources=(
             "tenants: PK=ENV#{s}#TENANT#{tid} SK=METADATA (in an existing porth-org)",
-            "tenants: PK=ENV#{s}#TENANT#{tid} SK=IDP#{idp} + PK=ENV#{s}#IDPKEY#{hash} SK=IDPKEY (its IdPs, written from idp_config_override)",
+            "tenant-idps: PK=ENV#{s}#TENANT#{tid} SK=IDP#{idp} and SK=HATCH#{idp} + PK=ENV#{s}#IDPKEY#{hash} SK=IDPKEY (its IdPs, from idp_config_override and idps)",
             "roles: pk=ENV#{s}#TENANT#{tid} sk=ROLE#{uuid} (tenant-admin) + pk=...#ROLE#{uuid} sk=PERM#{key}",
             "permissions: pk=ENV#{s}#TENANT#{tid}#NS#porth-tenant sk=PERM#{key}",
             "users: PK=ENV#{s}#TENANT#{tid}#USER#{uuid}, removed by reset and teardown (Porth creates them at login)",

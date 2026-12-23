@@ -33,9 +33,11 @@ ENVIRONMENT_CLASSES = ("disposable", "protected")
 
 READ_ACTIONS = ("dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:DescribeTable")
 #: PRF-12: the first write verb. Single-item writes only - every one of them carries a partition
-#: key, so LeadingKeys holds it to the slot. Batch and transactional writes are not granted: Porth's
-#: create path uses neither, and each would be one more shape to reason about.
-WRITE_ACTIONS = ("dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem")
+#: key, so LeadingKeys holds it to the slot. Batch writes are not granted.
+#: porth-common writes an IdP's rows in one transaction, which IAM checks action by action: puts,
+#: updates and deletes in porth-tenant-idps, and from Porth 0.5.10 a check that the tenant's row still
+#: exists (ConditionCheckItem, which the data role grants on the tenants table alone).
+WRITE_ACTIONS = ("dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem")
 #: Porth's repositories publish an event for every write and raise if they cannot (porth-common
 #: 0.0.9 `_put_event`), so a seed that may not publish would write a row and then fail. The role
 #: policy names Porth's bus; the session only has to not take it away.
@@ -56,13 +58,13 @@ SCAN = "dynamodb:Scan"
 SNAPSHOT_ACTIONS = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject")
 #: Porth's tables whose rows bootstrap captures - snapshot.TABLES, by environment variable.
 #: Multi-IdP (2026-12-08): an IdP's client secret is a sealed tenant setting. Sealing reads - or, for a
-#: tenant's first, creates - the tenant's data key in Secrets Manager and unwraps it with the install's
-#: tenant-settings key. The settings rows themselves are DynamoDB, held to the slot by OneSlotOnly.
-DATA_KEY_ACTIONS = ("secretsmanager:GetSecretValue", "secretsmanager:CreateSecret", "secretsmanager:TagResource")
+#: tenant's first, creates - the tenant's data key, a row of the tenant's own partition of the
+#: tenant-settings table (Porth 0.4.50; a Secrets Manager secret until then), and unwraps it with the
+#: install's tenant-settings key. The rows are DynamoDB, held to the slot by OneSlotOnly.
 UNWRAP_ACTIONS = ("kms:Decrypt", "kms:GetPublicKey")
 SNAPSHOT_TABLES = ("PORTH_TENANTS_TABLE", "PORTH_ROLES_TABLE", "PORTH_PERMISSIONS_TABLE",
                    "PORTH_CLAIM_MAPPING_CONFIGS_TABLE", "PORTH_USERS_TABLE", "PORTH_ORG_UNITS_TABLE",
-                   "PORTH_TENANT_SETTINGS_TABLE")
+                   "PORTH_TENANT_SETTINGS_TABLE", "PORTH_TENANT_IDPS_TABLE")
 
 
 class SlotMapError(Exception):
@@ -135,15 +137,10 @@ def resolve(slot_map: dict[str, dict], requested: object, version: object = None
     return requested, slot_map[requested]
 
 
-def tenants_table_arn() -> str:
-    """Porth's tenants table, in the account the data role lives in."""
-    account = os.environ["DATA_ROLE_ARN"].split(":")[4]
-    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
-    return f"arn:aws:dynamodb:{region}:{account}:table/{os.environ['PORTH_TENANTS_TABLE']}"
-
-
 def table_arn(variable: str) -> str:
-    return tenants_table_arn().rsplit("/", 1)[0] + f"/{os.environ[variable]}"
+    """One of Porth's tables, by its exact name. The region and account are left open: a session policy
+    may hold 2,048 characters, and it only narrows the data role, which names both."""
+    return f"arn:aws:dynamodb:*:*:table/{os.environ[variable]}"
 
 
 def sessions_table_arn() -> str:
@@ -182,22 +179,18 @@ def session_policy(env_scope: str) -> str:
             {"Sid": "OwnSnapshots", "Effect": "Allow", "Action": list(SNAPSHOT_ACTIONS),
              "Resource": f"arn:aws:s3:::{os.environ['PRAWF_SNAPSHOT_BUCKET']}/{env_scope}/*"},
             {"Sid": "NeverPartiQL", "Effect": "Deny", "Action": list(NEVER), "Resource": "*"},
-            *_tenant_settings_statements(env_scope),
+            *_tenant_settings_statements(),
         ],
     }, separators=(",", ":"))
 
 
-def _tenant_settings_statements(env_scope: str) -> list[dict]:
-    """The slot's tenants' data keys - porth/{branch}/tenant-data-key/{slot}/{tenant} - and the install key
-    that unwraps them. None when the install has no tenant settings (no key ARN in the environment)."""
-    branch, key_arn = os.environ.get("PORTH_BRANCH", ""), os.environ.get("PORTH_TENANT_SETTINGS_KEY_ARN", "")
-    if not (branch and key_arn):
+def _tenant_settings_statements() -> list[dict]:
+    """The install key that unwraps the slot's tenants' data keys (rows of the slot, which OneSlotOnly
+    already reaches). None when the install has no tenant settings (no key ARN in the environment)."""
+    key_arn = os.environ.get("PORTH_TENANT_SETTINGS_KEY_ARN", "")
+    if not key_arn:
         return []
-    if not _SLOT_NAME.fullmatch(branch):
-        raise ValueError(f"refusing to build a secret pattern from {branch!r}")
     return [
-        {"Sid": "TheSlotsDataKeys", "Effect": "Allow", "Action": list(DATA_KEY_ACTIONS),
-         "Resource": f"arn:aws:secretsmanager:*:*:secret:porth/{branch}/tenant-data-key/{env_scope}/*"},
         {"Sid": "UnwrapWithTheInstallKey", "Effect": "Allow", "Action": list(UNWRAP_ACTIONS), "Resource": key_arn},
     ]
 

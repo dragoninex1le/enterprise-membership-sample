@@ -40,7 +40,7 @@ on every response, `baseline_kind` on each entity, and `prune`. `prawf-schemas` 
 `bootstrap` holds no idea of what an install should contain — that changes version to version, and
 checking it is the job of post-deploy test scripts (Richard, 2026-11-05). It is called after a deploy,
 with the `installed_version` prawf supplies, and copies **every row of the slot** — every row whose
-partition key starts `ENV#{s}#` — from Porth's six data tables and its tenant-settings table, verbatim, with each table's key schema,
+partition key starts `ENV#{s}#` — from Porth's data tables, its tenant-settings and tenant-idps tables among them, verbatim, with each table's key schema,
 into the audit table under `ENV#{s}#ENTITY#porth` / `BASELINE#{installed_version}#{content_digest}`.
 The digest is sha256 over a canonical form of exactly those rows, so an untouched slot hashes the same
 every time. A snapshot too big for its item (gzipped, over 300 KB) goes to the adapter's bucket,
@@ -83,8 +83,8 @@ entity removes tenants first. Resource type `porth.org` (an extension type), e.g
 ## `porth-tenant`: seed and teardown
 
 `seed` takes an inline, enumerated dataset (contract §4.3, §8) and writes what Porth writes for
-`PUT /tenants/`, with **Porth's own code**: porth-common 0.0.39, the release Porth 0.4.41 ships (pinned
-in `src/adapter/requirements.txt`), for the tenant row, its primary IdP (written from `idp_config_override`)
+`PUT /tenants/`, with **Porth's own code**: porth-common 0.1.7, the release Porth 0.5.10 ships (pinned
+in `src/adapter/requirements.txt`), for the tenant row, its main IdP (written from `idp_config_override`)
 and their events on Porth's bus, and porth-common's
 `ensure_tenant_admin_role` (PORTH-643) for the tenant-admin role and its grants - the function Porth's
 API and porth-install both call. The grants are Porth's tenant permissions from its static catalogue,
@@ -104,18 +104,20 @@ catalogue. Permissions are no longer registered under the tenant.
   finished one. It also records which dataset each entity carries. A test tool's bookkeeping does not
   belong in the application's tables (2026-10-25); a full reset removes any an earlier adapter left there.
 
-- The tenant's IdP config (`idp_config_override`, `provider_org_id` included) is part of the tenant:
-  it lives on the tenant row, and is set with Porth's own `PATCH /tenants/{id}` path (`update`,
-  validated by `TenantPatch`) - Porth 0.3.1's `PUT` accepts it but porth-common 0.0.9's `create` drops it.
+- The tenant's main IdP (`idp_config_override` in the dataset, `provider_org_id` included) is part of the
+  tenant, and from Porth 0.5.10 (PORTH-669) a row of Porth's own table for identity providers,
+  `porth-tenant-idps-{env}`, linked to the tenant by its primary hatch. It is written through porth-common's
+  `put_idp` under the id and name Porth's upgrade gives a tenant's existing one (`oidc`, `keycloak`,
+  `auth0`…, from its protocol). The dataset's shape has not changed. Another version of the dataset changes
+  it where it is, under the id it already has.
 
 - The tenant's other IdPs (`idps`, multi-IdP 2026-12-08) - its "Sign in another way" options. The
-  override stays the primary. Each entry is `idp_id`, `display_name`, `description`, `enabled`, `config`
+  main one stays the primary. Each entry is `idp_id`, `display_name`, `description`, `enabled`, `config`
   (a whole `TenantIdpConfig`) and `client_secret`, written through porth-common's `put_idp` - what
   Porth's `PUT /tenants/{t}/idps/{idp_id}` calls. The client secret (a `$secret` in the dataset) is
   sealed into Porth's tenant settings under the tenant's data key, as Porth seals one, and teardown
-  removes it before the IdP rows. The data key itself stays, and the next seed of the tenant uses it
-  again. This needs Porth's tenant settings (Porth 0.4.36+): `PorthEnvironment` names the table, the
-  data keys and the install key's parameter.
+  removes it before the IdP rows. The data key itself, a row beside the settings, stays, and the next seed
+  of the tenant uses it again. `PorthEnvironment` names the table and the install key's parameter.
 
 Claim mappings are their own table and entity (`porth-claim-mapping`), and nothing here writes to the
 identity provider.
@@ -153,8 +155,8 @@ pin moves when a Porth change affects what the seed writes - not on every porth-
 
 | Entity | Destructive | Porth resources | Planned | Ruled out |
 |---|---|---|---|---|
-| `porth` | yes | every row under `ENV#{s}#` in tenants, roles, permissions, claim-mapping-configs, users, org-units and tenant-settings; `baseline_kind: snapshot` | `bootstrap`, `reset`, `prune` — PRF-20, implemented (contract 1.1) | `seed` (an override; not built yet); `teardown` (nothing here is run-created) |
-| `porth-tenant` | yes | tenants `ENV#{s}#TENANT#{tid}` / `METADATA`, its IdP config (`idp_config_override`) included; its roles, grants and permissions | `seed` PRF-12, `teardown` PRF-15 — implemented | |
+| `porth` | yes | every row under `ENV#{s}#` in tenants, roles, permissions, claim-mapping-configs, users, org-units, tenant-settings and tenant-idps; `baseline_kind: snapshot` | `bootstrap`, `reset`, `prune` — PRF-20, implemented (contract 1.1) | `seed` (an override; not built yet); `teardown` (nothing here is run-created) |
+| `porth-tenant` | yes | tenants `ENV#{s}#TENANT#{tid}` / `METADATA`; tenant-idps `ENV#{s}#TENANT#{tid}` / `IDP#…`, `HATCH#…`; its roles, grants and permissions | `seed` PRF-12, `teardown` PRF-15 — implemented | |
 | `porth-claim-mapping` | yes | claim-mapping-configs `ENV#{s}#TENANT#{tid}` / `VERSION#{n:06d}` | `seed` PRF-13, `teardown` — implemented | |
 | `porth-app-permission` | yes | permissions `ENV#{s}#NS#{app}` / `PERM#{key}` — bootstrapped: the app's deploy registers them (Richard, 2026-11-07) | `seed`, `absent` | |
 | `porth-role-grant` | yes | roles `ENV#{s}#TENANT#{tid}#ROLE#{uuid}` / `PERM#{key}` on a role the seed does not own — unioned, never replaced (PORTH-609) | `ensure`, `absent` | |
@@ -169,7 +171,7 @@ roles use `pk`/`sk`.
 
 - **`porth-idp` was two things.** Porth's *stored record* of an IdP is writable from this account; the
   IdP itself is not. Same name, opposite reachability. The stored record is part of `porth-tenant`
-  (2026-10-25: it is an attribute of the tenant row, not an entity); `porth-idp` is the IdP.
+  (2026-10-25), not an entity of its own; `porth-idp` is the IdP.
 - **Two entities the list did not have:** `porth-app-permission` and `porth-role-grant`, the
   application's own layer on top of what Porth installs. Kept separate (one call, one entity, D12) so
   teardown is never ambiguous about which half it undoes.
@@ -184,8 +186,9 @@ roles use `pk`/`sk`.
 - Every data call assumes `DataRole` with an inline session policy admitting only partition keys under
   `ENV#{slot}#` (`dynamodb:LeadingKeys`, `ForAllValues:StringLike`). A request routed to the wrong slot
   is denied by AWS, not avoided by code. This is the pattern Porth's own Director uses.
-- `DataRole` is the ceiling: the four Porth tables named explicitly, single-item writes only.
-- **PartiQL is denied outright; Scan is allowed on Porth's six data tables alone** (PRF-20, Richard
+- `DataRole` is the ceiling: Porth's tables named explicitly, no batch writes. porth-common writes a
+  tenant's IdPs in one transaction, which IAM checks action by action.
+- **PartiQL is denied outright; Scan is allowed on Porth's data tables alone** (PRF-20, Richard
   2026-11-05), and on the sessions table to clear it. `ForAllValues` over an absent key evaluates
   *true*, and a Scan carries no LeadingKeys — so IAM cannot hold a Scan to one slot. The scan's filter
   (`snapshot.scan_slot`) drops every other slot's rows inside DynamoDB, before anything is returned,

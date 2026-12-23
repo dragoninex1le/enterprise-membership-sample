@@ -116,7 +116,7 @@ def test_the_boundary_names_porth_tables_and_never_the_apps(boot):
     families = sorted(r.rsplit(":table/", 1)[1] for r in tables)
     assert families == ["${SettingsTableName}", "${SettingsTableName}/index/*",
                         "porth-audit-log-*", "porth-claim-mapping-configs-*", "porth-org-units-*", "porth-permissions-*",
-                        "porth-roles-*", "porth-sessions-*", "porth-tenant-settings-*", "porth-tenants-*", "porth-users-*",
+                        "porth-roles-*", "porth-sessions-*", "porth-tenant-idps-*", "porth-tenant-settings-*", "porth-tenants-*", "porth-users-*",
                         "prawf-adapter-*"]
     assert not any(f in ("porth-*", "prawf-*", "*") for f in families)
 
@@ -158,9 +158,8 @@ SCOPE = {
                  "dynamodb:Scan", "dynamodb:ConditionCheckItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
                  "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"},
     "s3": {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
-    # Multi-IdP (2026-12-08): a seeded IdP's client secret is sealed in Porth's tenant settings - the
-    # tenant's data key (read, or created for a tenant's first) and the install key that unwraps it.
-    "secretsmanager": {"secretsmanager:GetSecretValue", "secretsmanager:CreateSecret", "secretsmanager:TagResource"},
+    # Multi-IdP (2026-12-08): a seeded IdP's client secret is sealed in Porth's tenant settings under the
+    # tenant's data key, a row of that table, which the install key unwraps.
     "kms": {"kms:Decrypt", "kms:GetPublicKey"},
 }
 
@@ -192,9 +191,9 @@ def test_the_boundary_is_a_deploy_scope_with_no_runtime_detail_and_no_iam(boot):
 
     assert not {"dynamodb:CreateTable", "dynamodb:UpdateTable", "dynamodb:DeleteTable"} & allowed
 
-def test_the_boundary_reaches_tenant_data_keys_and_no_other_secret(boot):
-    secrets = [r for st in _boundary(boot) for a in actions(st) if a.startswith("secretsmanager:") for r in resources(st)]
-    assert set(secrets) == {"arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:porth/*/tenant-data-key/*"}
+def test_the_boundary_reaches_no_secret(boot):
+    """A tenant's data key is a row of the tenant-settings table from Porth 0.4.50."""
+    assert not [a for st in _boundary(boot) for a in actions(st) if a.startswith("secretsmanager:")]
 
 
 def test_the_boundary_reads_porths_and_the_adapters_parameters_and_writes_none(boot):
