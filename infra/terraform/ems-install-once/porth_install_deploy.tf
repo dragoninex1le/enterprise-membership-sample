@@ -93,3 +93,29 @@ resource "aws_iam_role_policy" "porth_install_deploy" {
     ]
   })
 }
+
+# Porth >= 0.5.10 (PORTH-669): the install saves identity providers in a table of their
+# own, and each save checks in its transaction that the tenant is there and that nobody
+# changed the provider meanwhile. The role already reads and writes Porth's tables; it
+# did not have this one action (checked against the live role, 2026-12-22).
+resource "aws_iam_role_policy" "porth_install_idps" {
+  count = var.porth_install_role_name == "" ? 0 : 1
+
+  name = "porth-install-idps"
+  role = var.porth_install_role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "CheckWhileSavingProviders"
+        Effect = "Allow"
+        Action = "dynamodb:ConditionCheckItem"
+        Resource = [
+          "arn:aws:dynamodb:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/porth-tenants-${var.porth_branch}",
+          "arn:aws:dynamodb:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/porth-tenant-idps-${var.porth_branch}",
+        ]
+      },
+    ]
+  })
+}
