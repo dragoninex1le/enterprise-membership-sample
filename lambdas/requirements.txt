@@ -59,7 +59,9 @@ fastapi==0.111.0
 #           through its provider's claim mapping. EMS went from 0.1.5 to 0.1.7.
 #   0.1.7   the release Porth 0.5.10 ships (PORTH-669): identity providers in a table of
 #           their own, linked to hatches; Tenant.idp_config_override is gone.
-porth-common==0.1.7
+#   0.1.8   the release Porth 0.5.11 ships: a Shopify app's credentials can stay in the
+#           application's own settings. EMS's are Porth's, so nothing here changes.
+porth-common==0.1.8
 # porth-common reads settings through estyn-settings, which it imports lazily and
 # does not require. CodeArtifact's estyn-platform-py, like shopify_app's.
 estyn-settings==0.1.0
