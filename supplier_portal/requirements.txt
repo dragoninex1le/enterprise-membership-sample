@@ -9,7 +9,7 @@
 # from EMS's settings table, hence estyn-settings. 0.0.50 (Porth 0.5.0): repositories;
 # the portal uses none, but the pin equals the installed release's porth-common, as
 # lambdas/requirements.txt says.
-porth-common==0.1.8
+porth-common==0.1.9
 estyn-settings==0.1.0
 fastapi==0.111.0
 mangum==0.17.0
