@@ -1,18 +1,22 @@
-// PORTH-766 — who approves each step of the glossary (and any other shared
-// repository), on Porth's /approver-groups routes. Replaces the old per-person
+// PORTH-766 — who approves each step of the glossary, the invoice templates (PORTH-790)
+// and any other shared repository, on Porth's /approver-groups routes. Replaces the old per-person
 // "glossary approvers" page: an approver group is a tenant plus one of its groups,
 // and its members approve from their own tenant.
 //
 // A tenant admin sets the tenant step for their own tenant, from its own groups.
 // A platform admin sets the organisation step (per organisation, a group in one of
 // its tenants) and the everyone step (a platform group, whose members can come from
-// any tenant: PORTH-787). Porth lists only the steps the signed-in person may set.
+// any tenant: PORTH-787). At either they can also pick one of the groups the app keeps,
+// such as everyone in the organisation, so nobody maintains a list (PORTH-789). Porth
+// lists only the steps the signed-in person may set.
 import { useCallback, useEffect, useState } from 'react'
 import { approverGroupsApi, type ApprovalStep, type ApproverGroup, type ApproverGroupsView } from '../api/approverGroups'
 import { groupsApi } from '../api/groups'
 import { organizationsApi } from '../api/organizations'
 import { errorText } from '../api/shared'
+import { groupName } from '../components/Approval'
 import { NO_TENANT, TenantPicker, type PickedTenant } from '../components/TenantPicker'
+import { isOrganisationsGroup } from '../lib/tenantGroups'
 import type { Group, Organization } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 
@@ -31,35 +35,69 @@ const STEP_MEANS: Record<string, string> = {
   tenant: 'Decides when an item becomes readable by everyone in your tenant.',
   'tenant-groups': 'Decides when an item is shared with another group of your tenant.',
   organisation: 'Decides, for one organisation, when an item becomes readable by every tenant in it. '
-    + 'Set one per organisation, from a group in one of its tenants.',
+    + 'Set one per organisation: a group the app keeps for it, or a group in one of its tenants.',
   everyone: 'Decides when an item becomes readable by every tenant. One platform group, whose '
-    + 'members can come from any tenant.',
+    + 'members can come from any tenant, or a group the app keeps.',
 }
 
 const key = (s: { repository_id: string; object_type: string; tributary: string }) =>
   `${s.repository_id}/${s.object_type}/${s.tributary}`
 
-/** For an organisation's step: choose one of its tenants and one of that tenant's groups. */
-function OrganisationStepForm({ orgs, onSet, busy }: {
-  orgs: Organization[]; busy: boolean
+const OTHER = 'other'
+
+/** Whoever is in a group the app keeps is everyone in its tenants, so say what that means. */
+const KEPT_MEANS = 'Everyone in this group can read an item as soon as it is proposed at this step, and any one of '
+  + 'them can approve it, except whoever created, proposed or edited it.'
+
+/** For an organisation's step: a group the app keeps for that organisation, or one of its
+ * tenants and one of that tenant's groups. */
+function OrganisationStepForm({ orgs, kept, platformTenant, onSet, busy }: {
+  orgs: Organization[]; kept: Group[]; platformTenant: string; busy: boolean
   onSet: (body: { tenant_id: string; group_id: string; scope: string }) => void
 }) {
   const [picked, setPicked] = useState<PickedTenant>(NO_TENANT)
+  const [choice, setChoice] = useState('')
   const [group, setGroup] = useState('')
   const { org, tenant } = picked
+  const theirs = kept.filter(g => isOrganisationsGroup(g.id, org))
+  const ready = choice === OTHER ? !!tenant && !!group.trim() : !!choice
 
   return (
-    <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={e => {
+    <form className="mt-3 space-y-2" onSubmit={e => {
       e.preventDefault()
-      onSet({ tenant_id: tenant, group_id: group.trim(), scope: org })
+      onSet(choice === OTHER
+        ? { tenant_id: tenant, group_id: group.trim(), scope: org }
+        : { tenant_id: platformTenant, group_id: choice, scope: org })
     }}>
-      <TenantPicker orgs={orgs} value={picked} className={input}
-        onChange={next => { setPicked(next); setGroup('') }} />
-      <label className="text-xs text-gray-500">Group
-        <input aria-label="Group" value={group} disabled={!tenant} onChange={e => setGroup(e.target.value)}
-          className={`${input} block w-64 font-mono`} title="The id of a group the tenant's admin created (the whole-tenant group never approves)" />
-      </label>
-      <button type="submit" className={primary} disabled={busy || !tenant || !group.trim()}>Set</button>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-xs text-gray-500">Organisation
+          <select aria-label="Organisation" value={org} className={`${input} block`}
+            onChange={e => { setPicked({ org: e.target.value, tenant: '' }); setChoice(''); setGroup('') }}>
+            <option value="">Choose…</option>
+            {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+        </label>
+        <label className="text-xs text-gray-500">Approver group
+          <select aria-label="Approver group" value={choice} disabled={!org} className={`${input} block`}
+            onChange={e => setChoice(e.target.value)}>
+            <option value="">Choose…</option>
+            {theirs.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+            <option value={OTHER}>A group in one of its tenants…</option>
+          </select>
+        </label>
+        <button type="submit" className={primary} disabled={busy || !org || !ready}>Set</button>
+      </div>
+      {choice === OTHER && (
+        <div className="flex flex-wrap items-end gap-2">
+          <TenantPicker orgs={orgs.filter(o => o.id === org)} value={picked} className={input}
+            onChange={next => { setPicked({ org, tenant: next.tenant }); setGroup('') }} />
+          <label className="text-xs text-gray-500">Group
+            <input aria-label="Group" value={group} disabled={!tenant} onChange={e => setGroup(e.target.value)}
+              className={`${input} block w-64 font-mono`} title="The id of a group the tenant's admin created (the whole-tenant group never approves)" />
+          </label>
+        </div>
+      )}
+      {choice && choice !== OTHER && <p className="text-xs text-amber-700">{KEPT_MEANS}</p>}
     </form>
   )
 }
@@ -82,11 +120,12 @@ export default function ApproverGroupsPage() {
     try {
       const v = await approverGroupsApi.list()
       setView(v)
-      if (v.tributaries.some(t => t.scope_kind !== 'organisation')) {
+      if (v.tributaries.length) {
         // The caller's own tenant's groups: for a tenant step, and, where that tenant is
-        // the platform's, the platform groups the everyone step is chosen from. Only a
-        // created group approves (PORTH-785): the whole-tenant group is implied.
-        setOwnGroups((await groupsApi.list(tenantId)).filter(g => g.kind === 'created'))
+        // the platform's, the platform groups the other steps are chosen from. A created
+        // group approves, and one the app keeps (PORTH-789); the whole-tenant group,
+        // which is implied, never does (PORTH-785).
+        setOwnGroups((await groupsApi.list(tenantId)).filter(g => g.kind === 'created' || g.kind === 'application'))
       }
       if (v.tributaries.some(t => t.scope_kind === 'organisation')) setOrgs(await organizationsApi.list())
     } catch (e) {
@@ -104,8 +143,10 @@ export default function ApproverGroupsPage() {
 
   const groupLabel = (a: Pick<ApproverGroup, 'tenant_id' | 'group_id'>) => {
     const own = a.tenant_id === tenantId ? ownGroups.find(g => g.id === a.group_id) : undefined
-    return own ? own.name : `${a.group_id} (${a.tenant_id})`
+    return own ? own.name : groupName(a.group_id)
   }
+  const created = ownGroups.filter(g => g.kind === 'created')
+  const kept = ownGroups.filter(g => g.kind === 'application')
   const orgName = (id: string) => orgs.find(o => o.id === id)?.name ?? id
   const setFor = (s: ApprovalStep) => (view?.approver_groups ?? []).filter(a => key(a) === key(s))
 
@@ -165,12 +206,18 @@ export default function ApproverGroupsPage() {
                   }}>
                     <select aria-label="Group" value={pick} onChange={e => setPicks(p => ({ ...p, [key(step)]: e.target.value }))} className={input}>
                       <option value="">{ownGroups.length ? 'Choose a group…' : 'Create a group under Groups first'}</option>
-                      {ownGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                      {created.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                      {step.scope_kind === 'everyone' && kept.length > 0 && (
+                        <optgroup label="Kept by the app">
+                          {kept.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                        </optgroup>
+                      )}
                     </select>
                     <button type="submit" className={primary} disabled={busy || !pick}>{current.length ? 'Replace' : 'Set'}</button>
+                    {kept.some(g => g.id === pick) && <p className="self-center text-xs text-amber-700">{KEPT_MEANS}</p>}
                   </form>
                 ) : (
-                  <OrganisationStepForm orgs={orgs} busy={busy}
+                  <OrganisationStepForm orgs={orgs} kept={kept} platformTenant={tenantId} busy={busy}
                     onSet={body => void act(() => approverGroupsApi.set(step, body))} />
                 )}
               </div>
@@ -183,8 +230,7 @@ export default function ApproverGroupsPage() {
         <section className="space-y-2">
           <h2 className="text-lg font-medium text-gray-900">Shared roots</h2>
           <p className="text-xs text-gray-500">
-            The group that will own items once they reach everyone and move into the shared root.
-            EMS does not move them yet.
+            The group that owns an item once it is approved for everyone and moves into the shared root.
           </p>
           <ul className="text-sm">
             {view.roots.map(r => (

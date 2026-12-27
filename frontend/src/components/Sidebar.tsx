@@ -31,7 +31,7 @@ export default function Sidebar() {
   const canSeeAR = useHasRole(AR_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeAP = useHasRole(AP_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeApprovals = useHasRole(CONTROLLER, TENANT_ADMIN)
-  const canSeeTemplates = useHasRole(VIEWER, AR_CLERK, CONTROLLER, TENANT_ADMIN)
+  const canSeeTemplates = useHasRole(VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeGlossary = useHasRole(VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN)
 
   return (

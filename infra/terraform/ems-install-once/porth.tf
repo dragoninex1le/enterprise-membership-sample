@@ -48,6 +48,7 @@ module "porth_install_once" {
   # porth-v0.5.8: platform groups have members from any tenant (porth-common 0.1.5); the module is unchanged since 0.5.3, so no apply is needed.
   # porth-v0.5.10: adds the table porth-tenant-idps-dev (PORTH-669), applied on 2026-12-22 from the commit before the
   # tag, c975f0d; the module is the same in both, so no further apply is needed.
+  # porth-v0.5.15: groups an application keeps (porth-common 0.1.13); the module is unchanged since 0.5.10, so no apply is needed.
   source = "git::https://github.com/dragoninex1le/Components.git//infra/terraform/porth-install-once?ref=porth-v0.5.10"
 
   # Porth's DEPLOYMENT axis, `dev` on EMS — the stack's Environment parameter. A

@@ -21,6 +21,7 @@ const KIND_LABEL: Record<GroupKind, string> = {
   created: 'Created',
   tenant: 'Whole tenant (implied)',
   graveyard: 'Graveyard',
+  application: 'Kept by the app',
 }
 
 const KIND_MEANS: Record<GroupKind, string> = {
@@ -29,6 +30,9 @@ const KIND_MEANS: Record<GroupKind, string> = {
     + 'and a new object goes to it when its creator is in no group.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
     + 'people who look after them.',
+  application: 'Everyone in the tenants below is in it, people who join them later included. '
+    + 'The app keeps it up to date, so nobody edits it here. It can be chosen as an approver '
+    + 'group, and it owns nothing.',
 }
 
 const PLATFORM_CREATED_MEANS = 'Its members are the people added to it here, from any tenant. '
@@ -61,6 +65,8 @@ export default function GroupsPage() {
   // lists them, and the people of the other tenants those members or the picker name.
   const [rosters, setRosters] = useState<Record<string, Record<string, string>>>({})
   const [outsiders, setOutsiders] = useState<Record<string, User>>({})
+  // An application's group: the tenants in it.
+  const [holds, setHolds] = useState<Record<string, string[]>>({})
   const [tenantNames, setTenantNames] = useState<Record<string, string>>({})
   const [orgs, setOrgs] = useState<Organization[]>([])
   const [from, setFrom] = useState<PickedTenant>(NO_TENANT)
@@ -115,11 +121,13 @@ export default function GroupsPage() {
       const all = await Promise.all(sorted.map(u => groupsApi.userGroups(tenantId, u.id)))
       setMemberships(Object.fromEntries(all.map(ug => [ug.user_id, ug])))
       if (isPlatform) {
-        const [details, organisations] = await Promise.all([
+        const [details, kept, organisations] = await Promise.all([
           Promise.all(gs.filter(g => hasMembers(g.kind)).map(g => groupsApi.get(tenantId, g.id))),
+          Promise.all(gs.filter(g => g.kind === 'application').map(g => groupsApi.get(tenantId, g.id))),
           organizationsApi.list(),
         ])
         setRosters(Object.fromEntries(details.map(d => [d.group.id, d.member_tenants])))
+        setHolds(Object.fromEntries(kept.map(d => [d.group.id, d.tenants ?? []])))
         setOrgs(organisations)
         void nameOutsiders(details.map(d => d.member_tenants))
       }
@@ -232,6 +240,10 @@ export default function GroupsPage() {
   }
 
   const membersCell = (g: Group) => {
+    if (g.kind === 'application') {
+      const n = holds[g.id]?.length ?? 0
+      return <span className="text-gray-700">everyone in {n === 1 ? '1 tenant' : `${n} tenants`}</span>
+    }
     if (!hasMembers(g.kind)) return <span className="text-gray-400">implied</span>
     const n = membersOf(g.id).length
     return <span className="text-gray-700">{n === 1 ? '1 person' : `${n} people`}</span>
@@ -256,7 +268,8 @@ export default function GroupsPage() {
       <p className="text-sm text-gray-500 mb-6 max-w-3xl">
         A group holds rights on objects in shared repositories, such as glossary terms. Groups never
         carry permissions: those stay on roles. These are the groups of <span className="font-mono">{tenantId}</span>.
-        {isPlatform && ' Their members can come from any tenant.'}
+        {isPlatform && ' Their members can come from any tenant. The app keeps some itself, such as '
+          + 'everyone, or everyone in an organisation.'}
       </p>
 
       {error && (
@@ -285,7 +298,7 @@ export default function GroupsPage() {
                   <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
                   <td className="px-4 py-3">
                     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                      g.built_in ? 'bg-gray-100 text-gray-600' : 'bg-indigo-100 text-indigo-700'}`}>
+                      g.kind === 'created' ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-600'}`}>
                       {KIND_LABEL[g.kind]}
                     </span>
                   </td>
@@ -378,7 +391,18 @@ export default function GroupsPage() {
               {isPlatform && open.kind === 'created' ? PLATFORM_CREATED_MEANS : KIND_MEANS[open.kind]}
             </p>
 
-            {!open.built_in && (
+            {open.kind === 'application' && (
+              <div>
+                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Tenants</h3>
+                {(holds[open.id] ?? []).length === 0 ? <p className="text-sm text-gray-500">None.</p> : (
+                  <ul className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+                    {holds[open.id].map(id => <li key={id} className="px-3 py-2 text-sm font-mono text-gray-700">{id}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {open.kind === 'created' && (
               <div>
                 <label htmlFor="group-name" className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Name</label>
                 <div className="flex gap-2">

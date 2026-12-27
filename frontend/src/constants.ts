@@ -18,6 +18,9 @@ export const PERMISSIONS = {
   TEMPLATES_WRITE: 'templates.write',
   TEMPLATES_SHARE: 'templates.share',
   TEMPLATES_ADOPT: 'templates.adopt',
+  // Setting the approver group of each step of the invoice templates (PORTH-790).
+  TEMPLATES_APPOINT_ORGANISATION: 'templates.appoint.organisation',
+  TEMPLATES_APPOINT_EVERYONE: 'templates.appoint.everyone',
   GLOSSARY_WRITE: 'glossary.write',
   // Setting the approver group of each step of the glossary (PORTH-766). Approving
   // itself is not a permission: it follows from being in the approver group.

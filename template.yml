@@ -2174,6 +2174,61 @@ Resources:
                 environment:
                   - !Ref EnvironmentSlot
 
+  # ── EMS's own groups of tenants (PORTH-789) ───────────────────────────────
+  #
+  # Everyone, everyone in an organisation, an organisation's tenants of one type: which
+  # there are is EMS's rule (lambdas/sample_app/tenant_groups.py), kept in Porth through
+  # its porth-{Environment}-app-groups function. Runs for one tenant when Porth says it
+  # changed, and for all of them every 15 minutes: that is the first fill, and the repair
+  # for an event that never arrived. Until the Porth install has that function each run
+  # fails and says so; nothing else depends on it.
+  TenantGroupsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ems-tenant-groups-${EnvironmentSlot}
+      CodeUri: lambdas/
+      Handler: sample_app.tenant_groups.handler
+      Runtime: python3.12
+      Timeout: 300
+      MemorySize: 256
+      Environment:
+        Variables:
+          EMS_ENVIRONMENT_SLOT: !Ref EnvironmentSlot
+          PORTH_APP_GROUPS_FUNCTION: !Sub porth-${PorthBranch}-app-groups
+          PORTH_BRANCH: !Ref PorthBranch
+          PORTH_COMMON_LOG_LEVEL: !Ref PorthCommonLogLevel
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            # The only thing it may do. Porth's function writes the groups, and can write
+            # nothing but groups an application keeps.
+            - Sid: KeepItsOwnGroups
+              Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:porth-${PorthBranch}-app-groups
+      Events:
+        TenantChanged:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName: !Ref PorthEventBusName
+            Pattern:
+              source:
+                - porth.user-management
+              detail-type:
+                - tenant.created
+                - tenant.updated
+                - tenant.suspended
+                - tenant.reactivated
+                - tenant.moved
+                - tenant.deleted
+              detail:
+                environment:
+                  - !Ref EnvironmentSlot
+        EveryTenant:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+
   # ── ffug — deliberately dumb consuming service (ADR-Z11 PORTH-555) ───────
   # A test fixture, not a product. Echo-with-storage only; see lambdas/ffug/README.md
   # for the boundary rules. Phase A: plain IAM invoke, no porth-common.

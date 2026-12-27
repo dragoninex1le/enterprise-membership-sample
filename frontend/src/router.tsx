@@ -88,7 +88,9 @@ export const router = createBrowserRouter([
       },
       // Porth repositories: invoice templates and the glossary.
       {
-        element: <ProtectedRoute roles={[VIEWER, AR_CLERK, CONTROLLER, TENANT_ADMIN]} />,
+        // Every role: anyone can be in an approver group. The tenant's own templates need
+        // templates.read, which the page checks (PORTH-790).
+        element: <ProtectedRoute roles={[VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN]} />,
         children: [
           { path: 'templates', element: <TemplatesPage /> },
         ],

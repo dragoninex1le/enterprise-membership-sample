@@ -6,6 +6,7 @@ import {
   type TermPermissions,
 } from '../api/glossary'
 import { usersApi } from '../api/users'
+import { btn, Decide, groupName } from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 
@@ -18,21 +19,12 @@ import { usePorthContext } from '../context/PorthContext'
 // Who may do what is Porth's check, from the caller's groups; the buttons here follow
 // what the page knows, and a refused act still answers with the reason.
 
-const btn = 'rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-40'
 const primary = 'rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40'
 const EMPTY: TermBody = { title: '', body: '', see_also: [] }
 
 /** A person's name as the screens show it: display name, else first and last, else email. */
 function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
-}
-
-/** A group id as people read it. */
-function groupName(id: string | null | undefined): string {
-  if (!id) return '—'
-  if (id.startsWith('root:')) return "the shared glossary's owner group"
-  const [tenant, local] = id.split(':')
-  return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
 }
 
 /** What reached a reader: a group, or an audience that is not a group. */
@@ -120,26 +112,6 @@ function TermForm({ initial, heading, onSave, onCancel }: {
         <button type="submit" className={primary}>Save</button>
       </div>
     </form>
-  )
-}
-
-/** A yes, or a no with a reason the owner group (or whoever suggested it) reads. */
-function Decide({ yes, no, onYes, onNo }: { yes: string; no: string; onYes: () => void; onNo: (reason: string) => void }) {
-  const [reason, setReason] = useState('')
-  const [asking, setAsking] = useState(false)
-  return asking ? (
-    <div className="mt-2 space-y-1">
-      <textarea rows={2} placeholder="Why (they read this)" value={reason} onChange={e => setReason(e.target.value)} className="w-full rounded-md border-gray-300 text-xs" />
-      <div className="flex gap-2">
-        <button className={btn} disabled={!reason.trim()} onClick={() => onNo(reason.trim())}>{no}</button>
-        <button className={btn} onClick={() => setAsking(false)}>Cancel</button>
-      </div>
-    </div>
-  ) : (
-    <div className="mt-2 flex gap-2">
-      {yes && <button className={btn} onClick={onYes}>{yes}</button>}
-      <button className={btn} onClick={() => setAsking(true)}>{no}…</button>
-    </div>
   )
 }
 
