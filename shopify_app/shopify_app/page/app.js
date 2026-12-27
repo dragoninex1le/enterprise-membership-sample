@@ -36,8 +36,7 @@ const NOT_CONNECTED = {
 };
 const CONNECTIONS = "/porth/auth/connections";
 
-let connection = null; // what Porth last said: {connected, tenant_id, tenant_name, url}
-let approval = null; // the tenant a right code was for, until the sign-in that finishes it
+let connection = null; // what Porth last said: {connected, tenant_id, tenant_name, url, sign_in_url}
 let typing = false; // whether the box for the code is open
 let saved = null; // what the function last said is saved
 let savedAs = ""; // the same, as this page would send it
@@ -200,17 +199,12 @@ function drawConnection() {
       : ["This store isn't connected to EMS yet, so nobody can sign in with Shopify.",
         !saved.you.owner ? "Only the store owner can connect it."
           : !hasRole && "Give yourself a role below and save it, then connect."].filter(Boolean).join(" ");
-  at("connected-to").hidden = open && Boolean(approval); // the question says it all
   at("open-ems").hidden = !connected;
-  if (connected) at("open-ems").href = connection.url;
-  at("connect").hidden = !open || !saved.you.owner || typing || Boolean(approval);
+  // Right after connecting, Porth also says where to sign in with Shopify.
+  if (connected) at("open-ems").href = connection.sign_in_url || connection.url;
+  at("connect").hidden = !open || !saved.you.owner || typing;
   at("connect").disabled = !hasRole;
   at("code-form").hidden = !open || !typing;
-  at("confirm").hidden = !open || !approval;
-  if (approval) {
-    at("confirm-what").textContent = `Connect ${saved.store} to ${called(approval)}?`;
-    at("sign-in").href = approval.sign_in_url;
-  }
 }
 
 async function loadConnection() {
@@ -220,14 +214,11 @@ async function loadConnection() {
     // A Porth that can't connect stores yet has nothing to show.
     connection = why.status === 404 ? null : { failed: true };
   }
-  if (connection?.connected) {
-    if (approval) tell("good", `Connected to ${called(connection)}.`);
-    typing = false;
-    approval = null;
-  }
+  if (connection?.connected) typing = false;
   drawConnection();
 }
 
+// The right code connects the store there and then: there is nothing to confirm after it.
 async function giveCode(event) {
   event.preventDefault();
   const code = at("code").value.trim();
@@ -235,11 +226,12 @@ async function giveCode(event) {
   if (!code) return at("code").focus();
   at("check-code").disabled = true;
   try {
-    approval = await ask("POST", { protocol: "shopify", code }, CONNECTIONS);
+    connection = await ask("POST", { protocol: "shopify", code }, CONNECTIONS);
     typing = false;
     at("code").value = "";
+    tell("good", `Connected to ${called(connection)}.`);
     drawConnection();
-    at("confirm-what").focus();
+    at("open-ems").focus();
   } catch (why) {
     at("code-problem").textContent = NOT_CONNECTED[why.message] || WORDS.failed;
     at("code").focus();
@@ -249,7 +241,6 @@ async function giveCode(event) {
 
 function stopConnecting() {
   typing = false;
-  approval = null;
   at("code-problem").textContent = "";
   drawConnection();
   at("connect").focus();
@@ -370,9 +361,6 @@ at("connect").addEventListener("click", () => { typing = true; drawConnection();
 at("code-form").addEventListener("submit", giveCode);
 at("code").addEventListener("input", () => { at("code-problem").textContent = ""; });
 at("cancel-code").addEventListener("click", stopConnecting);
-at("cancel-confirm").addEventListener("click", stopConnecting);
-// Back from the tab they signed in on.
-document.addEventListener("visibilitychange", () => { if (!document.hidden && approval) loadConnection(); });
 at("editor").addEventListener("submit", save);
 at("discard").addEventListener("click", () => { take(saved); tell("", ""); at("email-problem").textContent = ""; at("role-problem").textContent = ""; draw(); });
 at("again").addEventListener("click", load);

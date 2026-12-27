@@ -31,21 +31,13 @@
         <div>
           <input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"
                  placeholder="XXXX-XXXX" aria-describedby="code-problem code-help">
-          <button id="check-code" type="submit" class="main">Continue</button>
+          <button id="check-code" type="submit" class="main">Connect</button>
           <button id="cancel-code" type="button">Cancel</button>
         </div>
         <p id="code-problem" class="problem" role="alert"></p>
-        <p id="code-help" class="aside">Whoever set up your organization in EMS has it.</p>
+        <p id="code-help" class="aside">Whoever set up your organization in EMS has it. The right code connects the
+          store straight away.</p>
       </form>
-
-      <div id="confirm" hidden>
-        <p><strong id="confirm-what" tabindex="-1"></strong></p>
-        <p class="aside">To finish, sign in to EMS with your Shopify account now. It opens in a new tab.</p>
-        <div class="buttons">
-          <a id="sign-in" class="button main" target="_blank" rel="noopener">Sign in and connect</a>
-          <button id="cancel-confirm" type="button">Cancel</button>
-        </div>
-      </div>
     </section>
 
     <form id="editor" class="card" novalidate hidden>

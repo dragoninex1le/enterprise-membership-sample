@@ -16,7 +16,7 @@ A page inside a store's Shopify admin. On one tab the store's owner ties their p
 Until a store is connected to a tenant, nobody can sign in to EMS from it. Both sides have to agree to it:
 
 1. **In EMS,** a platform admin creates the tenant, picks Shopify as its identity provider, types the store's name and gets a code. For a tenant that exists, it is under Edit. The code lasts seven days unless the environment's settings say otherwise. Edit shows the code again, and can make a new one.
-2. **On this page,** the store's owner presses Connect and types the code. The page names the store and the tenant, and the owner signs in to EMS with Shopify to confirm. Only that sign-in connects the two.
+2. **On this page,** the store's owner presses Connect and types the code. The right code connects the two straight away, and the page says which tenant the store is connected to. **Open EMS** then signs the owner in with Shopify.
 
 The owner needs a role first, like anyone else who signs in: they tick one for themselves here and save. For a new tenant that should be `tenant-admin`, or the tenant has no admin.
 
