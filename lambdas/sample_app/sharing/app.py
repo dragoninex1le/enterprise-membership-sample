@@ -9,10 +9,13 @@ repository check on every request before it is returned or changed.
 from __future__ import annotations
 
 import os
+from dataclasses import asdict, replace
+from typing import Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
+from pydantic import BaseModel, Field
 
 from porth_common.models import group as groups
 from porth_common.shared_content import check, moves
@@ -20,6 +23,7 @@ from porth_common.shared_content import track as tr
 
 from .. import shared_content as sc
 from .. import trace
+from ..invoice_templates import APPROVALS, FIELDS, REPO as T_REPO, TYPE as T_TYPE, describe, for_reader
 from ..mapping_key import RestoreMappingKey
 from . import glossary
 from .session import Middleware, SharingDirector, context, director  # noqa: F401  (re-exported)
@@ -27,9 +31,22 @@ from .session import Middleware, SharingDirector, context, director  # noqa: F40
 # ---- invoice templates shared with the reader ------------------------------------------
 
 templates = APIRouter(prefix="/shared/templates", tags=["shared templates"])
-T_REPO, T_TYPE = "invoice-templates", "template"
 #: Taking up a copy is a reader's route, so it carries the reader's permission (PORTH-780).
 ADOPT = "templates.adopt"
+
+TemplateStep = Literal["organisation", "everyone"]
+
+
+class StepBody(BaseModel):
+    group: TemplateStep
+
+
+class ReasonedStepBody(StepBody):
+    reason: str = Field("", max_length=2000)
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field("", max_length=2000)
 
 
 def _picture(d: SharingDirector, item: dict) -> str | None:
@@ -45,22 +62,71 @@ def _picture(d: SharingDirector, item: dict) -> str | None:
 @templates.get("")
 def shared_templates(ctx=Depends(context)) -> list[dict]:
     """Templates other tenants share with the reader's organisation or with everyone,
-    each checked. A template has no group rows (it is owned by the whole tenant and
+    each checked as a reader (an approver's view of one waiting at their step is the desk,
+    not this list). A template has no group rows (it is owned by the whole tenant and
     declares no tenant-groups tributary), so the indexed row is all the check needs."""
     store, caller, _ = ctx
-    repository = sc.repository(T_REPO)
-    return [sc.describe(T_REPO, T_TYPE, item) for item in store.audience(T_REPO, T_TYPE, caller)
+    repository, reader = sc.repository(T_REPO), replace(caller, approves=frozenset())
+    return [for_reader(item) for item in store.audience(T_REPO, T_TYPE, caller)
             if item.get("owner_tenant_id") != caller.tenant_id
-            and check.check(caller, repository, T_TYPE, "view", sc.facts_of(item))]
+            and check.check(reader, repository, T_TYPE, "view", sc.facts_of(item))]
+
+
+# ---- what a template's approver groups do (PORTH-790). None of these reads a permission:
+# ---- being in the step's approver group is what allows it. "/desk" comes before
+# ---- "/{object_id}", which would take it for a template's id.
+
+
+@templates.get("/desk")
+def template_desk(ctx=Depends(context)) -> dict:
+    """The steps the caller's groups approve for templates, and what waits there: templates
+    proposed, and edits held."""
+    store, caller, _ = ctx
+    return {"desks": [asdict(d) for d in check.desks(caller, sc.repository(T_REPO))],
+            "waiting": sorted(APPROVALS.desk(store, caller),
+                              key=lambda e: e["template"].get("name", "").lower())}
+
+
+@templates.post("/{object_id}/approve")
+def approve_template(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
+    store, caller, _ = ctx
+    item, decision = APPROVALS.proposal(store, caller, object_id, "approve", body.group)
+    return APPROVALS.approve(store, caller, item, decision, body.group)
+
+
+@templates.post("/{object_id}/decline")
+def decline_template(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dict:
+    store, caller, _ = ctx
+    return APPROVALS.decline(store, caller, object_id, body.group, body.reason)
+
+
+@templates.post("/{object_id}/take-out")
+def take_out_template(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dict:
+    store, caller, _ = ctx
+    return APPROVALS.take_out(store, caller, object_id, body.group, body.reason)
+
+
+@templates.post("/{object_id}/suggestions/{suggestion_id}/accept")
+def accept_template_edit(object_id: str, suggestion_id: str, ctx=Depends(context)) -> dict:
+    store, caller, _ = ctx
+    return APPROVALS.accept(store, caller, object_id, suggestion_id)
+
+
+@templates.post("/{object_id}/suggestions/{suggestion_id}/reject")
+def reject_template_edit(object_id: str, suggestion_id: str, body: ReasonBody,
+                         ctx=Depends(context)) -> dict:
+    store, caller, _ = ctx
+    return APPROVALS.reject(store, caller, object_id, suggestion_id, body.reason)
 
 
 @templates.get("/{object_id}")
 def shared_template(object_id: str, ctx=Depends(context)) -> dict:
+    """One template, its logo included. An approver group reads one waiting for it here."""
     store, caller, d = ctx
     item, decision = sc.require(store, caller, T_REPO, T_TYPE, "view", object_id)
     store.append(tr.record("read-shared", sc.ref(T_REPO, T_TYPE, object_id), caller,
                            rule="allowed", number=int(item["access_number"]), group=decision.group))
-    return {**sc.describe(T_REPO, T_TYPE, item), "logo_url": _picture(d, item)}
+    return {**for_reader(item), "logo_url": _picture(d, item)}
 
 
 @templates.post("/{object_id}/take-up", status_code=201)
@@ -76,8 +142,7 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
         number = moves.take_up(int(item["access_number"]))
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
-    content = {k: item[k] for k in ("name", "header", "footer", "payment_terms", "accent_colour")
-               if k in item}
+    content = {k: item[k] for k in FIELDS if k in item}
     copy = store.put(T_REPO, T_TYPE, {
         **content, "object_id": sc.new_id(caller.tenant_id), "owner_tenant_id": caller.tenant_id,
         "owner_organization_id": caller.organization_id,
@@ -89,7 +154,7 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
                            rule="allowed", number=number, group=decision.group,
                            tributary=decision.audience,
                            source=sc.ref(T_REPO, T_TYPE, object_id)))
-    return sc.describe(T_REPO, T_TYPE, copy)
+    return describe(copy)
 
 
 def build() -> FastAPI:

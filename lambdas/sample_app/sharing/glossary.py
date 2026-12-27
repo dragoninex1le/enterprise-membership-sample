@@ -45,6 +45,7 @@ from porth_common.shared_content import track as tr
 from porth_common.shared_content.check import Caller
 
 from .. import shared_content as sc
+from ..approvals import Approvals
 from .session import context
 
 REPO, TYPE = "glossary", "term"
@@ -112,27 +113,19 @@ def in_root(item: dict) -> bool:
     return sc.owner_of(item["object_id"]) is None
 
 
-def held_at(item: dict) -> str | None:
-    """The step whose approver group decides edits to the term; None while edits go live
-    (always, on a root term: its owner group's edits go live)."""
-    return moves.edit_held_at(int(item["access_number"]), _type(), root=in_root(item))
-
-
 def describe(item: dict) -> dict:
     """A term as the screens show it, with where it stands."""
     out = sc.describe(REPO, TYPE, item)
-    shared = out["shared"]
     out["status"] = {
-        "shared": shared,
-        "waiting": out["waiting"],
-        "widest": next((s for s in reversed(STEPS) if s in shared), None),
-        "edits_decided_at": held_at(item),
-        "sent_back": item.get("sent_back"),
-        "taken_out": item.get("taken_out"),
+        **APPROVALS.standing(item, out),
         "in_root": in_root(item),
         "promoted_from": item.get("promoted_from"),
     }
     return out
+
+
+#: Proposing, holding edits, and what the approver groups do: the same for every repository.
+APPROVALS = Approvals(REPO, TYPE, "term", describe, with_history)
 
 
 def _mine(s: dict, caller: Caller) -> bool:
@@ -151,34 +144,6 @@ def _term(item: dict, held: list[dict], caller: Caller) -> dict:
 def _as_reader(caller: Caller) -> Caller:
     """The caller without their approver groups: what has reached them as a reader."""
     return replace(caller, approves=frozenset())
-
-
-def _write(store, item: dict, *, was: int) -> dict:
-    try:
-        return store.put(REPO, TYPE, item, expect=was)
-    except sc.Changed as exc:
-        raise sc.refused(exc) from exc
-
-
-def _move(store, caller, item, decision, number: int, act: str, **extra) -> dict:
-    """Write the moved term (if nothing else moved it first), put its held edits on the
-    desk that decides them now, and record the act."""
-    track = {k: extra.pop(k) for k in ("tributary", "reason") if k in extra}
-    saved = _write(store, {**item, **extra, "access_number": number}, was=int(item["access_number"]))
-    for s in store.rehome_suggestions(REPO, TYPE, saved, held_at(saved)):
-        # Nothing decides it any more (the term left every step needing approval): it goes
-        # back to whoever made it, as sent back.
-        saved = _write(store, _returned(saved, s, caller, "no step decides edits any more"),
-                       was=number)
-    store.append(tr.record(act, sc.ref(REPO, TYPE, item["object_id"]), caller, rule="allowed",
-                           number=number, group=decision.group, scope=decision.scope, **track))
-    return describe(saved)
-
-
-def _returned(item: dict, suggestion: dict, caller: Caller, reason: str) -> dict:
-    back = {**suggestion, "reason": reason, "declined_by": caller.user_id,
-            "declined_by_tenant": caller.tenant_id, "declined_at": sc.now()}
-    return {**item, "returned": [*(item.get("returned") or []), back][-sc.HISTORY_KEEP:]}
 
 
 # ---- reading -----------------------------------------------------------------------------
@@ -227,32 +192,7 @@ def desk(ctx=Depends(context)) -> list[dict]:
     """What waits for the reader's approver groups: terms proposed at a step they
     approve, and edits held for them. One index query per desk; each entry checked."""
     store, caller, _ = ctx
-    out = []
-    for d in check.desks(caller, _repo()):
-        for row in store.waiting(REPO, d.object_type, d.tributary, d.scope):
-            kind = row.pop("sk")
-            if kind == sc.OBJECT:
-                if (check.check(caller, _repo(), TYPE, "approve", sc.facts_of(row), tributary=d.tributary)
-                        and not sc.had_a_hand(row, caller)):
-                    out.append({"kind": "proposal", "step": d.tributary, "scope": d.scope,
-                                "group": d.group, "term": describe(row)})
-            elif kind.startswith("SUGGESTION#"):
-                term = store.get(REPO, TYPE, row["object_id"])
-                if (term and check.check(caller, _repo(), TYPE, "decide-edit", sc.facts_of(term))
-                        and _author(row) != sc.hand_of(caller)):
-                    out.append({"kind": "change", "step": d.tributary, "scope": d.scope,
-                                "group": d.group, "suggestion": row, "term": describe(term)})
-    if _repo().id in caller.owns_roots:
-        # The root's desk: what readers suggest for root terms, for its owner group.
-        for row in store.waiting(REPO, TYPE, sc.ROOT_DESK, "*"):
-            if not row.pop("sk").startswith("SUGGESTION#"):
-                continue
-            term = store.get(REPO, TYPE, row["object_id"])
-            if (term and check.check(caller, _repo(), TYPE, "decide-edit", sc.facts_of(term))
-                    and _author(row) != sc.hand_of(caller)):
-                out.append({"kind": "change", "step": sc.ROOT_DESK, "scope": "*",
-                            "group": groups.root_owner(_repo().id), "suggestion": row,
-                            "term": describe(term)})
+    out = APPROVALS.desk(store, caller)
     return sorted(out, key=lambda e: e["term"].get("title", "").lower())
 
 
@@ -370,20 +310,10 @@ def edit_term(object_id: str, body: TermBody, response: Response, ctx=Depends(co
     approved text."""
     store, caller, _ = ctx
     item, _ = sc.require(store, caller, REPO, TYPE, "edit", object_id)
-    step = held_at(item)
-    if step is not None:
+    answer, held = APPROVALS.edit(store, caller, item, body.model_dump())
+    if held:
         response.status_code = 202
-        return {"held": True, "step": step, "suggestion": _hold(store, caller, item, body, step)}
-    number = int(item["access_number"])
-    edited = with_history(item, body.model_dump(), caller.user_id)
-    return describe(_write(store, {**edited, "hands": sc.hands(item, "edit", sc.hand_of(caller))},
-                           was=number))
-
-
-def _hold(store, caller: Caller, item: dict, body: TermBody, step: str) -> dict:
-    suggestion = {**body.model_dump(), "id": sc.new_id(caller.tenant_id).split(":")[1],
-                  "by_user": caller.user_id, "by_tenant": caller.tenant_id, "at": sc.now()}
-    return store.put_suggestion(REPO, TYPE, item, suggestion, step)
+    return answer
 
 
 @router.post("/{object_id}/share")
@@ -392,16 +322,7 @@ def propose(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     step's approver group. Out of order is refused; a tenant in no organisation skips
     the organisation step."""
     store, caller, _ = ctx
-    step = _step(body.group)
-    item, decision = sc.require(store, caller, REPO, TYPE, "share", object_id)
-    try:
-        number = moves.share(int(item["access_number"]), _type(), step,
-                             owner_has_organisation=bool(item.get("owner_organization_id")))
-    except moves.MoveRefused as exc:
-        raise sc.refused(exc) from exc
-    return _move(store, caller, item, decision, number, "share", tributary=step,
-                 sent_back=None, proposed_at=sc.now(),
-                 hands=sc.hands(item, "share", sc.hand_of(caller)))
+    return APPROVALS.propose(store, caller, object_id, _step(body.group))
 
 
 @router.post("/{object_id}/unshare")
@@ -409,13 +330,7 @@ def remove_access(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     """The owner group withdraws a proposal still waiting, or removes access from a step
     and every step after it."""
     store, caller, _ = ctx
-    step = _step(body.group)
-    item, decision = sc.require(store, caller, REPO, TYPE, "unshare", object_id)
-    try:
-        number = moves.unshare(int(item["access_number"]), _type(), step)
-    except moves.MoveRefused as exc:
-        raise sc.refused(exc) from exc
-    return _move(store, caller, item, decision, number, "unshare", tributary=step)
+    return APPROVALS.unshare(store, caller, object_id, _step(body.group))
 
 
 @router.put("/{object_id}/owner")
@@ -429,7 +344,7 @@ def change_owner(object_id: str, body: OwnerBody, ctx=Depends(context)) -> dict:
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
     number = int(item["access_number"])
-    saved = _write(store, {**item, "owner_group": group}, was=number)
+    saved = APPROVALS.write(store, {**item, "owner_group": group}, was=number)
     store.append(tr.record("change-owner", sc.ref(REPO, TYPE, object_id), caller, rule="allowed",
                            number=number, group=decision.group, to_group=group))
     return describe(saved)
@@ -463,18 +378,10 @@ def approve(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     step's group."""
     store, caller, _ = ctx
     step = _step(body.group)
-    item, decision = sc.require(store, caller, REPO, TYPE, "approve", object_id, tributary=step)
-    if sc.had_a_hand(item, caller):
-        raise sc.refuse_own("created, proposed or edited this since it was last approved")
+    item, decision = APPROVALS.proposal(store, caller, object_id, "approve", step)
     if moves.promotes(_repo(), _type(), step):
         return _promote(store, caller, item, decision, step)
-    try:
-        number = moves.approve(int(item["access_number"]), _type(), step)
-    except moves.MoveRefused as exc:
-        raise sc.refused(exc) from exc
-    return _move(store, caller, item, decision, number, "approve", tributary=step,
-                 approved_at=sc.now(), sent_back=None, taken_out=None,
-                 hands=sc.hands(item, "approve"))
+    return APPROVALS.approve(store, caller, item, decision, step)
 
 
 #: What a root term takes from the addition it was promoted from.
@@ -495,7 +402,7 @@ def _promote(store, caller: Caller, item: dict, decision, step: str) -> dict:
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
     root_id = sc.new_id(None)
-    _write(store, {**item, "access_number": moves.moved(was), "promoted_to": root_id}, was=was)
+    APPROVALS.write(store, {**item, "access_number": moves.moved(was), "promoted_to": root_id}, was=was)
     _, _, held = store.read(REPO, TYPE, item["object_id"])
     root = {
         **{k: item[k] for k in _CONTENT if k in item},
@@ -524,18 +431,7 @@ def decline(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dic
     """The step's approver group sends the term back, with a reason its owner group
     reads. It stops waiting there and keeps the reach it had."""
     store, caller, _ = ctx
-    step = _step(body.group)
-    item, decision = sc.require(store, caller, REPO, TYPE, "decline", object_id, tributary=step)
-    if sc.had_a_hand(item, caller):
-        raise sc.refuse_own("created, proposed or edited this since it was last approved")
-    try:
-        number = moves.decline(int(item["access_number"]), _type(), step)
-    except moves.MoveRefused as exc:
-        raise sc.refused(exc) from exc
-    sent_back = {"step": step, "reason": body.reason, "by_user": caller.user_id,
-                 "by_tenant": caller.tenant_id, "at": sc.now()}
-    return _move(store, caller, item, decision, number, "decline", tributary=step,
-                 reason=body.reason or None, sent_back=sent_back)
+    return APPROVALS.decline(store, caller, object_id, _step(body.group), body.reason)
 
 
 @router.post("/{object_id}/take-out")
@@ -543,21 +439,7 @@ def take_out(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> di
     """The step's approver group takes an approved term back out of its step, and every
     step after it. Its owner tenant is told."""
     store, caller, _ = ctx
-    step = _step(body.group)
-    item, decision = sc.require(store, caller, REPO, TYPE, "take-out", object_id, tributary=step)
-    try:
-        number = moves.take_out(int(item["access_number"]), _type(), step)
-    except moves.MoveRefused as exc:
-        raise sc.refused(exc) from exc
-    taken_out = {"step": step, "reason": body.reason, "by_user": caller.user_id,
-                 "by_tenant": caller.tenant_id, "at": sc.now()}
-    out = _move(store, caller, item, decision, number, "take-out", tributary=step,
-                reason=body.reason or None, taken_out=taken_out)
-    notifier = sc.notifier()
-    if notifier:
-        tr.notify_owner_taken_out(sc.ref(REPO, TYPE, object_id), step, caller, notifier,
-                                  reason=body.reason or None)
-    return out
+    return APPROVALS.take_out(store, caller, object_id, _step(body.group), body.reason)
 
 
 @router.post("/{object_id}/suggestions", status_code=201)
@@ -566,29 +448,12 @@ def suggest(object_id: str, body: TermBody, ctx=Depends(context)) -> dict:
     term is shared through; until then every reader sees the current text."""
     store, caller, _ = ctx
     item, _ = sc.require(store, caller, REPO, TYPE, "suggest", object_id)
-    step = sc.ROOT_DESK if in_root(item) else held_at(item)
+    step = sc.ROOT_DESK if in_root(item) else APPROVALS.held_at(item)
     if step is None:
         raise HTTPException(status_code=409, detail={
             "reason": "edits_go_live",
             "detail": "no step needing approval shares this term yet; its owner group edits it"})
-    return _hold(store, caller, item, body, step)
-
-
-def _author(s: dict) -> str:
-    return sc.hand(s.get("by_tenant"), s.get("by_user"))
-
-
-def _deciding(store, caller, object_id: str, suggestion_id: str):
-    """The held edit, once Porth's check lets *caller*'s group decide it and EMS's rule
-    lets *caller*: whoever made it never decides it (PORTH-786)."""
-    item, decision = sc.require(store, caller, REPO, TYPE, "decide-edit", object_id)
-    _, _, held = store.read(REPO, TYPE, object_id)
-    found = next((s for s in held if s["id"] == suggestion_id), None)
-    if found is None:
-        raise HTTPException(status_code=404, detail={"reason": "no_such_suggestion", "detail": ""})
-    if _author(found) == sc.hand_of(caller):
-        raise sc.refuse_own("made this edit")
-    return item, decision, found
+    return APPROVALS.hold(store, caller, item, body.model_dump(), step)
 
 
 @router.post("/{object_id}/suggestions/{suggestion_id}/accept")
@@ -596,15 +461,7 @@ def accept_suggestion(object_id: str, suggestion_id: str, ctx=Depends(context)) 
     """The deciding approver group accepts a held edit: the term takes the new text, and
     the old is kept in its history."""
     store, caller, _ = ctx
-    item, decision, s = _deciding(store, caller, object_id, suggestion_id)
-    number = int(item["access_number"])
-    saved = _write(store, {**with_history(item, s, s["by_user"]),
-                           "hands": sc.hands(item, "accept-edit", _author(s))}, was=number)
-    store.delete_suggestion(REPO, TYPE, object_id, s)
-    store.append(tr.record("accept-edit", sc.ref(REPO, TYPE, object_id), caller, rule="allowed",
-                           number=number, group=decision.group, tributary=decision.tributary,
-                           scope=decision.scope))
-    return describe(saved)
+    return APPROVALS.accept(store, caller, object_id, suggestion_id)
 
 
 @router.post("/{object_id}/suggestions/{suggestion_id}/reject")
@@ -613,11 +470,4 @@ def reject_suggestion(object_id: str, suggestion_id: str, body: ReasonBody,
     """The deciding approver group sends a held edit back, with a reason whoever made it
     reads."""
     store, caller, _ = ctx
-    item, decision, s = _deciding(store, caller, object_id, suggestion_id)
-    number = int(item["access_number"])
-    saved = _write(store, _returned(item, s, caller, body.reason), was=number)
-    store.delete_suggestion(REPO, TYPE, object_id, s)
-    store.append(tr.record("reject-edit", sc.ref(REPO, TYPE, object_id), caller, rule="allowed",
-                           number=number, group=decision.group, tributary=decision.tributary,
-                           scope=decision.scope, reason=body.reason or None))
-    return describe(saved)
+    return APPROVALS.reject(store, caller, object_id, suggestion_id, body.reason)

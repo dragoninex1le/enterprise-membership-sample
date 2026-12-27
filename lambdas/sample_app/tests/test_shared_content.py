@@ -156,6 +156,11 @@ def approves(step, scope, group):
     return approves_entry(approver_token(GLOSSARY, "term", step, scope), group)
 
 
+def approves_templates(step, scope, group):
+    return approves_entry(
+        approver_token("sample-app:invoice-templates", "template", step, scope), group)
+
+
 def _event(tenant, user, org="org-1", sharing=False, perms=(), groups=(), default="",
            approving=(), operator=False, owns_roots=()):
     ctx = {"tenant_id": tenant, "environment": "e-test", "user_id": user, "porth_user_id": user,
@@ -193,21 +198,67 @@ def apis(table, monkeypatch):
     return as_
 
 
-# ---- invoice templates (PORTH-780) -------------------------------------------------------
+# ---- invoice templates (PORTH-780), approved step by step (PORTH-790) --------------------
 
 
-def test_a_template_shared_with_the_organisation(apis):
+@pytest.fixture
+def desks(apis):
+    """acme and globex share org-1; initech is in org-2. globex's reviewers approve
+    templates proposed to org-1, and initech's curators those proposed to everyone."""
+    return {
+        "organisation": apis("globex", "o1", sharing=True, groups=("globex:reviewers",),
+                             approving=(approves_templates("organisation", "org-1", "globex:reviewers"),)),
+        "everyone": apis("initech", "e1", org="org-2", sharing=True, groups=("initech:curators",),
+                         approving=(approves_templates("everyone", "*", "initech:curators"),)),
+    }
+
+
+def _template(owner, **body):
+    return owner.post("/sample/templates", json={"name": "Standard", **body}).json()["object_id"]
+
+
+def _share(owner, desks, tid, *steps):
+    for step in steps:
+        proposed = owner.post(f"/sample/templates/{tid}/share", json={"group": step})
+        assert proposed.status_code == 200, proposed.text
+        approved = desks[step].post(f"/shared/templates/{tid}/approve", json={"group": step})
+        assert approved.status_code == 200, approved.text
+
+
+def _waiting(client):
+    return [(e["kind"], e["step"], e["template"]["name"])
+            for e in client.get("/shared/templates/desk").json()["waiting"]]
+
+
+def test_a_template_shared_with_the_organisation(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
-    tid = acme.post("/sample/templates", json={"name": "Standard", "payment_terms": "30 days"}).json()["object_id"]
+    tid = _template(acme, payment_terms="30 days")
     # Everyone before the organisation is out of order.
     out = acme.post(f"/sample/templates/{tid}/share", json={"group": "everyone"})
     assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
-    shared = acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).json()
-    assert shared["shared"] == ["organisation"] and shared["owner_group"] == "acme:tenant"
+    proposed = acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).json()
+    assert proposed["status"]["waiting"] == ["organisation"] and proposed["shared"] == []
 
+    # Proposed is not shared: readers have nothing until the approver group approves, and
+    # the approver group reads it, on its desk and not in its list of shared templates.
     globex = apis("globex", "u2", sharing=True, perms=TEMPLATES)
+    assert globex.get("/shared/templates").json() == []
+    assert globex.get(f"/shared/templates/{tid}").status_code == 404
+    assert _waiting(globex) == [] and _waiting(desks["everyone"]) == []
+    assert _waiting(desks["organisation"]) == [("proposal", "organisation", "Standard")]
+    assert desks["organisation"].get("/shared/templates").json() == []
+    assert desks["organisation"].get(f"/shared/templates/{tid}").json()["name"] == "Standard"
+    for who in (globex, desks["everyone"]):
+        assert who.post(f"/shared/templates/{tid}/approve",
+                        json={"group": "organisation"}).status_code in (403, 404)
+
+    shared = desks["organisation"].post(f"/shared/templates/{tid}/approve",
+                                        json={"group": "organisation"}).json()
+    assert shared["shared"] == ["organisation"] and shared["owner_group"] == "acme:tenant"
+    assert _waiting(desks["organisation"]) == []
     assert [t["object_id"] for t in globex.get("/shared/templates").json()] == [tid]
-    assert globex.get(f"/shared/templates/{tid}").json()["name"] == "Standard"
+    read = globex.get(f"/shared/templates/{tid}").json()
+    assert read["name"] == "Standard" and "hands" not in read and "returned" not in read
     assert apis("initech", "u3", org="org-2", sharing=True).get(f"/shared/templates/{tid}").status_code == 404
 
     # Copying needs the owner's say-so, and the reader's permission at the route.
@@ -226,11 +277,135 @@ def test_a_template_shared_with_the_organisation(apis):
     assert again.status_code == 403 and again.json()["detail"]["reason"] == "action_disabled_on_object"
 
     track = acme.get(f"/sample/templates/{tid}/track").json()
-    assert {r["act"] for r in track} >= {"share", "read-shared", "take-up"}
+    assert {r["act"] for r in track} >= {"share", "approve", "read-shared", "take-up"}
 
     acme.post(f"/sample/templates/{tid}/unshare", json={"group": "organisation"})
     assert globex.get(f"/shared/templates/{tid}").status_code == 404
     assert globex.get("/shared/templates").json() == []
+
+
+def test_a_template_sent_back_says_why_and_can_be_proposed_again(apis, desks):
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
+    back = desks["organisation"].post(f"/shared/templates/{tid}/decline",
+                                      json={"group": "organisation", "reason": "no VAT number"})
+    assert back.status_code == 200
+    status = acme.get(f"/sample/templates/{tid}").json()["status"]
+    assert status["waiting"] == [] and status["shared"] == []
+    assert status["sent_back"]["reason"] == "no VAT number" and status["sent_back"]["by_tenant"] == "globex"
+    # Nothing shares it, so the correction is live, and it is proposed again.
+    fixed = acme.put(f"/sample/templates/{tid}", json={"name": "With VAT"})
+    assert fixed.status_code == 200 and fixed.json()["name"] == "With VAT"
+    _share(acme, desks, tid, "organisation", "everyone")
+    assert [t["name"] for t in apis("initech", "u3", org="org-2", sharing=True)
+            .get("/shared/templates").json()] == ["With VAT"]
+    assert acme.get(f"/sample/templates/{tid}").json()["status"]["sent_back"] is None
+
+
+def test_an_edit_to_a_shared_template_waits_for_the_widest_step(apis, desks):
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    reader = apis("globex", "u2", sharing=True)
+    tid = _template(acme, footer="Old")
+    _share(acme, desks, tid, "organisation")
+
+    held = acme.put(f"/sample/templates/{tid}", json={"name": "Standard", "footer": "New"})
+    assert held.status_code == 202 and held.json()["step"] == "organisation"
+    assert reader.get(f"/shared/templates/{tid}").json()["footer"] == "Old"
+    (mine,) = acme.get("/sample/templates").json()
+    assert mine["footer"] == "Old" and [(h["footer"], h["mine"]) for h in mine["held"]] == [("New", True)]
+    assert _waiting(desks["organisation"]) == [("change", "organisation", "Standard")]
+
+    # Approved for everyone, the wider step decides what is held.
+    _share(acme, desks, tid, "everyone")
+    assert _waiting(desks["organisation"]) == []
+    (entry,) = desks["everyone"].get("/shared/templates/desk").json()["waiting"]
+    sid = entry["suggestion"]["id"]
+    assert desks["organisation"].post(
+        f"/shared/templates/{tid}/suggestions/{sid}/accept").status_code == 403
+    accepted = desks["everyone"].post(f"/shared/templates/{tid}/suggestions/{sid}/accept")
+    assert accepted.status_code == 200 and accepted.json()["footer"] == "New"
+    assert reader.get(f"/shared/templates/{tid}").json()["footer"] == "New"
+
+    # The next one is sent back with a reason, and nothing changes for readers.
+    acme.put(f"/sample/templates/{tid}", json={"name": "Standard", "footer": "Worse"})
+    (entry,) = desks["everyone"].get("/shared/templates/desk").json()["waiting"]
+    desks["everyone"].post(f"/shared/templates/{tid}/suggestions/{entry['suggestion']['id']}/reject",
+                           json={"reason": "wrong bank"})
+    now = acme.get(f"/sample/templates/{tid}").json()
+    assert now["footer"] == "New" and now["held"] == []
+    assert [(r["footer"], r["reason"]) for r in now["returned"]] == [("Worse", "wrong bank")]
+    # A logo upload is live at once, so there is none while edits are held.
+    logo = acme.get(f"/sample/templates/{tid}/logo-upload")
+    assert logo.status_code == 409 and logo.json()["detail"]["reason"] == "edits_are_held"
+
+
+def test_what_is_held_goes_back_when_the_template_is_no_longer_shared(apis, desks):
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    _share(acme, desks, tid, "organisation")
+    acme.put(f"/sample/templates/{tid}", json={"name": "Later"})
+    acme.post(f"/sample/templates/{tid}/unshare", json={"group": "organisation"})
+    now = acme.get(f"/sample/templates/{tid}").json()
+    assert now["name"] == "Standard" and now["held"] == []
+    assert [r["name"] for r in now["returned"]] == ["Later"]
+    assert _waiting(desks["organisation"]) == []
+
+
+def test_an_approver_group_takes_a_template_back_out(apis, desks):
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    _share(acme, desks, tid, "organisation", "everyone")
+    out = desks["organisation"].post(f"/shared/templates/{tid}/take-out",
+                                     json={"group": "organisation", "reason": "out of date"})
+    assert out.status_code == 200 and out.json()["shared"] == []
+    status = acme.get(f"/sample/templates/{tid}").json()["status"]
+    assert status["taken_out"]["step"] == "organisation" and status["taken_out"]["reason"] == "out of date"
+    assert apis("initech", "u3", org="org-2", sharing=True).get("/shared/templates").json() == []
+
+
+def test_nobody_decides_a_template_they_had_a_hand_in(apis, desks):
+    """Everyone approves here, the owner tenant's own people included: whoever created,
+    proposed or edited it still does not, and a colleague who did none of that does."""
+    everyone = "platform:app:sample-app:everyone"
+    approving = (approves_templates("organisation", "org-1", everyone),)
+
+    def person(user, sharing=False):
+        return apis("acme", user, sharing=sharing, perms=TEMPLATES, groups=(everyone,), approving=approving)
+
+    tid = _template(person("creator"))
+    person("editor").put(f"/sample/templates/{tid}", json={"name": "Standard", "footer": "x"})
+    person("licensor").put(f"/sample/templates/{tid}/conditions", json={"conditions": ["attribution"]})
+    person("proposer").post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
+    for user in ("creator", "editor", "licensor", "proposer"):
+        refused = person(user, sharing=True).post(f"/shared/templates/{tid}/approve",
+                                                  json={"group": "organisation"})
+        assert refused.status_code == 403 and refused.json()["detail"]["reason"] == sc.HAD_A_HAND, user
+        assert _waiting(person(user, sharing=True)) == []
+    assert person("colleague", sharing=True).post(
+        f"/shared/templates/{tid}/approve", json={"group": "organisation"}).status_code == 200
+    # Nor does whoever made a held edit accept it.
+    sid = person("editor").put(f"/sample/templates/{tid}", json={"name": "Again"}).json()["suggestion"]["id"]
+    own = person("editor", sharing=True).post(f"/shared/templates/{tid}/suggestions/{sid}/accept")
+    assert own.status_code == 403 and own.json()["detail"]["reason"] == sc.HAD_A_HAND
+    assert person("creator", sharing=True).post(
+        f"/shared/templates/{tid}/suggestions/{sid}/accept").json()["name"] == "Again"
+
+
+def test_a_template_shared_before_approval_was_needed_stays_shared(apis, desks, table):
+    """Its readers keep it; its next edit is held like any other."""
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    store = sc.SharedContentStore(table, "e-test")
+    item = store.get("invoice-templates", "template", tid)
+    was = int(item["access_number"])
+    store.put("invoice-templates", "template", {
+        **{k: v for k, v in item.items() if k != "hands"},
+        "access_number": layout.write(was, layout.SHARING.name, layout.wide("organisation"))}, expect=was)
+    reader = apis("globex", "u2", sharing=True)
+    assert [t["object_id"] for t in reader.get("/shared/templates").json()] == [tid]
+    assert acme.put(f"/sample/templates/{tid}", json={"name": "New"}).status_code == 202
+    assert _waiting(desks["organisation"]) == [("change", "organisation", "Standard")]
 
 
 def test_a_template_belongs_to_the_whole_tenant(apis):
@@ -249,12 +424,12 @@ def test_a_template_belongs_to_the_whole_tenant(apis):
     assert apis("globex", "u9", perms=TEMPLATES).get(f"/sample/templates/{tid}").status_code == 404
 
 
-def test_a_tenant_in_no_organisation_shares_with_everyone_directly(apis):
+def test_a_tenant_in_no_organisation_shares_with_everyone_directly(apis, desks):
     solo = apis("solo", "u1", org=None, perms=TEMPLATES)
     tid = solo.post("/sample/templates", json={"name": "Solo"}).json()["object_id"]
     refused = solo.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
     assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "no_organisation"
-    assert solo.post(f"/sample/templates/{tid}/share", json={"group": "everyone"}).json()["shared"] == ["everyone"]
+    _share(solo, desks, tid, "everyone")
     assert [t["object_id"] for t in apis("initech", "u3", org="org-2", sharing=True)
             .get("/shared/templates").json()] == [tid]
 
@@ -437,8 +612,8 @@ def test_two_approvals_at_once_make_one_root_term(people, table):
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
-        gl._write(store, {**stale, "access_number": moves.moved(int(stale["access_number"]))},
-                  was=int(stale["access_number"]))
+        gl.APPROVALS.write(store, {**stale, "access_number": moves.moved(int(stale["access_number"]))},
+                           was=int(stale["access_number"]))
     assert exc.value.detail["reason"] == "changed_meanwhile"
     roots = [i for i in table.scan()["Items"] if i["sk"] == sc.OBJECT and i["pk"].startswith("ENV#e-test#ROOT#")]
     assert len(roots) == 1

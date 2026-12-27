@@ -100,6 +100,22 @@
       "sort_order": 40
     },
     {
+      "key": "templates.appoint.organisation",
+      "display_name": "Set an organisation's invoice template approver group",
+      "category": "Invoice templates",
+      "admin_role": "platform-admin",
+      "sort_order": 50,
+      "description": "Choose which group approves invoice templates proposed to the whole organisation. A platform operator's, until Porth has an organisation administrator."
+    },
+    {
+      "key": "templates.appoint.everyone",
+      "display_name": "Set the invoice templates' every-tenant approver group",
+      "category": "Invoice templates",
+      "admin_role": "platform-admin",
+      "sort_order": 51,
+      "description": "Choose which group approves invoice templates proposed to every tenant."
+    },
+    {
       "key": "glossary.write",
       "display_name": "Write new glossary terms",
       "category": "Glossary",
@@ -157,6 +173,8 @@
         "templates.write",
         "templates.share",
         "templates.adopt",
+        "templates.appoint.organisation",
+        "templates.appoint.everyone",
         "glossary.write",
         "glossary.appoint.tenant",
         "glossary.appoint.organisation",
@@ -270,7 +288,9 @@
               "rights": [
                 "view",
                 "take-up"
-              ]
+              ],
+              "requires_approval": true,
+              "approver_permission": "templates.appoint.organisation"
             },
             {
               "group": "everyone",
@@ -278,7 +298,9 @@
               "rights": [
                 "view",
                 "take-up"
-              ]
+              ],
+              "requires_approval": true,
+              "approver_permission": "templates.appoint.everyone"
             }
           ]
         }
