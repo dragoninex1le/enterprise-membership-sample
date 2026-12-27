@@ -6,9 +6,10 @@
 // A tenant admin sets the tenant step for their own tenant, from its own groups.
 // A platform admin sets the organisation step (per organisation, a group in one of
 // its tenants) and the everyone step (a platform group, whose members can come from
-// any tenant: PORTH-787). At either they can also pick one of the groups the app keeps,
-// such as everyone in the organisation, so nobody maintains a list (PORTH-789). Porth
-// lists only the steps the signed-in person may set.
+// any tenant: PORTH-787). At either, and at the platform tenant's own step, they can also
+// pick one of the groups the app keeps, such as everyone in the organisation, so nobody
+// maintains a list (PORTH-789). Those are platform groups, so no other tenant's admin is
+// offered them. Porth lists only the steps the signed-in person may set.
 import { useCallback, useEffect, useState } from 'react'
 import { approverGroupsApi, type ApprovalStep, type ApproverGroup, type ApproverGroupsView } from '../api/approverGroups'
 import { groupsApi } from '../api/groups'
@@ -207,7 +208,7 @@ export default function ApproverGroupsPage() {
                     <select aria-label="Group" value={pick} onChange={e => setPicks(p => ({ ...p, [key(step)]: e.target.value }))} className={input}>
                       <option value="">{ownGroups.length ? 'Choose a group…' : 'Create a group under Groups first'}</option>
                       {created.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-                      {step.scope_kind === 'everyone' && kept.length > 0 && (
+                      {kept.length > 0 && (
                         <optgroup label="Kept by the app">
                           {kept.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                         </optgroup>
