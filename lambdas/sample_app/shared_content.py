@@ -3,15 +3,17 @@
 Two repositories, declared in deploy/sample-app/permissions.json:
 
 * **invoice-templates** (PORTH-780): each template is owned by its tenant's whole-tenant
-  group, so every user of the tenant owns it; it may be shared with the whole
-  organisation and then with everyone, and a reader may take up a copy when the owner
-  allows.
+  group, so every user of the tenant owns it; it may be shared into its organisation's
+  group and then into Everyone, and a reader may take up a copy when the owner allows.
 * **glossary** (PORTH-779): one shared root every tenant reads. A term is written as a
   private addition owned by its writer's default group (the whole-tenant group when they
-  are in none) and is proposed step by step: the whole tenant, the whole organisation,
-  then everyone. Each step waits for that step's approver group. Once a term is shared
+  are in none) and is proposed step by step: the whole tenant, its organisation's group,
+  then Everyone. Each step waits for that step's approver group. Once a term is shared
   through a step that needs approval, edits to it, its owner group's included, are held
   as suggestions for the approver group of the widest such step.
+
+The organisation's group and Everyone are EMS's own (tenant_groups.py, PORTH-789): Porth
+puts them in a person's session, and that is what lets them read what was shared there.
 
 This is a *facts* store: it reads one object's partition and hands Porth's check the
 facts. It never decides who may do what; :func:`porth_common.shared_content.storage.authorize`
@@ -44,8 +46,8 @@ Four indexes:
   row answers "everything my groups own"; ``…#GROUP#{group}`` on a live group row answers
   "everything shared with my group". Both begin with the tenant, so the tenant role is
   fenced on the index as on the table.
-* ``by-audience`` (``apk``/``ask``): the widest wide group an object is shared with, from
-  the fixed sharing bits: ``ENV#{env}#AUD#{repo}#{type}#everyone``, ``…#org#{org}`` or
+* ``by-audience`` (``apk``/``ask``): the widest step an object is shared through, from its
+  sharing bits: ``ENV#{env}#AUD#{repo}#{type}#everyone``, ``…#org#{org}`` or
   ``…#tenant#{tenant}``. How a reader finds what is shared with them; every object found
   that way is checked again before it is returned.
 * ``by-pending`` (``ppk``/``psk``): ``ENV#{env}#PENDING#{repo}#{type}#{tributary}#{scope}``
@@ -78,9 +80,9 @@ from typing import Any
 from boto3.dynamodb.conditions import Attr, Key
 
 from porth_common.models import group as groups
-from porth_common.shared_content import layout, moves
-from porth_common.shared_content.check import Caller, CheckSpec, ObjectFacts
-from porth_common.shared_content.declarations import WIDE, RepositoryDefinition
+from porth_common.shared_content import check, layout, moves
+from porth_common.shared_content.check import Caller, ObjectFacts
+from porth_common.shared_content.declarations import ObjectTypeDefinition, RepositoryDefinition
 from porth_common.shared_content.track import ObjectRef, TrackRecord
 
 TABLE_ENV = "SHARED_CONTENT_TABLE"
@@ -119,6 +121,10 @@ def repository(key: str) -> RepositoryDefinition:
     return repositories()[key]
 
 
+def declared(repo: str, object_type: str) -> ObjectTypeDefinition:
+    return repository(repo).object_type(object_type)
+
+
 def now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -153,16 +159,18 @@ class Changed(Exception):
     first). Nothing was written; read it again and decide on what is there now."""
 
 
-def scope_at(step: str, owner_tenant_id: str | None, owner_organization_id: str | None) -> str | None:
-    """Whose approver group decides at *step* for an object with this owner."""
-    return CheckSpec.scope_of(step, ObjectFacts(0, owner_tenant_id, owner_organization_id))
+def scope_at(object_type: ObjectTypeDefinition, step: str, owner_tenant_id: str | None,
+             owner_organization_id: str | None) -> str | None:
+    """Which of *step*'s groups an object with this owner goes to, and so whose approver
+    group decides: a tenant, an organisation, or the one for everyone."""
+    return check.scope_of(object_type.tributary(step).scope_kind, owner_tenant_id,
+                          owner_organization_id)
 
 
-def waiting_step(number: int) -> str | None:
-    """The wide step the object waits at. Steps follow one another (each declares the
-    one before it as ``after``), so at most one waits at a time; the narrowest is named."""
-    waiting = moves.shared_with(number)["pending"]
-    return next((g for g in WIDE if g in waiting), None)
+def waiting_step(number: int, object_type: ObjectTypeDefinition) -> str | None:
+    """The step the object waits at. Steps follow one another (each declares the one
+    before it as ``after``), so at most one waits at a time; the narrowest is named."""
+    return next(iter(moves.shared_with(number, object_type)["pending"]), None)
 
 
 class SharedContentStore:
@@ -191,17 +199,18 @@ class SharedContentStore:
 
     def audience_key(self, repo: str, object_type: str, number: int,
                      owner_tenant_id: str | None, owner_organization_id: str | None) -> str | None:
-        """The widest wide group the object is shared with, as the index key its readers
-        query. None while it is shared with no wide group."""
-        shared = moves.shared_with(number)["shared"]
-        base = f"ENV#{self.env}#AUD#{repo}#{object_type}"
-        if "everyone" in shared:
-            return f"{base}#everyone"
-        if "organisation" in shared and owner_organization_id:
-            return f"{base}#org#{owner_organization_id}"
-        if "tenant" in shared and owner_tenant_id:
-            return f"{base}#tenant#{owner_tenant_id}"
+        """Where readers look for the object: under the widest step it is shared through.
+        None while it is shared through none."""
+        steps = declared(repo, object_type)
+        for step in reversed(moves.shared_with(number, steps)["shared"]):
+            scope = scope_at(steps, step, owner_tenant_id, owner_organization_id)
+            if scope:
+                return self._audience(repo, object_type, steps.tributary(step).scope_kind, scope)
         return None
+
+    def _audience(self, repo: str, object_type: str, kind: str, scope: str) -> str:
+        where = {"everyone": "everyone", "organisation": f"org#{scope}", "tenant": f"tenant#{scope}"}
+        return f"ENV#{self.env}#AUD#{repo}#{object_type}#{where[kind]}"
 
     def pending_key(self, repo: str, object_type: str, tributary: str, scope: str) -> str:
         return f"ENV#{self.env}#PENDING#{repo}#{object_type}#{tributary}#{scope}"
@@ -285,8 +294,9 @@ class SharedContentStore:
                                      item.get("owner_organization_id"))
         if audience:
             row["apk"], row["ask"] = audience, object_id
-        step = waiting_step(number)
-        scope = scope_at(step, owner, item.get("owner_organization_id")) if step else None
+        steps = declared(repo, object_type)
+        step = waiting_step(number, steps)
+        scope = scope_at(steps, step, owner, item.get("owner_organization_id")) if step else None
         if step and scope:
             row["ppk"], row["psk"] = self.pending_key(repo, object_type, step, scope), object_id
         condition = (Attr("pk").not_exists() if expect is None
@@ -333,7 +343,8 @@ class SharedContentStore:
         if step == ROOT_DESK:
             scope = "*"
         else:
-            scope = scope_at(step, item.get("owner_tenant_id"), item.get("owner_organization_id"))
+            scope = scope_at(declared(repo, object_type), step, item.get("owner_tenant_id"),
+                             item.get("owner_organization_id"))
         row = {**_public(suggestion), "pk": self.partition(repo, object_type, object_id),
                "sk": f"SUGGESTION#{suggestion['at']}#{suggestion['id']}",
                "object_id": object_id, "step": step}
@@ -410,13 +421,16 @@ class SharedContentStore:
                                                     ("gsk", f"{repo}#{object_type}#"))]
 
     def audience(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
-        """Candidates shared with a wide group the caller is in: everyone's, their
-        organisation's and their tenant's. Not yet checked: the caller checks each."""
-        base = f"ENV#{self.env}#AUD#{repo}#{object_type}"
-        keys = [f"{base}#everyone", f"{base}#tenant#{caller.tenant_id}"]
-        if caller.organization_id:
-            keys.append(f"{base}#org#{caller.organization_id}")
-        return [_public(i) for k in keys for i in self._query(AUDIENCE_INDEX, "apk", k)]
+        """Candidates shared into the groups the caller is in: Everyone, an organisation's,
+        their tenant's. Not yet checked: the caller checks each. An object is filed under
+        its widest step, so everyone's is always looked at: somebody reached through a
+        narrower step finds it there too."""
+        steps = declared(repo, object_type)
+        receiving = check.receiving_groups(caller, repository(repo), steps)
+        keys = {self._audience(repo, object_type, "everyone", "")}
+        keys |= {self._audience(repo, object_type, steps.tributary(step).scope_kind, scope)
+                 for step, scopes in receiving.items() for scope in scopes}
+        return [_public(i) for k in sorted(keys) for i in self._query(AUDIENCE_INDEX, "apk", k)]
 
     def waiting(self, repo: str, object_type: str, tributary: str, scope: str) -> list[dict]:
         """Everything on one approver desk: objects waiting at the step, group rows
@@ -576,15 +590,15 @@ def describe(repo: str, object_type: str, item: dict) -> dict:
     """An object as the screens show it: its content plus where it sits, read from its
     access number by name."""
     number = int(item["access_number"])
-    declared = repository(repo).object_type(object_type)
-    where = moves.shared_with(number)
+    steps = declared(repo, object_type)
+    where = moves.shared_with(number, steps)
     enabled = layout.read(number, layout.OBJECT_ACCESS.name)
     return {
         **{k: v for k, v in item.items() if k != "access_number"},
         "shared": where["shared"],
         "waiting": where["pending"],
         "take_up_allowed": layout.has(enabled, layout.FLAG_TAKE_UP),
-        "conditions": declared.condition_names(layout.read(number, layout.CONDITIONS.name)),
+        "conditions": steps.condition_names(layout.read(number, layout.CONDITIONS.name)),
     }
 
 

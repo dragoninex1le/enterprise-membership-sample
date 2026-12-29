@@ -61,8 +61,8 @@ def _picture(d: SharingDirector, item: dict) -> str | None:
 
 @templates.get("")
 def shared_templates(ctx=Depends(context)) -> list[dict]:
-    """Templates other tenants share with the reader's organisation or with everyone,
-    each checked as a reader (an approver's view of one waiting at their step is the desk,
+    """Templates other tenants share into the reader's groups (their organisation's, or
+    Everyone), each checked as a reader (an approver's view of one waiting at their step is the desk,
     not this list). A template has no group rows (it is owned by the whole tenant and
     declares no tenant-groups tributary), so the indexed row is all the check needs."""
     store, caller, _ = ctx
@@ -152,7 +152,7 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
     }, expect=None)
     store.append(tr.record("take-up", sc.ref(T_REPO, T_TYPE, copy["object_id"]), caller,
                            rule="allowed", number=number, group=decision.group,
-                           tributary=decision.audience,
+                           tributary=decision.tributary,
                            source=sc.ref(T_REPO, T_TYPE, object_id)))
     return describe(copy)
 

@@ -91,7 +91,7 @@ export interface GlossaryMe {
   tenant_id: string
   user_id: string
   organization_id: string | null
-  /** Every group the caller is in, the implied whole tenant, organisation and everyone included. */
+  /** Every group the caller is in, their whole tenant and the groups EMS keeps included. */
   groups: string[]
   default_group: string
   may_write: boolean
@@ -122,9 +122,8 @@ export interface TermPermissions {
   group_rows: { group_id: string; rights: number; pending: boolean }[]
   you: {
     groups: string[]
-    /** A group, or an audience (the whole organisation, everyone) that is not a group. */
-    reach: { group?: string; audience?: string; rights: string[] }[]
-    actions: { action: string; step: Step | null; allowed: boolean; reason: string; detail: string; group: string | null; audience: string | null }[]
+    reach: { group: string; rights: string[] }[]
+    actions: { action: string; step: Step | null; allowed: boolean; reason: string; detail: string; group: string | null }[]
   }
 }
 

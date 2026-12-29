@@ -16,6 +16,7 @@ from moto import mock_aws
 from starlette.testclient import TestClient
 
 from porth_common.auth.sharing_marker import SHARING_CONTEXT_KEY
+from porth_common.models import group as groups_model
 from porth_common.models.approver_group import approver_token, approves_entry
 from porth_common.shared_content import conformance, layout
 
@@ -102,7 +103,10 @@ class _Mapped:
 
 
 @pytest.mark.parametrize("case", conformance.CASES, ids=lambda c: c.name)
-def test_ems_store_passes_porths_conformance_pack(case, table):
+def test_ems_store_passes_porths_conformance_pack(case, table, monkeypatch):
+    # The pack brings its own repositories, declared beside EMS's.
+    packs = {r.key: r for r in (conformance.REPOSITORY, conformance.TERMS)}
+    monkeypatch.setattr(sc, "repositories", lambda: packs)
     case.run(Target(table))
 
 
@@ -161,8 +165,19 @@ def approves_templates(step, scope, group):
         approver_token("sample-app:invoice-templates", "template", step, scope), group)
 
 
+def ems_group(step, org=""):
+    """One of the groups EMS keeps (tenant_groups.py), as a session names it."""
+    return groups_model.application("platform", "sample-app", groups_model.step_key(step, org))
+
+
+def _kept(org):
+    """The groups EMS puts a tenant of *org* in, so everyone in it."""
+    return (ems_group("everyone"), *((ems_group("organisation", org),) if org else ()))
+
+
 def _event(tenant, user, org="org-1", sharing=False, perms=(), groups=(), default="",
-           approving=(), operator=False, owns_roots=()):
+           approving=(), operator=False, owns_roots=(), kept=None):
+    groups = (*groups, *(_kept(org) if kept is None else kept))
     ctx = {"tenant_id": tenant, "environment": "e-test", "user_id": user, "porth_user_id": user,
            "organization_id": org or "", "permissions": ",".join(sorted(perms)),
            "groups": ",".join(groups), "default_group": default or f"{tenant}:tenant",
@@ -284,6 +299,46 @@ def test_a_template_shared_with_the_organisation(apis, desks):
     assert globex.get("/shared/templates").json() == []
 
 
+def test_who_reads_a_shared_template_is_who_is_in_the_group_it_was_shared_into(apis, desks):
+    """The groups are EMS's to fill (PORTH-789). Being in the organisation, or signed in,
+    gives nothing by itself; being in the group does, listed and opened alike."""
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    _share(acme, desks, tid, "organisation")
+
+    def reads(**who):
+        reader = apis(who.pop("tenant", "globex"), "u2", sharing=True, **who)
+        listed = [t["object_id"] for t in reader.get("/shared/templates").json()] == [tid]
+        opened = reader.get(f"/shared/templates/{tid}").status_code == 200
+        assert listed == opened
+        return opened
+
+    org, everyone = ems_group("organisation", "org-1"), ems_group("everyone")
+    assert reads() and reads(kept=(org,))
+    assert not reads(kept=()) and not reads(kept=(everyone,))
+    # Another organisation's group, or another application's, is not this one.
+    assert not reads(kept=(ems_group("organisation", "org-2"),))
+    assert not reads(kept=(groups_model.application("platform", "other-app", "organisation.org-1"),))
+
+    # Shared with everyone as well, it is found through either group.
+    _share(acme, desks, tid, "everyone")
+    assert reads(kept=(org,)) and reads(kept=(everyone,)) and not reads(kept=())
+    assert reads(tenant="initech", org="org-2") and reads(tenant="solo", org=None)
+
+
+def test_the_groups_ems_shares_into_approve_nothing(apis, desks):
+    """Everybody is in them, so an entry naming one as an approver group counts for nothing."""
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
+    group = ems_group("organisation", "org-1")
+    reader = apis("globex", "u2", sharing=True,
+                  approving=(approves_templates("organisation", "org-1", group),))
+    assert reader.get("/shared/templates/desk").json() == {"desks": [], "waiting": []}
+    assert reader.post(f"/shared/templates/{tid}/approve",
+                       json={"group": "organisation"}).status_code in (403, 404)
+
+
 def test_a_template_sent_back_says_why_and_can_be_proposed_again(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
@@ -365,13 +420,14 @@ def test_an_approver_group_takes_a_template_back_out(apis, desks):
 
 
 def test_nobody_decides_a_template_they_had_a_hand_in(apis, desks):
-    """Everyone approves here, the owner tenant's own people included: whoever created,
-    proposed or edited it still does not, and a colleague who did none of that does."""
-    everyone = "platform:app:sample-app:everyone"
-    approving = (approves_templates("organisation", "org-1", everyone),)
+    """A platform group approves for the organisation here, with people of the owner tenant
+    in it: whoever created, proposed or edited it still does not, and a member who did none
+    of that does."""
+    reviewers = "platform:template-reviewers"
+    approving = (approves_templates("organisation", "org-1", reviewers),)
 
     def person(user, sharing=False):
-        return apis("acme", user, sharing=sharing, perms=TEMPLATES, groups=(everyone,), approving=approving)
+        return apis("acme", user, sharing=sharing, perms=TEMPLATES, groups=(reviewers,), approving=approving)
 
     tid = _template(person("creator"))
     person("editor").put(f"/sample/templates/{tid}", json={"name": "Standard", "footer": "x"})
@@ -776,6 +832,13 @@ def test_a_terms_permissions_name_the_deciding_group(people):
     decided = {(a["action"], a["step"]): a for a in approver["you"]["actions"]}
     assert decided[("approve", "tenant")]["allowed"] and decided[("approve", "tenant")]["group"] == "acme:approvers"
     assert not decided[("edit", None)]["allowed"]
+    # Approved for the organisation, a reader sees which of EMS's groups reaches it.
+    p["a1"].post(f"/shared/glossary/{oid}/approve", json={"group": "tenant"})
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"})
+    p["o1"].post(f"/shared/glossary/{oid}/approve", json={"group": "organisation"})
+    reader = p["globex"].get(f"/shared/glossary/{oid}/permissions").json()
+    assert reader["you"]["reach"] == [{"group": ems_group("organisation", "org-1"),
+                                       "rights": ["view", "suggest"]}]
     me = p["a1"].get("/shared/glossary/me").json()
     assert [(d["tributary"], d["scope"], d["group"]) for d in me["desks"]] == [("tenant", "acme", "acme:approvers")]
     assert me["may_write"] is False

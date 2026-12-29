@@ -1,4 +1,4 @@
-// PORTH-766 — who approves each step of a shared repository, on Porth's
+// PORTH-766 — who approves what comes into each group of a shared repository, on Porth's
 // /approver-groups routes. An approver group is a tenant plus one of its groups;
 // its members approve from their own tenant. Nobody is appointed as a person.
 //
@@ -33,6 +33,8 @@ export interface ApproverGroup {
   group_id: string
   set_by: string
   set_at: string
+  /** The group its approval lets items into (PORTH-789). */
+  receiving_group: string
 }
 
 export interface RootOwner { repository_id: string; tenant_id: string; group_id: string; set_by: string; set_at: string }

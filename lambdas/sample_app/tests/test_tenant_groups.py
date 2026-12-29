@@ -14,6 +14,8 @@ import pytest
 import yaml
 
 from porth_common.app_groups import AppGroups, TenantFacts
+from porth_common.models.group import application, read_application
+from porth_common.shared_content.declarations import RepositoryDefinition
 
 from sample_app import tenant_groups as tg
 
@@ -26,15 +28,29 @@ def _tenant(tenant_id="acme", org="o1", tier="production", platform=False, org_n
 
 
 @pytest.mark.parametrize("tier", ["production", "staging", "development", "sandbox"])
-def test_a_tenant_is_with_everyone_its_organisation_and_its_type(tier):
+def test_a_tenant_is_with_everyone_and_its_organisation_whatever_its_type(tier):
     assert [(g.key, g.name) for g in tg.groups_of(_tenant(tier=tier))] == [
-        ("everyone", "Everyone"),
-        ("organisation.o1", "Everyone in Acme Group"),
-        (f"organisation.o1.{tier}", f"Acme Group: {tier} tenants")]
+        ("everyone", "Everyone"), ("organisation.o1", "Everyone in Acme Group")]
+
+
+def test_every_step_that_leads_to_a_group_has_one():
+    """What EMS shares into a group must reach somebody: each such step in the
+    declarations has its group in the rule, and the rule makes no group no step uses."""
+    doc = json.loads((ROOT / "deploy" / "sample-app" / "permissions.json").read_text())
+    steps = {t.group for r in doc["repositories"]
+             for o in RepositoryDefinition.model_validate(r).object_types
+             for t in o.tributaries if t.leads_to_kept_group}
+    made = {read_application(application("platform", tg.NAMESPACE, g.key)).step
+            for g in tg.groups_of(_tenant())}
+    assert made == steps == {"organisation", "everyone"}
 
 
 def test_the_platforms_own_tenant_is_only_with_everyone():
     assert [g.key for g in tg.groups_of(_tenant("platform", org="ops", platform=True))] == ["everyone"]
+
+
+def test_a_tenant_in_no_organisation_is_only_with_everyone():
+    assert [g.key for g in tg.groups_of(_tenant(org=""))] == ["everyone"]
 
 
 def test_an_organisation_with_no_name_is_shown_by_its_id():
@@ -73,8 +89,7 @@ def test_one_tenants_event_runs_the_rule_for_that_tenant():
     assert tg.handler(event, keep=_keep(porth)) == {"outcome": "set"}
     synced = [t for c in porth.calls if c["operation"] == "sync" for t in c["tenants"]]
     assert [t["tenant_id"] for t in synced] == ["globex"]
-    assert [g["key"] for g in synced[0]["groups"]] == [
-        "everyone", "organisation.o2", "organisation.o2.production"]
+    assert [g["key"] for g in synced[0]["groups"]] == ["everyone", "organisation.o2"]
 
 
 def test_another_environments_event_is_ignored():

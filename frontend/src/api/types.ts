@@ -267,16 +267,18 @@ export interface ClaimMappingConfig {
 // Groups (PORTH-763). A group is the only holder of rights on an object in a shared
 // repository; it never carries permissions. Ids are `{tenant}:{id}` for a tenant's own
 // groups, `{tenant}:tenant`, and `graveyard` in the platform tenant.
-// One implied group (the whole tenant) and the graveyard; the whole organisation and
-// everyone are audiences, not groups (Richard, 20 December 2026). An application's group
-// (PORTH-789) holds whole tenants and is kept by the application, nobody edits it, and it
-// owns nothing; EMS's are in lib/tenantGroups.ts.
+// One implied group (the whole tenant) and the graveyard. An application's group
+// (PORTH-789) holds whole tenants: the application makes it and keeps it, and objects are
+// shared into it. It owns nothing and approves nothing; EMS's are in lib/tenantGroups.ts.
 export type GroupKind = 'created' | 'tenant' | 'graveyard' | 'application'
 export interface Group {
   id: string; tenant_id: string; name: string; kind: GroupKind; built_in: boolean
   created_at?: string | null; updated_at?: string | null
-  /** On an application's group: the application that keeps it. */
+  /** On an application's group: the application that keeps it, the step that shares into
+   * it, and its organisation where the step has a group for each. */
   kept_by?: string | null
+  step?: string | null
+  organization_id?: string | null
 }
 /** Stored members only: the whole tenant is implied. `member_tenants` gives each member's
  * own tenant by user id: a platform group's members can be any tenant's (PORTH-787).

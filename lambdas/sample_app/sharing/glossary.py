@@ -13,8 +13,9 @@ tenant reads. Every route is here, on the sharing API.
    PORTH-766: the tenant's for the tenant step, the organisation's, then everyone's),
    which approves or declines. A decline clears that step's waiting flag; the term keeps
    the reach it had. A tenant in no organisation skips the organisation step.
-3. **Approved at a step**, the term reaches that wide group, whose users may view it and
-   suggest a change. From then on edits are held, the owner group's own included, for
+3. **Approved at a step**, the term reaches that step's group, whose users may view it
+   and suggest a change. The organisation's group and Everyone are EMS's own
+   (tenant_groups.py): who reads the term is who is in them (PORTH-789). From then on edits are held, the owner group's own included, for
    the approver group of the widest step the term is shared through; readers keep the
    approved text. That approver group may also take the term back out of its step, and
    every step after it.
@@ -27,7 +28,7 @@ tenant reads. Every route is here, on the sharing API.
    root's desk for the owner group, and nothing is approved, declined or taken out.
 
 Who may do what is Porth's check, on every request: the caller's groups (their own, the
-whole tenant, the organisation, everyone, and the approver groups the session carries),
+whole tenant, EMS's own groups, and the approver groups the session carries),
 then the term's own flags. No route here reads a permission except writing a new term.
 """
 
@@ -151,8 +152,8 @@ def _as_reader(caller: Caller) -> Caller:
 
 @router.get("")
 def read_glossary(ctx=Depends(context)) -> list[dict]:
-    """Every term shared with a wide group the reader is in: their tenant, their
-    organisation, everyone. Each checked as a reader (an approver's view of a term
+    """Every term shared with a group the reader is in: their tenant, their
+    organisation's, Everyone. Each checked as a reader (an approver's view of a term
     waiting at their step is the desk, not the glossary)."""
     store, caller, _ = ctx
     reader = _as_reader(caller)
@@ -232,7 +233,7 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
     facts = sc.facts_of(item, group_rows)
     number = facts.access_number
     enabled = layout.read(number, layout.OBJECT_ACCESS.name)
-    where = moves.shared_with(number)
+    where = moves.shared_with(number, _type())
     acts: list[tuple[str, str | None]] = [(f, None) for f in layout.OBJECT_FLAGS]
     acts += [(a, None) for a in check.OWNER_ACTS]
     for t in _type().tributaries:
@@ -245,7 +246,7 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
         prepared = check.prepare(caller, _repo(), TYPE, action, step)
         d = prepared if isinstance(prepared, check.Decision) else prepared.evaluate(facts)
         entry = {"action": action, "step": step, "allowed": d.allowed, "reason": d.reason,
-                 "detail": d.detail, "group": d.group, "audience": d.audience}
+                 "detail": d.detail, "group": d.group}
         if d.allowed and own and action in ("approve", "decline"):
             # Porth's check allows the group; EMS's own rule refuses the person.
             entry.update(allowed=False, reason=sc.HAD_A_HAND,
@@ -267,14 +268,15 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
         "steps": [{"group": t.group, "after": t.after, "rights": t.rights,
                    "requires_approval": t.requires_approval,
                    "shared": t.group in where["shared"], "waiting": t.group in where["pending"],
-                   "scope": sc.scope_at(t.group, facts.owner_tenant_id, facts.owner_organization_id)}
+                   "scope": sc.scope_at(_type(), t.group, facts.owner_tenant_id,
+                                        facts.owner_organization_id)}
                   for t in _type().tributaries],
         "group_rows": group_rows,
         "you": {
             "groups": sorted(check.groups_held(caller)),
-            "reach": [{**check.reached_through(g),
-                       "rights": [f for f, b in layout.OBJECT_FLAGS.items() if layout.has(r, b)]}
-                      for g, r in reach],
+            "reach": [{"group": r.group,
+                       "rights": [f for f, b in layout.OBJECT_FLAGS.items() if layout.has(r.rights, b)]}
+                      for r in reach],
             "actions": decisions,
         },
     }
@@ -359,7 +361,7 @@ def delete_term(object_id: str, ctx=Depends(context)) -> None:
     removes it from the shared glossary."""
     store, caller, _ = ctx
     item, decision = sc.require(store, caller, REPO, TYPE, "delete", object_id)
-    where = moves.shared_with(int(item["access_number"]))
+    where = moves.shared_with(int(item["access_number"]), _type())
     if not in_root(item) and (where["shared"] or where["pending"]):
         raise HTTPException(status_code=409, detail={
             "reason": "still_shared",

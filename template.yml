@@ -2176,12 +2176,13 @@ Resources:
 
   # ── EMS's own groups of tenants (PORTH-789) ───────────────────────────────
   #
-  # Everyone, everyone in an organisation, an organisation's tenants of one type: which
-  # there are is EMS's rule (lambdas/sample_app/tenant_groups.py), kept in Porth through
-  # its porth-{Environment}-app-groups function. Runs for one tenant when Porth says it
+  # Everyone, and everyone in each organisation: the groups invoice templates and glossary
+  # terms are shared into. Making and filling them is EMS's job (the rule is in
+  # lambdas/sample_app/tenant_groups.py); Porth stores them, through its
+  # porth-{Environment}-app-groups function. Runs for one tenant when Porth says it
   # changed, and for all of them every 15 minutes: that is the first fill, and the repair
   # for an event that never arrived. Until the Porth install has that function each run
-  # fails and says so; nothing else depends on it.
+  # fails and says so, and what is shared beyond a tenant reaches nobody new.
   TenantGroupsFunction:
     Type: AWS::Serverless::Function
     Properties:

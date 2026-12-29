@@ -138,9 +138,9 @@ def move_tenant(store: sc.SharedContentStore, tenant_id: str, old_org: str | Non
             # Already moved (delivery is at least once), or written since in the new
             # organisation: anything it now shares there or proposes is the new one's.
             return
-        number = int(item["access_number"])
-        after = moves.left_organisation(number)
-        before = moves.shared_with(number)
+        number, declared = int(item["access_number"]), sc.declared(repo, object_type)
+        after = moves.left_organisation(number, declared)
+        before = moves.shared_with(number, declared)
         saved = store.put(repo, object_type, {**item, "owner_organization_id": new_org,
                                               "access_number": after}, expect=number)
         counts["objects"] += 1
@@ -152,7 +152,6 @@ def move_tenant(store: sc.SharedContentStore, tenant_id: str, old_org: str | Non
                                rule="tenant_moved", number=after, tributary="organisation",
                                scope=old_org,
                                reason=f"tenant {tenant_id} moved from {old_org} to {new_org}"))
-        declared = sc.repository(repo).object_type(object_type)
         step = moves.edit_held_at(after, declared,
                                   has_group_rows=any(not r.get("pending") for r in rows))
         returned = store.rehome_suggestions(repo, object_type, saved, step)

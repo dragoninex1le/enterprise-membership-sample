@@ -1,18 +1,20 @@
-"""EMS's own groups of tenants (PORTH-789): what they are, and keeping them up to date.
+"""EMS's own groups (PORTH-789): who is in them, and keeping them up to date.
 
-Porth has no built-in "everyone" or "the whole organisation" group. It lets an application
-keep groups that hold whole tenants, so nobody maintains a list of people; which groups
-make sense is the application's to say, and :func:`groups_of` is where EMS says it:
+Creating these groups is EMS's job. Porth stores them, puts them in a person's session and
+shares an item into them; it creates none. :func:`groups_of` is where EMS says which there
+are:
 
 * **Everyone**: every tenant;
-* **Everyone in {organisation}**: that organisation's tenants;
-* **{organisation}: production tenants** (staging, development, sandbox): that
-  organisation's tenants of one type. The type is the one Porth records when a tenant is
-  made; Porth attaches no meaning to it.
+* **Everyone in {organisation}**: that organisation's tenants.
+
+They fill themselves: everyone in a tenant is in its groups, people who join later
+included, so nobody maintains a list. An invoice template or a glossary term is *shared
+into* them, through the steps deploy/sample-app/permissions.json declares. They own nothing
+and approve nothing: who approves what comes into each is a separate, small group of named
+people, set on the Approver groups page.
 
 The platform's own tenant is the operators', so it is in Everyone and in no organisation's
-group. An administrator can choose any of these as an approver group (Approver groups),
-and nobody edits them. They own nothing.
+group.
 
 One Lambda runs the rule: for one tenant when Porth says that tenant changed, and for
 every tenant on a schedule, which fills them the first time and repairs a missed event.
@@ -32,25 +34,17 @@ log = logging.getLogger(__name__)
 
 #: EMS's namespace, as in deploy/sample-app/permissions.json.
 NAMESPACE = "sample-app"
-EVERYONE = "everyone"
-
-
-def organisation_key(organization_id: str, tier: str | None = None) -> str:
-    """The key of an organisation's group, or of its tenants of one type. The Approver
-    groups page reads these back (frontend/src/lib/tenantGroups.ts)."""
-    return f"organisation.{organization_id}" + (f".{tier}" if tier else "")
+#: The steps EMS's items are shared through, as in the same file.
+EVERYONE, ORGANISATION = "everyone", "organisation"
 
 
 def groups_of(tenant: TenantFacts) -> list[AppGroup]:
     """The rule: the groups one tenant is in."""
-    found = [AppGroup(key=EVERYONE, name="Everyone")]
-    if tenant.is_platform or not tenant.organization_id:
-        return found
-    where = tenant.organization_name or tenant.organization_id
-    found.append(AppGroup(key=organisation_key(tenant.organization_id), name=f"Everyone in {where}"))
-    if tenant.tier:
-        found.append(AppGroup(key=organisation_key(tenant.organization_id, tenant.tier),
-                              name=f"{where}: {tenant.tier} tenants"))
+    found = [AppGroup.at(EVERYONE, "Everyone")]
+    if tenant.organization_id and not tenant.is_platform:
+        where = tenant.organization_name or tenant.organization_id
+        found.append(AppGroup.at(ORGANISATION, f"Everyone in {where}",
+                                 organisation=tenant.organization_id))
     return found
 
 
@@ -71,7 +65,6 @@ def handler(event: dict, context: Any = None, keep: AppGroups | None = None) -> 
                  (event.get("detail") or {}).get("tenant_id"), outcome)
         return {"outcome": outcome}
     done = keep.refresh()
-    log.info("ems.tenant_groups.refreshed tenants=%d changed=%d unsettled=%d removed=%d "
-             "still_approving=%d", done.tenants, done.changed, len(done.unsettled),
-             len(done.tidied.groups_removed), len(done.tidied.still_approving))
+    log.info("ems.tenant_groups.refreshed tenants=%d changed=%d unsettled=%d removed=%d ",
+             done.tenants, done.changed, len(done.unsettled), len(done.tidied.groups_removed))
     return {"tenants": done.tenants, "changed": done.changed}

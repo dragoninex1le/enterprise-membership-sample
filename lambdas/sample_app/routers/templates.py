@@ -7,12 +7,14 @@ group, these routes carry a permission (``templates.write`` to create, edit and 
 is also where the surface applies. Porth's repository check comes after it and consults no
 permission: the caller's groups, then the template's own flags.
 
-A template may be proposed to the whole organisation and then to everyone. Each step waits
-for that step's approver group (PORTH-790), which decides through the sharing API
-(``sample_app.sharing``); so do readers in other tenants, who get what those tributaries
-declare (view and take up) with no role for it in their own tenant. Once a step shares a
-template, edits to it are held for the approver group of the widest step. This router runs
-on the ordinary tenant role, which reaches this tenant's templates and nothing else.
+A template may be proposed to the whole organisation and then to everyone: each is a group
+EMS keeps (tenant_groups.py), and the template is shared into it. Each step waits for that
+step's approver group (PORTH-790), which decides through the sharing API
+(``sample_app.sharing``). Readers in other tenants use the sharing API too, and get what
+those tributaries declare (view and take up) with no role for it in their own tenant. Once
+a step shares a template, edits to it are held for the approver group of the widest step.
+This router runs on the ordinary tenant role, which reaches this tenant's templates and
+nothing else.
 
 What the owner decides alone, and at once: the template's conditions, whether copies may be
 taken, and taking the template back.

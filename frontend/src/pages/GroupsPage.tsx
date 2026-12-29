@@ -6,13 +6,20 @@
 // always about the signed-in admin's own tenant - the platform tenant for a
 // platform admin. A platform group (one made there, or the graveyard) can have
 // people from any tenant as its members, each acting from their own (PORTH-787).
+//
+// The platform admin also sees the groups EMS keeps (PORTH-789): Everyone, and everyone in
+// each organisation. Templates and terms are shared into them; each has its own approvers,
+// a separate group for each kind of item, set under Approver groups.
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { usePorthContext } from '../context/PorthContext'
+import { approverGroupsApi, type ApprovalStep, type ApproverGroupsView } from '../api/approverGroups'
 import { groupsApi } from '../api/groups'
 import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
 import { usersApi } from '../api/users'
 import { errorText } from '../api/shared'
+import { groupName } from '../components/Approval'
 import { NO_TENANT, TenantPicker, type PickedTenant } from '../components/TenantPicker'
 import { PLATFORM_TENANT_ID } from '../hooks/useManagedTenant'
 import type { Group, GroupKind, Organization, User, UserGroups } from '../api/types'
@@ -30,9 +37,9 @@ const KIND_MEANS: Record<GroupKind, string> = {
     + 'and a new object goes to it when its creator is in no group.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
     + 'people who look after them.',
-  application: 'Everyone in the tenants below is in it, people who join them later included. '
-    + 'The app keeps it up to date, so nobody edits it here. It can be chosen as an approver '
-    + 'group, and it owns nothing.',
+  application: 'Everyone in the tenants below is in it, people who join them later included, '
+    + 'and reads what is shared into it. The app keeps it up to date, so nobody edits it here. '
+    + 'It approves nothing and owns nothing.',
 }
 
 const PLATFORM_CREATED_MEANS = 'Its members are the people added to it here, from any tenant. '
@@ -67,6 +74,8 @@ export default function GroupsPage() {
   const [outsiders, setOutsiders] = useState<Record<string, User>>({})
   // An application's group: the tenants in it.
   const [holds, setHolds] = useState<Record<string, string[]>>({})
+  // Who approves what comes into each application's group.
+  const [approvals, setApprovals] = useState<ApproverGroupsView | null>(null)
   const [tenantNames, setTenantNames] = useState<Record<string, string>>({})
   const [orgs, setOrgs] = useState<Organization[]>([])
   const [from, setFrom] = useState<PickedTenant>(NO_TENANT)
@@ -121,11 +130,13 @@ export default function GroupsPage() {
       const all = await Promise.all(sorted.map(u => groupsApi.userGroups(tenantId, u.id)))
       setMemberships(Object.fromEntries(all.map(ug => [ug.user_id, ug])))
       if (isPlatform) {
-        const [details, kept, organisations] = await Promise.all([
+        const [details, kept, organisations, approving] = await Promise.all([
           Promise.all(gs.filter(g => hasMembers(g.kind)).map(g => groupsApi.get(tenantId, g.id))),
           Promise.all(gs.filter(g => g.kind === 'application').map(g => groupsApi.get(tenantId, g.id))),
           organizationsApi.list(),
+          approverGroupsApi.list().catch(e => { setError(errorText(e)); return null }),
         ])
+        setApprovals(approving)
         setRosters(Object.fromEntries(details.map(d => [d.group.id, d.member_tenants])))
         setHolds(Object.fromEntries(kept.map(d => [d.group.id, d.tenants ?? []])))
         setOrgs(organisations)
@@ -168,6 +179,17 @@ export default function GroupsPage() {
       .sort((a, b) => label(a).localeCompare(label(b)))
   }, [isPlatform, people, memberships, rosters, outsiders, tenantId])
   const wholeTenant = groups.find(g => g.kind === 'tenant')
+  const kept = groups.filter(g => g.kind === 'application')
+  /** The steps that share into the groups the app keeps, by kind of item. */
+  const itemSteps = useMemo(() => {
+    const kinds = new Map<string, ApprovalStep[]>()
+    for (const s of approvals?.tributaries ?? []) {
+      if (s.scope_kind === 'tenant') continue
+      const kind = `${s.repository_id}/${s.object_type}`
+      kinds.set(kind, [...(kinds.get(kind) ?? []), s])
+    }
+    return [...kinds.values()]
+  }, [approvals])
   const open = openId ? byId[openId] : undefined
 
   function openGroup(g: Group) {
@@ -249,6 +271,19 @@ export default function GroupsPage() {
     return <span className="text-gray-700">{n === 1 ? '1 person' : `${n} people`}</span>
   }
 
+  /** Who approves one kind of item before it comes into a group the app keeps. */
+  const approvedBy = (g: Group, steps: ApprovalStep[]) => {
+    const step = steps.find(s => s.tributary === g.step)
+    if (!step) return <span className="text-gray-400">not shared here</span>
+    const found = approvals?.approver_groups.find(a => a.repository_id === step.repository_id
+      && a.object_type === step.object_type && a.receiving_group === g.id)
+    if (!found) return <span className="text-amber-700">nobody yet</span>
+    const own = byId[found.group_id]
+    return own
+      ? <button className="text-indigo-700 hover:underline" onClick={e => { e.stopPropagation(); openGroup(own) }}>{own.name}</button>
+      : <span className="text-gray-700">{groupName(found.group_id)}</span>
+  }
+
   /** Who can be added to the open group: the picker's tenant for a platform group. */
   const addable = (g: Group) => {
     const already = new Set(membersOf(g.id).map(m => m.id))
@@ -268,8 +303,7 @@ export default function GroupsPage() {
       <p className="text-sm text-gray-500 mb-6 max-w-3xl">
         A group holds rights on objects in shared repositories, such as glossary terms. Groups never
         carry permissions: those stay on roles. These are the groups of <span className="font-mono">{tenantId}</span>.
-        {isPlatform && ' Their members can come from any tenant. The app keeps some itself, such as '
-          + 'everyone, or everyone in an organisation.'}
+        {isPlatform && ' Their members can come from any tenant.'}
       </p>
 
       {error && (
@@ -282,6 +316,41 @@ export default function GroupsPage() {
         </div>
       ) : (
         <>
+          {kept.length > 0 && (
+            <section className="mb-10">
+              <h2 className="text-lg font-semibold text-gray-900 mb-1">Groups items are shared into</h2>
+              <p className="text-sm text-gray-500 mb-4 max-w-3xl">
+                The app fills these itself, so nobody maintains a list. An item proposed to one is seen by its
+                approvers first, and by everybody in the group once they approve it. Where there is nobody yet,
+                items wait. Set them under <Link to="/admin/tenant/approver-groups" className="text-indigo-700 underline">Approver groups</Link>.
+              </p>
+              <table className="w-full text-sm border border-gray-200 rounded-lg overflow-hidden">
+                <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
+                  <tr>
+                    <th className="px-4 py-3">Group</th>
+                    <th className="px-4 py-3">Who is in it</th>
+                    {itemSteps.map(([s]) => (
+                      <th key={`${s.repository_id}/${s.object_type}`} className="px-4 py-3">{s.repository_name} approved by</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 bg-white">
+                  {kept.map(g => (
+                    <tr key={g.id} onClick={() => openGroup(g)}
+                      className={`cursor-pointer hover:bg-indigo-50 transition-colors ${openId === g.id ? 'bg-indigo-50' : ''}`}>
+                      <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
+                      <td className="px-4 py-3">{membersCell(g)}</td>
+                      {itemSteps.map(steps => (
+                        <td key={`${steps[0].repository_id}/${steps[0].object_type}`} className="px-4 py-3">{approvedBy(g, steps)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {kept.length > 0 && <h2 className="text-lg font-semibold text-gray-900 mb-3">Groups of people</h2>}
           <table className="w-full text-sm border border-gray-200 rounded-lg overflow-hidden mb-10">
             <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
               <tr>
@@ -292,7 +361,7 @@ export default function GroupsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 bg-white">
-              {groups.map(g => (
+              {groups.filter(g => g.kind !== 'application').map(g => (
                 <tr key={g.id} onClick={() => openGroup(g)}
                   className={`cursor-pointer hover:bg-indigo-50 transition-colors ${openId === g.id ? 'bg-indigo-50' : ''}`}>
                   <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
@@ -390,6 +459,20 @@ export default function GroupsPage() {
             <p className="text-sm text-gray-600">
               {isPlatform && open.kind === 'created' ? PLATFORM_CREATED_MEANS : KIND_MEANS[open.kind]}
             </p>
+
+            {open.kind === 'application' && itemSteps.length > 0 && (
+              <div>
+                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Who approves what comes in</h3>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                  {itemSteps.map(steps => (
+                    <div key={`${steps[0].repository_id}/${steps[0].object_type}`} className="contents">
+                      <dt className="text-gray-500">{steps[0].repository_name}</dt>
+                      <dd>{approvedBy(open, steps)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
 
             {open.kind === 'application' && (
               <div>
