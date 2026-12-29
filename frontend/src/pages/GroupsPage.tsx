@@ -133,7 +133,7 @@ export default function GroupsPage() {
         const [details, kept, organisations, approving] = await Promise.all([
           Promise.all(gs.filter(g => hasMembers(g.kind)).map(g => groupsApi.get(tenantId, g.id))),
           Promise.all(gs.filter(g => g.kind === 'application').map(g => groupsApi.get(tenantId, g.id))),
-          organizationsApi.list(),
+          organizationsApi.list().catch(e => { setError(errorText(e)); return [] }),
           approverGroupsApi.list().catch(e => { setError(errorText(e)); return null }),
         ])
         setApprovals(approving)
@@ -262,8 +262,12 @@ export default function GroupsPage() {
   }
 
   const membersCell = (g: Group) => {
+    // Not read, because a call failed: say so rather than count none.
+    if (g.kind === 'application' ? !holds[g.id] : isPlatform && hasMembers(g.kind) && !rosters[g.id]) {
+      return <span className="text-gray-400">not known</span>
+    }
     if (g.kind === 'application') {
-      const n = holds[g.id]?.length ?? 0
+      const n = holds[g.id].length
       return <span className="text-gray-700">everyone in {n === 1 ? '1 tenant' : `${n} tenants`}</span>
     }
     if (!hasMembers(g.kind)) return <span className="text-gray-400">implied</span>
@@ -274,7 +278,8 @@ export default function GroupsPage() {
   /** Who approves one kind of item before it comes into a group the app keeps. */
   const approvedBy = (g: Group, steps: ApprovalStep[]) => {
     const step = steps.find(s => s.tributary === g.step)
-    if (!step) return <span className="text-gray-400">not shared here</span>
+    // Porth lists only the steps whose approvers this person may set.
+    if (!step) return <span className="text-gray-400">not yours to set</span>
     const found = approvals?.approver_groups.find(a => a.repository_id === step.repository_id
       && a.object_type === step.object_type && a.receiving_group === g.id)
     if (!found) return <span className="text-amber-700">nobody yet</span>
@@ -477,7 +482,7 @@ export default function GroupsPage() {
             {open.kind === 'application' && (
               <div>
                 <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Tenants</h3>
-                {(holds[open.id] ?? []).length === 0 ? <p className="text-sm text-gray-500">None.</p> : (
+                {!holds[open.id]?.length ? <p className="text-sm text-gray-500">{holds[open.id] ? 'None.' : 'Not known.'}</p> : (
                   <ul className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
                     {holds[open.id].map(id => <li key={id} className="px-3 py-2 text-sm font-mono text-gray-700">{id}</li>)}
                   </ul>

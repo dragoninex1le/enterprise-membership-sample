@@ -53,10 +53,27 @@ test('each group says who is in it and who approves what comes in', async ({ pag
   await expect(page.getByRole('listitem').filter({ hasText: /^acme$/ })).toBeVisible()
 })
 
+test('a call that fails is not shown as a count of nobody', async ({ page }) => {
+  await mockPorth(page)
+  const orgs = /\/organizations\//
+  await page.route(orgs, route => route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"no organisations today"}' }))
+  await page.goto('/admin/tenant/groups')
+  await expect(page.getByText('no organisations today')).toBeVisible()
+  await expect(page.getByRole('row', { name: /Everyone in Acme Corp/ })).toContainText('everyone in 1 tenant')
+
+  await page.unroute(orgs)
+  await page.route(/\/groups\/platform\/[^/]+$/, route => route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"no groups today"}' }))
+  await page.reload()
+  await expect(page.getByText('no groups today')).toBeVisible()
+  await expect(page.getByRole('row', { name: /Everyone in Acme Corp/ })).toContainText('not known')
+})
+
 test('an organisation gets a platform group as its approvers, never one that fills itself', async ({ page }) => {
   const sent = await mockPorth(page)
   await page.goto('/admin/tenant/approver-groups')
   const form = page.locator('form').filter({ has: page.getByLabel('Organisation') }).first()
+  // Only an organisation with a group to share into is offered.
+  await expect(form.getByLabel('Organisation').getByRole('option')).toHaveText(['Choose…', DEFAULT_ORG.name])
   await form.getByLabel('Organisation').selectOption(DEFAULT_ORG.id)
   await expect(form.getByLabel('Approver group').getByRole('option'))
     .toHaveText(['Choose…', 'Template reviewers', 'A group in one of its tenants…'])

@@ -100,9 +100,13 @@ def test_another_environments_event_is_ignored():
     assert tg.handler(event, keep=_keep(porth)) == {"outcome": "ignored"} and porth.calls == []
 
 
-def test_the_schedule_runs_it_for_every_tenant_and_tidies():
+@pytest.mark.parametrize("source, detail_type", [
+    ("aws.events", "Scheduled Event"),
+    ("aws.cloudformation", "CloudFormation Stack Status Change"),
+])
+def test_the_schedule_and_a_deploy_run_it_for_every_tenant_and_tidy(source, detail_type):
     porth = _Porth([_tenant("acme"), _tenant("globex", org="o2")])
-    scheduled = {"detail-type": "Scheduled Event", "source": "aws.events", "detail": {}}
+    scheduled = {"detail-type": detail_type, "source": source, "detail": {}}
     assert tg.handler(scheduled, keep=_keep(porth)) == {"tenants": 2, "changed": 2}
     assert [c["operation"] for c in porth.calls] == ["tenants", "sync", "tidy"]
 
@@ -120,16 +124,39 @@ _Cfn.add_multi_constructor("!", lambda loader, suffix, node: (
     else loader.construct_mapping(node, deep=True)))
 
 
-def test_the_function_can_do_nothing_but_ask_porth():
+def _function():
     template = yaml.load((ROOT / "template.yml").read_text(), Loader=_Cfn)
-    properties = template["Resources"]["TenantGroupsFunction"]["Properties"]
+    return template["Resources"]["TenantGroupsFunction"]["Properties"]
+
+
+def test_it_runs_for_every_change_to_a_tenant_after_a_deploy_and_on_a_schedule():
+    """Until the groups are filled, what is shared beyond a tenant reaches nobody outside
+    it, so a deploy fills them at once and a missed event is repaired within the hour."""
+    events = {name: e["Properties"] for name, e in _function()["Events"].items()}
+    assert set(events) == {"TenantChanged", "Deployed", "EveryTenant"}
+    changed = events["TenantChanged"]
+    assert changed["EventBusName"] == "PorthEventBusName"
+    assert sorted(changed["Pattern"]["detail-type"]) == [
+        "tenant.created", "tenant.deleted", "tenant.moved", "tenant.reactivated",
+        "tenant.suspended", "tenant.updated"]
+    assert changed["Pattern"]["detail"]["environment"] == ["EnvironmentSlot"]
+
+    deployed = events["Deployed"]
+    assert "EventBusName" not in deployed  # CloudFormation's events are on the default bus
+    assert deployed["Pattern"] == {
+        "source": ["aws.cloudformation"], "detail-type": ["CloudFormation Stack Status Change"],
+        "detail": {"stack-id": ["AWS::StackId"],
+                   "status-details": {"status": ["CREATE_COMPLETE", "UPDATE_COMPLETE"]}}}
+    assert events["EveryTenant"]["Schedule"] == "rate(15 minutes)"
+
+
+def test_the_function_can_do_nothing_but_ask_porth():
+    properties = _function()
     (policy,) = properties["Policies"]
     (statement,) = policy["Statement"]
     assert statement["Action"] == "lambda:InvokeFunction"
     assert statement["Resource"].endswith(":function:porth-${PorthBranch}-app-groups")
     assert properties["Environment"]["Variables"]["PORTH_APP_GROUPS_FUNCTION"] == \
         "porth-${PorthBranch}-app-groups"
-    pattern = properties["Events"]["TenantChanged"]["Properties"]["Pattern"]
-    assert pattern["detail"]["environment"] == ["EnvironmentSlot"]
     assert tg.NAMESPACE == json.loads(
         (ROOT / "deploy" / "sample-app" / "permissions.json").read_text())["namespace"]

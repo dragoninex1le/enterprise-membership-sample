@@ -53,7 +53,7 @@ const path = (s: { repository_id: string; object_type: string; tributary: string
 export const approverGroupsApi = {
   list: () => apiClient.get<ApproverGroupsView>('/approver-groups/').then(r => r.data),
   set: (step: ApprovalStep, body: SetApproverGroup) =>
-    apiClient.put<ApproverGroup>(path(step), body).then(r => r.data),
+    apiClient.put<Omit<ApproverGroup, 'receiving_group'>>(path(step), body).then(r => r.data),
   clear: (step: ApprovalStep, scope?: string) =>
     apiClient.delete(path(step), { params: scope && step.scope_kind === 'organisation' ? { scope } : {} }),
 }

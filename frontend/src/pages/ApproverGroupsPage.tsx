@@ -67,7 +67,7 @@ function OrganisationStepForm({ orgs, platformGroups, platformTenant, onSet, bus
         <label className="text-xs text-gray-500">Organisation
           <select aria-label="Organisation" value={org} className={`${input} block`}
             onChange={e => { setPicked({ org: e.target.value, tenant: '' }); setChoice(''); setGroup('') }}>
-            <option value="">Choose…</option>
+            <option value="">{orgs.length ? 'Choose…' : 'No organisation has a group yet'}</option>
             {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select>
         </label>
@@ -103,6 +103,8 @@ export default function ApproverGroupsPage() {
   const [view, setView] = useState<ApproverGroupsView | null>(null)
   const [ownGroups, setOwnGroups] = useState<Group[]>([])
   const [orgs, setOrgs] = useState<Organization[]>([])
+  /** The organisations that have a group to share into: the platform's own has none. */
+  const [receiving, setReceiving] = useState<string[]>([])
   const [picks, setPicks] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -116,8 +118,11 @@ export default function ApproverGroupsPage() {
       if (v.tributaries.length) {
         // The caller's own tenant's groups: for a tenant step, and, where that tenant is
         // the platform's, the platform groups the other steps are chosen from. Only a
-        // created group approves; the ones that fill themselves never do.
-        setOwnGroups((await groupsApi.list(tenantId)).filter(g => g.kind === 'created'))
+        // created group approves; the ones that fill themselves never do, but they say
+        // which organisations have one to share into.
+        const all = await groupsApi.list(tenantId)
+        setOwnGroups(all.filter(g => g.kind === 'created'))
+        setReceiving(all.flatMap(g => (g.step === 'organisation' && g.organization_id ? [g.organization_id] : [])))
       }
       if (v.tributaries.some(t => t.scope_kind === 'organisation')) setOrgs(await organizationsApi.list())
     } catch (e) {
@@ -201,7 +206,7 @@ export default function ApproverGroupsPage() {
                     <button type="submit" className={primary} disabled={busy || !pick}>{current.length ? 'Replace' : 'Set'}</button>
                   </form>
                 ) : (
-                  <OrganisationStepForm orgs={orgs} platformGroups={ownGroups} platformTenant={tenantId} busy={busy}
+                  <OrganisationStepForm orgs={orgs.filter(o => receiving.includes(o.id))} platformGroups={ownGroups} platformTenant={tenantId} busy={busy}
                     onSet={body => void act(() => approverGroupsApi.set(step, body))} />
                 )}
               </div>

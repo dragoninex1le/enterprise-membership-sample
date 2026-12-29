@@ -606,6 +606,21 @@ def _to_everyone(p, title="Remittance advice", body="A note"):
     return oid, last.json()
 
 
+def test_a_term_a_reader_can_open_is_in_their_list(people, apis):
+    """Shared with its tenant and then its organisation, it is filed under the wider of the
+    two. A colleague reads it through their tenant, so they find it listed even while the
+    organisation's group doesn't hold their tenant yet."""
+    p = people
+    oid = _write(p)
+    for step, desk in (("tenant", "a1"), ("organisation", "o1")):
+        assert p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": step}).status_code == 200
+        assert p[desk].post(f"/shared/glossary/{oid}/approve", json={"group": step}).status_code == 200
+    for tenant, reads in (("acme", True), ("globex", False)):
+        reader = apis(tenant, "u9", sharing=True, kept=())
+        assert (reader.get(f"/shared/glossary/{oid}").status_code == 200) is reads
+        assert (_titles(reader) == ["Remittance advice"]) is reads
+
+
 def test_a_root_term_is_looked_after_by_the_roots_owner_group(people, apis, table):
     """PORTH-770: on a root term the owner group's edits go live, readers' suggestions
     wait on the root's desk for it, and nothing is approved, declined or taken out."""

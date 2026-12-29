@@ -423,11 +423,13 @@ class SharedContentStore:
     def audience(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
         """Candidates shared into the groups the caller is in: Everyone, an organisation's,
         their tenant's. Not yet checked: the caller checks each. An object is filed under
-        its widest step, so everyone's is always looked at: somebody reached through a
-        narrower step finds it there too."""
+        its widest step only, so everyone's and their organisation's are always looked at:
+        somebody reached through a narrower step, their own tenant's say, finds it there."""
         steps = declared(repo, object_type)
         receiving = check.receiving_groups(caller, repository(repo), steps)
         keys = {self._audience(repo, object_type, "everyone", "")}
+        if caller.organization_id:
+            keys.add(self._audience(repo, object_type, "organisation", caller.organization_id))
         keys |= {self._audience(repo, object_type, steps.tributary(step).scope_kind, scope)
                  for step, scopes in receiving.items() for scope in scopes}
         return [_public(i) for k in sorted(keys) for i in self._query(AUDIENCE_INDEX, "apk", k)]

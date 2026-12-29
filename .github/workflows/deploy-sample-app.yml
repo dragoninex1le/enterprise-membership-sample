@@ -332,6 +332,14 @@ jobs:
             exit 1
           fi
           echo "✅ Porth components present and healthy ($PORTH_STACK_NAME — $STACK_STATUS)"
+          # PORTH-789: templates and terms are shared into groups EMS keeps through a Porth
+          # function that 0.5.16 adds. On an older Porth they would reach nobody.
+          INSTALLED=$(scripts/installed-porth-version.sh "$PORTH_STACK_NAME")
+          if ! scripts/porth-version-at-least.sh 0.5.16 "$INSTALLED"; then
+            echo "::error::Porth $INSTALLED is installed and this needs 0.5.16 or later. Run porth-install.yml first."
+            exit 1
+          fi
+          echo "✅ Porth $INSTALLED"
 
       - name: Resolve Porth stack outputs (EMS)
         run: |

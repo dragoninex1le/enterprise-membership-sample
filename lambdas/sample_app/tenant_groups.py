@@ -17,7 +17,8 @@ The platform's own tenant is the operators', so it is in Everyone and in no orga
 group.
 
 One Lambda runs the rule: for one tenant when Porth says that tenant changed, and for
-every tenant on a schedule, which fills them the first time and repairs a missed event.
+every tenant as soon as a deploy of this stack finishes, which fills them the first time,
+and on a schedule, which repairs a missed event.
 It holds no data: Porth's function does the writing, and being allowed to invoke that
 function is the only thing this one can do.
 """
@@ -54,8 +55,8 @@ def keeper() -> AppGroups:
 
 
 def handler(event: dict, context: Any = None, keep: AppGroups | None = None) -> dict:
-    """A tenant event from Porth's bus, or the schedule. A failure is raised, so the event
-    is delivered again."""
+    """A tenant event from Porth's bus; anything else (the end of a deploy, the schedule)
+    is every tenant. A failure is raised, so the event is delivered again."""
     keep = keep or keeper()
     detail_type = event.get("detail-type", "")
     if detail_type.startswith("tenant."):
@@ -65,6 +66,6 @@ def handler(event: dict, context: Any = None, keep: AppGroups | None = None) -> 
                  (event.get("detail") or {}).get("tenant_id"), outcome)
         return {"outcome": outcome}
     done = keep.refresh()
-    log.info("ems.tenant_groups.refreshed tenants=%d changed=%d unsettled=%d removed=%d ",
+    log.info("ems.tenant_groups.refreshed tenants=%d changed=%d unsettled=%d removed=%d",
              done.tenants, done.changed, len(done.unsettled), len(done.tidied.groups_removed))
     return {"tenants": done.tenants, "changed": done.changed}

@@ -2180,9 +2180,10 @@ Resources:
   # terms are shared into. Making and filling them is EMS's job (the rule is in
   # lambdas/sample_app/tenant_groups.py); Porth stores them, through its
   # porth-{Environment}-app-groups function. Runs for one tenant when Porth says it
-  # changed, and for all of them every 15 minutes: that is the first fill, and the repair
-  # for an event that never arrived. Until the Porth install has that function each run
-  # fails and says so, and what is shared beyond a tenant reaches nobody new.
+  # changed; for all of them when a deploy of this stack finishes (the first fill, and a
+  # changed rule); and every 15 minutes, the repair for an event that never arrived. Until
+  # they are filled, what is shared beyond a tenant reaches nobody outside it, so the
+  # deploy refuses to run against a Porth without that function (before 0.5.16).
   TenantGroupsFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -2225,6 +2226,23 @@ Resources:
               detail:
                 environment:
                   - !Ref EnvironmentSlot
+        Deployed:
+          # CloudFormation says so itself, on the account's default bus, so the deploy
+          # needs no permission to invoke this function.
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source:
+                - aws.cloudformation
+              detail-type:
+                - CloudFormation Stack Status Change
+              detail:
+                stack-id:
+                  - !Ref AWS::StackId
+                status-details:
+                  status:
+                    - CREATE_COMPLETE
+                    - UPDATE_COMPLETE
         EveryTenant:
           Type: Schedule
           Properties:
