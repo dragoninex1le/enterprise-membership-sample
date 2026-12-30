@@ -8,13 +8,16 @@
 // people from any tenant as its members, each acting from their own (PORTH-787).
 //
 // Every group is in one list, and its kind says how people come to be in it:
-//   implied         the whole tenant. Being in the tenant is being in it; nobody made it.
+//   implied         the whole tenant, once for invoice templates and once for the glossary.
+//                   Being in the tenant is being in both; nobody made them.
 //   auto-populated  the groups EMS makes and fills with tenants (PORTH-789), which a
 //                   platform admin sees: for invoice templates and for the glossary, one
 //                   for everyone and one for each organisation. Items are shared into
 //                   those; who approves what comes in is set under Approver groups.
 //   created         made here, and people are added to it here. Only these are deleted
 //                   here: what the group owns goes to the group named to take over.
+// Opening any group lists the people in it: a created group's members, everyone in the
+// tenant for the whole tenant, and everyone in each of its tenants for an auto-populated one.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { usePorthContext } from '../context/PorthContext'
@@ -49,8 +52,7 @@ const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'graveyard'
 const KIND_MEANS: Record<GroupKind, string> = {
   created: 'Its members are the people added to it here.',
   tenant: 'Everyone in this tenant, because they are in the tenant: nobody made it or adds '
-    + 'people to it. It is each person\'s default group until one is set, '
-    + 'and a new object goes to it when its creator is in no group.',
+    + 'people to it. It owns its feature\'s items that belong to the whole tenant.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
     + 'people who look after them.',
   application: 'The app made it and fills it. Everyone in the tenants below is in it, people '
@@ -71,9 +73,30 @@ function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
 }
 
+const byName = (users: User[]) => [...users].sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
+
 const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500'
 const primary = 'px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed'
 const secondary = 'px-3 py-1.5 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50'
+
+const heading = 'text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2'
+
+/** The people of one tenant. Porth knows a person from their first sign-in on. */
+function PeopleList({ people }: { people: User[] }) {
+  if (people.length === 0) return <p className="text-sm text-gray-500">Nobody has signed in yet.</p>
+  return (
+    <ul className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+      {people.map(u => (
+        <li key={u.id} className="px-3 py-2">
+          <div className="text-sm text-gray-900 truncate">{nameOf(u)}</div>
+          <div className="text-xs text-gray-400 truncate">
+            {u.email}{u.status === 'suspended' && <span className="ml-2 text-amber-600">suspended</span>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 export default function GroupsPage() {
   const { currentUser } = usePorthContext()
@@ -88,6 +111,8 @@ export default function GroupsPage() {
   // lists them, and the people of the other tenants those members or the picker name.
   const [rosters, setRosters] = useState<Record<string, Record<string, string>>>({})
   const [outsiders, setOutsiders] = useState<Record<string, User>>({})
+  /** The people of each other tenant read so far; null where they could not be read. */
+  const [tenantPeople, setTenantPeople] = useState<Record<string, User[] | null>>({})
   // An application's group: the tenants in it.
   const [holds, setHolds] = useState<Record<string, string[]>>({})
   // Who approves what comes into each group.
@@ -119,20 +144,26 @@ export default function GroupsPage() {
     groupsApi.get(tenantId, groupId).then(d => setRosters(r => ({ ...r, [groupId]: d.member_tenants }))),
   [tenantId])
 
+  /** Another tenant's name and its people. One that can't be read is noted as such. */
+  const readTenant = useCallback(async (id: string) => {
+    try {
+      const tenant = await tenantsApi.find(id)
+      if (!tenant) throw new Error(`no tenant ${id}`)
+      const users = await usersApi.listByTenant(tenant.org_id, id)
+      setTenantNames(n => ({ ...n, [id]: tenant.display_name || id }))
+      setOutsiders(o => ({ ...o, ...Object.fromEntries(users.map(u => [u.id, u])) }))
+      setTenantPeople(t => ({ ...t, [id]: byName(users) }))
+    } catch {
+      setTenantPeople(t => ({ ...t, [id]: null }))
+    }
+  }, [])
+
   /** Who the members from other tenants are. A tenant that can't be read leaves its people
    * shown by id, never missing. */
   const nameOutsiders = useCallback(async (found: Record<string, string>[]) => {
     const others = [...new Set(found.flatMap(r => Object.values(r)))].filter(t => t !== tenantId)
-    await Promise.all(others.map(async id => {
-      try {
-        const tenant = await tenantsApi.find(id)
-        if (!tenant) return
-        const users = await usersApi.listByTenant(tenant.org_id, id)
-        setTenantNames(n => ({ ...n, [id]: tenant.display_name || id }))
-        setOutsiders(o => ({ ...o, ...Object.fromEntries(users.map(u => [u.id, u])) }))
-      } catch { /* shown by id */ }
-    }))
-  }, [tenantId])
+    await Promise.all(others.map(readTenant))
+  }, [tenantId, readTenant])
 
   const load = useCallback(async () => {
     if (!self) return
@@ -146,7 +177,7 @@ export default function GroupsPage() {
       ])
       setGroups(gs)
       setApprovals(approving)
-      const sorted = [...us].sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
+      const sorted = byName(us)
       setPeople(sorted)
       const all = await Promise.all(sorted.map(u => groupsApi.userGroups(tenantId, u.id)))
       setMemberships(Object.fromEntries(all.map(ug => [ug.user_id, ug])))
@@ -177,9 +208,7 @@ export default function GroupsPage() {
     setPick('')
     if (from.tenant) {
       usersApi.listByTenant(from.org, from.tenant)
-        .then(us => {
-          if (current) setCandidates([...us].sort((a, b) => nameOf(a).localeCompare(nameOf(b))))
-        })
+        .then(us => { if (current) setCandidates(byName(us)) })
         .catch(e => { if (current) setPanelError(errorText(e)) })
     }
     return () => { current = false }
@@ -197,10 +226,19 @@ export default function GroupsPage() {
       .map(([id, home]) => ({ id, tenantId: home, user: own[id] ?? outsiders[id] }))
       .sort((a, b) => label(a).localeCompare(label(b)))
   }, [isPlatform, people, memberships, rosters, outsiders, tenantId])
-  const wholeTenant = groups.find(g => g.kind === 'tenant')
+  // The whole tenant with no feature named: a choice below, not a group of its own. An item
+  // given to it goes to its feature's.
+  const wholeTenant = groups.find(g => g.kind === 'tenant' && !g.repository_id)
   const listed = useMemo(
-    () => [...groups].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)), [groups])
+    () => groups.filter(g => g.kind !== 'tenant' || g.repository_id)
+      .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)), [groups])
   const open = openId ? byId[openId] : undefined
+  /** The open auto-populated group's tenants, each with everyone in it. */
+  const inTenants = open?.kind !== 'application' ? undefined : holds[open.id]?.map(id => ({
+    id,
+    name: id === tenantId ? 'Platform tenant' : tenantNames[id] ?? id,
+    people: id === tenantId ? people : tenantPeople[id],
+  }))
   /** How items come into the open group. Porth lists only the steps this person may set. */
   const waysIn = open ? (approvals?.tributaries ?? []).filter(s => leadsTo(s, open)) : []
 
@@ -209,9 +247,9 @@ export default function GroupsPage() {
     ...approvals.approver_groups.filter(a => a.group_id === open.id).map(a => {
       const kind = approvals.tributaries.find(s => s.repository_id === a.repository_id && s.object_type === a.object_type)
       const into = byId[a.receiving_group]
-      // The name of one of the app's groups says what comes into it.
+      // The name of a feature's group says what comes into it.
       return `approves what comes into ${into?.name ?? groupName(a.receiving_group)}`
-        + (into?.kind === 'application' ? '' : ` (${kind?.repository_name ?? a.object_type})`)
+        + (into ? '' : ` (${kind?.repository_name ?? a.object_type})`)
     }),
     ...approvals.roots.filter(r => r.owner?.group_id === open.id).map(r => `owns the shared root of ${r.repository_name}`),
   ]
@@ -228,6 +266,18 @@ export default function GroupsPage() {
     setFrom(NO_TENANT)
     setDeleting(false)
     setPanelError(null)
+    if (g.kind === 'application') void readPeople(g.id)
+  }
+
+  /** Who is in an auto-populated group now: its tenants, then the people of each. */
+  async function readPeople(groupId: string) {
+    try {
+      const { tenants = [] } = await groupsApi.get(tenantId, groupId)
+      setHolds(h => ({ ...h, [groupId]: tenants }))
+      await Promise.all(tenants.filter(id => id !== tenantId).map(readTenant))
+    } catch (e) {
+      setPanelError(errorText(e))
+    }
   }
 
   async function act(fn: () => Promise<unknown>) {
@@ -346,7 +396,7 @@ export default function GroupsPage() {
       </p>
       <dl className="text-sm text-gray-500 mb-6 max-w-3xl grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
         <dt className="font-medium text-gray-700">Implied</dt>
-        <dd>The whole tenant. Being in the tenant puts a person in it.</dd>
+        <dd>The whole tenant, for each feature. Being in the tenant puts a person in it.</dd>
         {isPlatform && <>
           <dt className="font-medium text-gray-700">Auto-populated</dt>
           <dd>Made by the app, which adds and removes the people.</dd>
@@ -394,8 +444,8 @@ export default function GroupsPage() {
           <h2 className="text-lg font-semibold text-gray-900 mb-1">People</h2>
           <p className="text-sm text-gray-500 mb-4 max-w-3xl">
             {isPlatform && 'The people of the platform tenant itself. '}
-            A person's default group owns the objects they create. It can be the whole tenant or a
-            group they are in.
+            A person's default group owns the glossary terms they write. It can be the whole tenant
+            or a group they are in.
           </p>
           {people.length === 0 ? (
             <p className="text-gray-500 text-sm">No people in this tenant yet.</p>
@@ -473,9 +523,9 @@ export default function GroupsPage() {
               {isPlatform && open.kind === 'created' ? PLATFORM_CREATED_MEANS : KIND_MEANS[open.kind]}
             </p>
 
-            {open.kind === 'application' && waysIn.length > 0 && (
+            {waysIn.length > 0 && (
               <div>
-                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Who approves what comes in</h3>
+                <h3 className={heading}>Who approves what comes in</h3>
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
                   {waysIn.map(step => (
                     <div key={`${step.repository_id}/${step.object_type}`} className="contents">
@@ -490,14 +540,29 @@ export default function GroupsPage() {
               </div>
             )}
 
-            {open.kind === 'application' && (
+            {open.kind === 'tenant' && (
               <div>
-                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Tenants</h3>
-                {!holds[open.id]?.length ? <p className="text-sm text-gray-500">{holds[open.id] ? 'None.' : 'Not known.'}</p> : (
-                  <ul className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
-                    {holds[open.id].map(id => <li key={id} className="px-3 py-2 text-sm font-mono text-gray-700">{id}</li>)}
-                  </ul>
-                )}
+                <h3 className={heading}>People ({people.length})</h3>
+                <PeopleList people={people} />
+              </div>
+            )}
+
+            {open.kind === 'application' && (
+              <div className="space-y-4">
+                <h3 className={heading}>People{inTenants && inTenants.every(t => t.people) &&
+                  ` (${inTenants.reduce((n, t) => n + (t.people?.length ?? 0), 0)})`}</h3>
+                {!inTenants?.length && <p className="text-sm text-gray-500">{inTenants ? 'No tenant is in it.' : 'Not known.'}</p>}
+                {inTenants?.map(t => (
+                  <section key={t.id} aria-label={t.name}>
+                    <h4 className="text-sm font-medium text-gray-700 mb-1">
+                      {t.name}{t.people && <span className="font-normal text-gray-400"> ({t.people.length})</span>}
+                      {t.name !== t.id && <span className="ml-2 font-mono font-normal text-xs text-gray-400">{t.id}</span>}
+                    </h4>
+                    {t.people ? <PeopleList people={t.people} />
+                      : t.people === null ? <p className="text-sm text-amber-700">Its people couldn't be read.</p>
+                        : <p className="text-sm text-gray-400">Loading…</p>}
+                  </section>
+                ))}
               </div>
             )}
 
@@ -514,7 +579,7 @@ export default function GroupsPage() {
 
             {hasMembers(open.kind) && (
               <div>
-                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Members</h3>
+                <h3 className={heading}>Members</h3>
                 {membersOf(open.id).length === 0 ? (
                   <p className="text-sm text-gray-500">Nobody yet.</p>
                 ) : (
@@ -562,7 +627,7 @@ export default function GroupsPage() {
 
             {open.kind === 'created' && (
               <div>
-                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Delete</h3>
+                <h3 className={heading}>Delete</h3>
                 {!deleting ? (
                   <button disabled={busy} className="px-3 py-1.5 text-sm text-red-700 border border-red-300 rounded-lg hover:bg-red-50 disabled:opacity-50"
                     onClick={() => { setDeleting(true); setSuccessor(successors[0]?.id ?? ''); setPanelError(null) }}>

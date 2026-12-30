@@ -257,6 +257,7 @@
     {
       "key": "invoice-templates",
       "display_name": "Invoice templates",
+      "whole_tenant": "Invoice templates: whole tenant",
       "shape": "root-per-tenant",
       "object_types": [
         {
@@ -314,6 +315,7 @@
     {
       "key": "glossary",
       "display_name": "Glossary",
+      "whole_tenant": "Glossary: whole tenant",
       "shape": "shared-root",
       "object_types": [
         {

@@ -28,7 +28,7 @@ export interface ApprovalStep {
 
 /** Whether *step* is how items come into *group*. */
 export const leadsTo = (step: ApprovalStep, group: Group): boolean =>
-  step.tributary === 'tenant' ? group.kind === 'tenant'
+  step.tributary === 'tenant' ? group.kind === 'tenant' && group.repository_id === step.repository_id
     : group.kind === 'application' && group.step === step.into
       && group.kept_by === step.repository_id.split(':')[0]
 

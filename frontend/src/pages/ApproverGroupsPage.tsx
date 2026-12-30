@@ -3,7 +3,8 @@
 //
 // The groups are the ones items are shared into. For a platform admin: the everyone group
 // and each organisation's, of invoice templates and of the glossary separately (PORTH-789).
-// For a tenant admin: their whole tenant. Porth asks for the
+// For a tenant admin: the glossary's whole tenant group (a template is the whole tenant's
+// from the start, so nothing is shared into its one). Porth asks for the
 // step that leads to a group and, for an organisation's, which organisation; the picked
 // group says both, so nobody is asked for them here.
 //

@@ -17,7 +17,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 from pydantic import BaseModel, Field
 
-from porth_common.models import group as groups
 from porth_common.shared_content import check, moves
 from porth_common.shared_content import track as tr
 
@@ -146,7 +145,8 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
     copy = store.put(T_REPO, T_TYPE, {
         **content, "object_id": sc.new_id(caller.tenant_id), "owner_tenant_id": caller.tenant_id,
         "owner_organization_id": caller.organization_id,
-        "owner_group": groups.whole_tenant(caller.tenant_id), "created_by": caller.user_id,
+        "owner_group": sc.repository(T_REPO).whole_tenant_group(caller.tenant_id),
+        "created_by": caller.user_id,
         "created_at": sc.now(), "source": object_id, "access_number": number,
         "hands": [sc.hand_of(caller)],
     }, expect=None)

@@ -7,6 +7,9 @@ are. Each feature, invoice templates and the glossary, has its own:
 * **{feature}: everyone**: every tenant;
 * **{feature}: everyone in {organisation}**: that organisation's tenants.
 
+Each feature's whole-tenant group is not made here: permissions.json names it
+(`whole_tenant`), and everyone in the tenant is in it because they are in the tenant.
+
 They fill themselves: everyone in a tenant is in its groups, people who join later
 included, so nobody maintains a list. An invoice template or a glossary term is *shared
 into* its feature's groups, through the steps deploy/sample-app/permissions.json declares:

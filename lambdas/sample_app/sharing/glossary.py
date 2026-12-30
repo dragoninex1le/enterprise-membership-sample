@@ -178,8 +178,8 @@ def me(ctx=Depends(context)) -> dict:
     return {
         "tenant_id": caller.tenant_id, "user_id": caller.user_id,
         "organization_id": caller.organization_id,
-        "groups": sorted(check.groups_held(caller)),
-        "default_group": caller.default_group,
+        "groups": sorted(check.groups_held(caller, _repo())),
+        "default_group": sc.owner_group(REPO, caller.default_group, caller.tenant_id),
         "may_write": bool(check.may_create(caller, _repo(), TYPE)),
         "desks": [asdict(d) for d in check.desks(caller, _repo())],
         "owns_root": _repo().id in caller.owns_roots,
@@ -273,7 +273,7 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
                   for t in _type().tributaries],
         "group_rows": group_rows,
         "you": {
-            "groups": sorted(check.groups_held(caller)),
+            "groups": sorted(check.groups_held(caller, _repo())),
             "reach": [{"group": r.group,
                        "rights": [f for f, b in layout.OBJECT_FLAGS.items() if layout.has(r.rights, b)]}
                       for r in reach],
@@ -342,7 +342,7 @@ def change_owner(object_id: str, body: OwnerBody, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
     item, decision = sc.require(store, caller, REPO, TYPE, "change-owner", object_id)
     try:
-        group = moves.change_owner(item.get("owner_tenant_id"), body.group_id)
+        group = moves.change_owner(item.get("owner_tenant_id"), body.group_id, _repo())
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
     number = int(item["access_number"])

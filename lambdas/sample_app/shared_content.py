@@ -12,9 +12,10 @@ Two repositories, declared in deploy/sample-app/permissions.json:
   through a step that needs approval, edits to it, its owner group's included, are held
   as suggestions for the approver group of the widest such step.
 
-Those groups are EMS's own (tenant_groups.py, PORTH-789), and each repository has its own
-set. Porth puts them in a person's session, and that is what lets them read what was shared
-there.
+The organisation's group and everyone's are EMS's own (tenant_groups.py, PORTH-789), and
+each repository has its own set. Porth puts them in a person's session, and that is what
+lets them read what was shared there. Each repository has a whole-tenant group of its own
+too, which its declaration names; everyone in the tenant is in it.
 
 This is a *facts* store: it reads one object's partition and hands Porth's check the
 facts. It never decides who may do what; :func:`porth_common.shared_content.storage.authorize`
@@ -46,7 +47,8 @@ Four indexes:
 * ``by-group`` (``gpk``/``gsk``): ``ENV#{env}#TENANT#{tenant}#OWNER#{group}`` on an object
   row answers "everything my groups own"; ``…#GROUP#{group}`` on a live group row answers
   "everything shared with my group". Both begin with the tenant, so the tenant role is
-  fenced on the index as on the table.
+  fenced on the index as on the table. ``{group}`` is ``{tenant}:tenant`` for the whole
+  tenant's, in either repository.
 * ``by-audience`` (``apk``/``ask``): the widest step an object is shared through, from its
   sharing bits: ``ENV#{env}#AUD#{repo}#{type}#everyone``, ``…#org#{org}`` or
   ``…#tenant#{tenant}``. How a reader finds what is shared with them; every object found
@@ -155,6 +157,24 @@ def _public(item: dict) -> dict:
     return {k: v for k, v in item.items() if k not in _KEYS}
 
 
+def owner_group(repo: str, group_id: str | None, tenant_id: str | None) -> str | None:
+    """*group_id* as the owner of an object in *repo*. Each repository has a whole-tenant
+    group of its own (PORTH-789); a person's default group, a deleted group's successor and a
+    row written before that name the tenant's."""
+    if not group_id or tenant_id is None:
+        return group_id
+    return repository(repo).owner_group(group_id, tenant_id)
+
+
+def _object(row: dict) -> dict:
+    """An object row as the app reads it."""
+    item = _public(row)
+    if item.get("owner_group") and item.get("repository"):
+        item["owner_group"] = owner_group(
+            item["repository"], item["owner_group"], item.get("owner_tenant_id"))
+    return item
+
+
 class Changed(Exception):
     """The object changed after the act was decided on it (another decision landed
     first). Nothing was written; read it again and decide on what is there now."""
@@ -193,6 +213,10 @@ class SharedContentStore:
         return f"{base}#REPO#{repo}#OBJ#{object_type}#{object_id}"
 
     def owner_key(self, tenant_id: str, group_id: str) -> str:
+        """Where the objects a group owns are filed. What the whole tenant owns is under one
+        key whichever repository's group owns it: the sort key begins with the repository."""
+        if groups.kind_of(group_id, tenant_id) == "tenant":
+            group_id = groups.whole_tenant(tenant_id)
         return f"ENV#{self.env}#TENANT#{tenant_id}#OWNER#{group_id}"
 
     def shared_key(self, tenant_id: str, group_id: str) -> str:
@@ -240,7 +264,7 @@ class SharedContentStore:
         item, group_rows, suggestions = None, [], []
         for row in self._rows(repo, object_type, object_id):
             if row["sk"] == OBJECT:
-                item = _public(row)
+                item = _object(row)
             elif row["sk"].startswith("GROUP#"):
                 group_rows.append(_public(row))
             elif row["sk"].startswith("SUGGESTION#"):
@@ -253,7 +277,7 @@ class SharedContentStore:
         except ValueError:
             return None
         item = self.table.get_item(Key={"pk": pk, "sk": OBJECT}).get("Item")
-        return _public(_plain(item)) if item else None
+        return _object(_plain(item)) if item else None
 
     def facts(self, repository: str, object_type: str, object_id: str) -> ObjectFacts | None:
         """What Porth's check needs (FactsStore): the object row and its group rows."""
@@ -277,15 +301,16 @@ class SharedContentStore:
             raise ValueError("an object's id and its owner disagree")
         number = int(item["access_number"])
         layout.check_version(number)
+        group = owner_group(repo, item.get("owner_group"), owner)
         row = {
             **_public(item),
+            "owner_group": group,
             "pk": self.partition(repo, object_type, object_id),
             "sk": OBJECT,
             "repository": repo,
             "object_type": object_type,
             "updated_at": now(),
         }
-        group = item.get("owner_group")
         if owner is not None and group:
             row["gpk"] = self.owner_key(owner, group)
             row["gsk"] = f"{repo}#{object_type}#{object_id}"
@@ -413,7 +438,7 @@ class SharedContentStore:
 
     def owned_by(self, repo: str, object_type: str, tenant_id: str, group_id: str) -> list[dict]:
         """Every object *group_id* of *tenant_id* owns, from the by-group index."""
-        return [_public(i) for i in self._query(GROUP_INDEX, "gpk", self.owner_key(tenant_id, group_id),
+        return [_object(i) for i in self._query(GROUP_INDEX, "gpk", self.owner_key(tenant_id, group_id),
                                                 ("gsk", f"{repo}#{object_type}#"))]
 
     def shared_with_group(self, repo: str, object_type: str, tenant_id: str, group_id: str) -> list[str]:
@@ -433,18 +458,18 @@ class SharedContentStore:
             keys.add(self._audience(repo, object_type, "organisation", caller.organization_id))
         keys |= {self._audience(repo, object_type, steps.tributary(step).scope_kind, scope)
                  for step, scopes in receiving.items() for scope in scopes}
-        return [_public(i) for k in sorted(keys) for i in self._query(AUDIENCE_INDEX, "apk", k)]
+        return [_object(i) for k in sorted(keys) for i in self._query(AUDIENCE_INDEX, "apk", k)]
 
     def waiting(self, repo: str, object_type: str, tributary: str, scope: str) -> list[dict]:
         """Everything on one approver desk: objects waiting at the step, group rows
         waiting at the tenant-groups step, held edits. Each row as stored, with ``sk``
         saying which it is."""
         rows = self._query(PENDING_INDEX, "ppk", self.pending_key(repo, object_type, tributary, scope))
-        return [{**_public(r), "sk": r["sk"]} for r in rows]
+        return [{**_object(r), "sk": r["sk"]} for r in rows]
 
     def owned_rows(self, tenant_id: str, group_id: str) -> list[dict]:
         """Every object *group_id* of *tenant_id* owns, in every repository."""
-        return [_public(i) for i in self._query(GROUP_INDEX, "gpk", self.owner_key(tenant_id, group_id))]
+        return [_object(i) for i in self._query(GROUP_INDEX, "gpk", self.owner_key(tenant_id, group_id))]
 
     def group_rows_of(self, tenant_id: str, group_id: str) -> list[dict]:
         """Every live group row naming *group_id* of *tenant_id*, in every repository."""
@@ -460,7 +485,8 @@ class SharedContentStore:
 
     def my_groups(self, caller: Caller) -> list[str]:
         """The caller's groups that can own or be shared with an object of their tenant:
-        the whole-tenant group and the groups their tenant created."""
+        the whole-tenant group (each repository's own, filed as one: :meth:`owner_key`) and
+        the groups their tenant created."""
         mine = [groups.whole_tenant(caller.tenant_id)]
         mine += sorted(g for g in caller.groups if groups.kind_of(g, caller.tenant_id) == "created")
         return mine

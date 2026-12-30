@@ -24,6 +24,10 @@ from sample_app import shared_content as sc
 
 TABLE = "repository-test"
 
+#: Each feature's whole-tenant group in acme.
+ACME_TEMPLATES = "acme:tenant:sample-app:invoice-templates"
+ACME_GLOSSARY = "acme:tenant:sample-app:glossary"
+
 
 def _table():
     ddb = boto3.resource("dynamodb", region_name="us-east-1")
@@ -271,7 +275,7 @@ def test_a_template_shared_with_the_organisation(apis, desks):
 
     shared = desks["organisation"].post(f"/shared/templates/{tid}/approve",
                                         json={"group": "organisation"}).json()
-    assert shared["shared"] == ["organisation"] and shared["owner_group"] == "acme:tenant"
+    assert shared["shared"] == ["organisation"] and shared["owner_group"] == ACME_TEMPLATES
     assert _waiting(desks["organisation"]) == []
     assert [t["object_id"] for t in globex.get("/shared/templates").json()] == [tid]
     read = globex.get(f"/shared/templates/{tid}").json()
@@ -285,7 +289,7 @@ def test_a_template_shared_with_the_organisation(apis, desks):
     assert apis("globex", "u4", sharing=True).post(f"/shared/templates/{tid}/take-up").status_code == 403
     acme.put(f"/sample/templates/{tid}/conditions", json={"conditions": ["attribution"]})
     copy = globex.post(f"/shared/templates/{tid}/take-up").json()
-    assert copy["owner_tenant_id"] == "globex" and copy["owner_group"] == "globex:tenant"
+    assert copy["owner_tenant_id"] == "globex" and copy["owner_group"] == "globex:tenant:sample-app:invoice-templates"
     assert copy["source"] == tid and copy["conditions"] == ["attribution"]
     mine = apis("globex", "u2", perms=TEMPLATES)
     assert [t["object_id"] for t in mine.get("/sample/templates").json()] == [copy["object_id"]]
@@ -696,10 +700,35 @@ def test_two_approvals_at_once_make_one_root_term(people, table):
     assert len(roots) == 1
 
 
+def test_what_the_whole_tenant_owned_before_the_split_is_each_features(apis, table):
+    """PORTH-789: a row that names the tenant's one whole-tenant group, as every row did, is
+    found, changed and saved as its own feature's."""
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = acme.post("/sample/templates", json={"name": "Standard"}).json()["object_id"]
+    loner = apis("acme", "u7", sharing=True, perms={"glossary.write"})
+    oid = loner.post("/shared/glossary", json={"title": "Accrual"}).json()["object_id"]
+    rows = [i for i in table.scan()["Items"] if i["sk"] == sc.OBJECT]
+    assert {i["owner_group"] for i in rows} == {ACME_TEMPLATES, ACME_GLOSSARY}
+    assert {i["gpk"] for i in rows} == {"ENV#e-test#TENANT#acme#OWNER#acme:tenant"}
+    for row in rows:
+        table.put_item(Item={**row, "owner_group": "acme:tenant"})
+
+    assert [t["object_id"] for t in acme.get("/sample/templates").json()] == [tid]
+    mine = loner.get("/shared/glossary/mine").json()
+    assert [(t["object_id"], t["owner_group"]) for t in mine] == [(oid, ACME_GLOSSARY)]
+    assert acme.put(f"/sample/templates/{tid}", json={"name": "Renamed"}).status_code == 200
+    assert loner.put(f"/shared/glossary/{oid}", json={"title": "Accrual", "body": "x"}).status_code == 200
+    assert {i["owner_group"] for i in table.scan()["Items"] if i["sk"] == sc.OBJECT} == {
+        ACME_TEMPLATES, ACME_GLOSSARY}
+
+
 def test_a_writer_in_no_group_writes_for_the_whole_tenant(apis):
     loner = apis("acme", "u7", sharing=True, perms={"glossary.write"})
     term = loner.post("/shared/glossary", json={"title": "Accrual"}).json()
-    assert term["owner_group"] == "acme:tenant"
+    assert term["owner_group"] == ACME_GLOSSARY
+    me = loner.get("/shared/glossary/me").json()
+    assert me["default_group"] == ACME_GLOSSARY
+    assert [g for g in me["groups"] if g.startswith("acme:")] == [ACME_GLOSSARY]
     # Another user of the tenant is in the whole-tenant group too, so edits it.
     other = apis("acme", "u8", sharing=True)
     assert other.put(f"/shared/glossary/{term['object_id']}", json={"title": "Accrual",
@@ -830,6 +859,10 @@ def test_the_owner_group_changes_and_deletes(people, apis):
     assert out.status_code == 409 and out.json()["detail"]["reason"] == "owner_group_outside_tenant"
     moved = p["writer"].put(f"/shared/glossary/{oid}/owner", json={"group_id": "acme:legal"}).json()
     assert moved["owner_group"] == "acme:legal"
+    # The whole tenant that may own a term is the glossary's, not the templates'.
+    legal = apis("acme", "u6", sharing=True, groups=("acme:legal",))
+    out = legal.put(f"/shared/glossary/{oid}/owner", json={"group_id": ACME_TEMPLATES})
+    assert out.status_code == 409 and out.json()["detail"]["reason"] == "owner_group_outside_tenant"
     assert p["writer"].get(f"/shared/glossary/{oid}").status_code == 404  # finance no longer owns it
     legal = apis("acme", "u6", sharing=True, groups=("acme:legal",))
     assert [t["object_id"] for t in legal.get("/shared/glossary/mine").json()] == [oid]
@@ -950,7 +983,7 @@ def test_rows_are_dropped_when_the_successor_is_the_whole_tenant(people, apis, t
     done = _replaced(table, "acme:finance", "acme:tenant")
 
     assert done == {"applied": True, "objects": 1, "rows_moved": 0, "rows_dropped": 1}
-    assert store.get("glossary", "term", owned)["owner_group"] == "acme:tenant"
+    assert store.get("glossary", "term", owned)["owner_group"] == ACME_GLOSSARY
     assert store.read("glossary", "term", shared)[1] == []
     assert p["colleague"].put(f"/shared/glossary/{owned}", json={"title": "Dunning", "body": "x"}).status_code == 200
 
