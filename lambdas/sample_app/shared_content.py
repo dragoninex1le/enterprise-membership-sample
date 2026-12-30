@@ -2,20 +2,23 @@
 
 Two repositories, declared in deploy/sample-app/permissions.json:
 
-* **invoice-templates** (PORTH-780): each template is owned by its tenant's whole-tenant
-  group, so every user of the tenant owns it; it may be shared into its organisation's
-  group and then the one for everyone, and a reader may take up a copy when the owner allows.
-* **glossary** (PORTH-779): one shared root every tenant reads. A term is written as a
-  private addition owned by its writer's default group (the whole-tenant group when they
-  are in none) and is proposed step by step: the whole tenant, its organisation's group,
-  then the one for everyone. Each step waits for that step's approver group. Once a term is shared
-  through a step that needs approval, edits to it, its owner group's included, are held
-  as suggestions for the approver group of the widest such step.
+* **invoice-templates** (PORTH-780): each tenant's own templates, shared outwards. A reader
+  may take up a copy when the owner allows.
+* **glossary** (PORTH-779): one shared root every tenant reads. A term approved at the last
+  step joins it.
+
+In both, a new object is owned by its writer's default group in that repository (its
+whole-tenant group unless an administrator set another; PORTH-789) and is proposed step by
+step: the whole tenant, its organisation's group, then the one for everyone. Each step waits
+for that step's approver group. Once an object is shared through a step that needs approval,
+edits to it, its owner group's included, are held as suggestions for the approver group of
+the widest such step.
 
 The organisation's group and everyone's are EMS's own (tenant_groups.py, PORTH-789), and
 each repository has its own set. Porth puts them in a person's session, and that is what
 lets them read what was shared there. Each repository has a whole-tenant group of its own
-too, which its declaration names; everyone in the tenant is in it.
+too, which its declaration names; everyone in the tenant is in it. A group an administrator
+makes is for one repository as well, and owns nothing in the other.
 
 This is a *facts* store: it reads one object's partition and hands Porth's check the
 facts. It never decides who may do what; :func:`porth_common.shared_content.storage.authorize`
@@ -499,6 +502,11 @@ class SharedContentStore:
                 found.setdefault(item["object_id"], item)
         return list(found.values())
 
+    def owns(self, caller: Caller, item: dict) -> bool:
+        """Whether one of the caller's groups owns *item*, an object as the store gives it."""
+        return item.get("owner_group") in {
+            owner_group(item["repository"], g, caller.tenant_id) for g in self.my_groups(caller)}
+
     def candidates(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
         """Every object the caller might reach, once each: their groups' own, those shared
         with their groups, and what the audience index holds for them. Not yet checked."""
@@ -633,8 +641,25 @@ def describe(repo: str, object_type: str, item: dict) -> dict:
 
 def caller_of(director: Any) -> Caller:
     """The Caller for a request, from the Director (owner routes and the sharing API
-    alike): the session's permissions, groups, default group and approver entries."""
+    alike): the session's permissions, groups, default groups and approver entries.
+
+    Porth lets a created group that is for no one repository own in any. EMS has none like
+    that but the ones made before groups had a feature (PORTH-789), when only a term could
+    belong to a group. So until an administrator chooses its feature, one is read as the
+    glossary's: it goes on owning terms, and never comes to own a template."""
     ctx = getattr(director, "_raw_context", None) or {}
+    member_of = frozenset(getattr(director, "groups", ()) or ())
+    default = getattr(director, "default_group", "") or ""
+    defaults = frozenset(getattr(director, "default_groups", ()) or ())
+    features = frozenset(getattr(director, "group_repositories", ()) or ())
+    chosen = {group_id for _, group_id in groups.read_repository_entries(features)}
+    unchosen = {g for g in member_of - chosen
+                if groups.kind_of(g, director.tenant_id) == "created"}
+    glossary = repository("glossary").id
+    if default in unchosen:
+        if glossary not in {r for r, _ in groups.read_repository_entries(defaults)}:
+            defaults |= {groups.repository_entry(glossary, default)}
+        default = groups.whole_tenant(director.tenant_id)
     return Caller(
         tenant_id=director.tenant_id,
         user_id=director.porth_user_id or director.user_id or ctx.get("external_id", ""),
@@ -643,8 +668,10 @@ def caller_of(director: Any) -> Caller:
         surface=ctx.get("surface") or None,
         hatch=ctx.get("hatch") or None,
         platform_operator=bool(getattr(director, "is_platform_operator", False)),
-        groups=frozenset(getattr(director, "groups", ()) or ()),
-        default_group=getattr(director, "default_group", "") or "",
+        groups=member_of,
+        default_group=default,
+        default_groups=defaults,
+        group_repositories=features | {groups.repository_entry(glossary, g) for g in unchosen},
         approves=frozenset(getattr(director, "approves", ()) or ()),
         owns_roots=frozenset(getattr(director, "owns_roots", ()) or ()),
     )

@@ -133,6 +133,22 @@ class Approvals:
             raise sc.refused(exc) from exc
         return self.move(store, caller, item, decision, number, "unshare", tributary=step)
 
+    def change_owner(self, store, caller: Caller, object_id: str, group_id: str) -> dict:
+        """The owner group hands the object to another group of its tenant, or to the whole
+        tenant. It never leaves the tenant, nor goes to a group the caller is in that is for
+        another repository (PORTH-789)."""
+        item, decision = self.require(store, caller, "change-owner", object_id)
+        try:
+            group = moves.change_owner(item.get("owner_tenant_id"), group_id, self.repository(),
+                                       caller.repository_of(group_id))
+        except moves.MoveRefused as exc:
+            raise sc.refused(exc) from exc
+        number = int(item["access_number"])
+        saved = self.write(store, {**item, "owner_group": group}, was=number)
+        store.append(tr.record("change-owner", self.ref(object_id), caller, rule="allowed",
+                               number=number, group=decision.group, to_group=group))
+        return self.describe(saved)
+
     def edit(self, store, caller: Caller, item: dict, fields: dict) -> tuple[dict, bool]:
         """The owner group's edit: live before any step needing approval, held after one.
         Returns what to answer, and whether it was held."""

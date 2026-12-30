@@ -7,7 +7,8 @@ environment by the rule that delivers them:
 
 * ``group.replaced`` (PORTH-773): a tenant administrator deleted a group, naming its
   successor. Every object the group owned now belongs to the successor (from the
-  by-group index), and so does every group row naming it. A row for the successor is
+  by-group index), and so does every group row naming it. Where the successor is for one
+  feature (PORTH-789), an object of the other goes to the whole tenant instead. A row for the successor is
   merged with the deleted group's, and a row is dropped where the successor already
   owns the object or is the whole-tenant group: a share with the whole tenant goes
   through the tenant step and its approver group, never through a row.
@@ -64,21 +65,27 @@ def _retrying(fn, *args) -> Any:
 
 
 def replace_group(store: sc.SharedContentStore, tenant_id: str, group_id: str,
-                  successor_id: str, actor: str) -> dict[str, int]:
+                  successor_id: str, actor: str, successor_repository: str = "") -> dict[str, int]:
     """Hand everything *group_id* of *tenant_id* owned, and every group row naming it, to
-    *successor_id*. Returns the counts."""
+    *successor_id*, or to the whole tenant in a repository the successor is not for
+    (*successor_repository*: the one it is for, if one). Returns the counts."""
     caller = _caller(tenant_id, actor)
     counts = {"objects": 0, "rows_moved": 0, "rows_dropped": 0}
+
+    def heir(repo: str) -> str:
+        repository = sc.repository(repo)
+        return (successor_id if successor_repository in ("", repository.id)
+                else repository.whole_tenant_group(tenant_id))
 
     def reown(repo: str, object_type: str, object_id: str) -> bool:
         item = store.get(repo, object_type, object_id)
         if item is None or item.get("owner_group") != group_id:
             return False
-        number = int(item["access_number"])
-        store.put(repo, object_type, {**item, "owner_group": successor_id}, expect=number)
+        number, heir_id = int(item["access_number"]), heir(repo)
+        store.put(repo, object_type, {**item, "owner_group": heir_id}, expect=number)
         store.append(tr.record("change-owner", sc.ref(repo, object_type, object_id), caller,
                                rule="group_replaced", number=number, group=group_id,
-                               to_group=successor_id, reason=f"group {group_id} deleted"))
+                               to_group=heir_id, reason=f"group {group_id} deleted"))
         return True
 
     for row in store.owned_rows(tenant_id, group_id):
@@ -91,7 +98,7 @@ def replace_group(store: sc.SharedContentStore, tenant_id: str, group_id: str,
             rows += [r for r in store.waiting(repo_key, object_type.key, TENANT_GROUPS, tenant_id)
                      if r.get("sk", "").startswith("GROUP#") and r.get("group_id") == group_id]
     for row in rows:
-        moved = _move_row(store, caller, row, group_id, successor_id, tenant_id)
+        moved = _move_row(store, caller, row, group_id, heir(row["repository"]), tenant_id)
         counts["rows_moved" if moved else "rows_dropped"] += 1
     return counts
 
@@ -187,7 +194,8 @@ def handler(event: dict, context: Any = None, store: sc.SharedContentStore | Non
     if detail_type == "group.replaced":
         e = GroupEvent.from_detail(detail_type, detail)
         successor = e.data["successor_id"]
-        counts = replace_group(store, e.tenant_id, e.group_id, successor, e.actor)
+        counts = replace_group(store, e.tenant_id, e.group_id, successor, e.actor,
+                               e.data.get("successor_repository_id") or "")
         log.info("ems.repository.group_replaced tenant=%s group=%s successor=%s objects=%d "
                  "rows_moved=%d rows_dropped=%d environment=%s", e.tenant_id, e.group_id,
                  successor, counts["objects"], counts["rows_moved"], counts["rows_dropped"],

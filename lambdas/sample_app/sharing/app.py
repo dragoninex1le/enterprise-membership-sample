@@ -1,6 +1,6 @@
 """The sharing API's routes and its Lambda entry point (``sample_app.sharing.app.handler``).
 
-Two repositories are read here: invoice templates other tenants shared (this module;
+Two repositories are read here: invoice templates other groups shared (this module;
 PORTH-780) and the shared glossary, all of whose routes are on this API
 (``sample_app.sharing.glossary``; PORTH-779). Every object is checked by Porth's
 repository check on every request before it is returned or changed.
@@ -33,7 +33,7 @@ templates = APIRouter(prefix="/shared/templates", tags=["shared templates"])
 #: Taking up a copy is a reader's route, so it carries the reader's permission (PORTH-780).
 ADOPT = "templates.adopt"
 
-TemplateStep = Literal["organisation", "everyone"]
+TemplateStep = Literal["tenant", "organisation", "everyone"]
 
 
 class StepBody(BaseModel):
@@ -60,14 +60,15 @@ def _picture(d: SharingDirector, item: dict) -> str | None:
 
 @templates.get("")
 def shared_templates(ctx=Depends(context)) -> list[dict]:
-    """Templates other tenants share into the reader's template groups (their organisation's
-    or everyone's), each checked as a reader (an approver's view of one waiting at their step
-    is the desk, not this list). A template has no group rows (it is owned by the whole tenant and
-    declares no tenant-groups tributary), so the indexed row is all the check needs."""
+    """Templates shared into the reader's template groups (their whole tenant, their
+    organisation's or everyone's) that none of their own groups owns, each checked as a reader
+    (an approver's view of one waiting at their step is the desk, not this list). A template
+    has no group rows (it declares no tenant-groups tributary), so the indexed row is all the
+    check needs."""
     store, caller, _ = ctx
     repository, reader = sc.repository(T_REPO), replace(caller, approves=frozenset())
     return [for_reader(item) for item in store.audience(T_REPO, T_TYPE, caller)
-            if item.get("owner_tenant_id") != caller.tenant_id
+            if not store.owns(caller, item)
             and check.check(reader, repository, T_TYPE, "view", sc.facts_of(item))]
 
 
@@ -130,9 +131,9 @@ def shared_template(object_id: str, ctx=Depends(context)) -> dict:
 
 @templates.post("/{object_id}/take-up", status_code=201)
 def take_up(object_id: str, ctx=Depends(context)) -> dict:
-    """Copy a shared template into the reader's own tenant. The copy is owned by the
-    reader's whole-tenant group, cannot be shared on, and keeps the source's condition
-    bits."""
+    """Copy a shared template into the reader's own tenant. The copy is owned as a new one of
+    theirs is, by their default group for templates or the whole tenant, cannot be shared on,
+    and keeps the source's condition bits."""
     store, caller, _ = ctx
     if ADOPT not in caller.permissions:
         raise HTTPException(status_code=403, detail=f"Missing permission: {ADOPT}")
@@ -142,10 +143,12 @@ def take_up(object_id: str, ctx=Depends(context)) -> dict:
     except moves.MoveRefused as exc:
         raise sc.refused(exc) from exc
     content = {k: item[k] for k in FIELDS if k in item}
+    repository = sc.repository(T_REPO)
     copy = store.put(T_REPO, T_TYPE, {
         **content, "object_id": sc.new_id(caller.tenant_id), "owner_tenant_id": caller.tenant_id,
         "owner_organization_id": caller.organization_id,
-        "owner_group": sc.repository(T_REPO).whole_tenant_group(caller.tenant_id),
+        "owner_group": (caller.default_group_in(repository)
+                        or repository.whole_tenant_group(caller.tenant_id)),
         "created_by": caller.user_id,
         "created_at": sc.now(), "source": object_id, "access_number": number,
         "hands": [sc.hand_of(caller)],

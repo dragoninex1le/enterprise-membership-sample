@@ -3,14 +3,15 @@
 //
 // The groups are the ones items are shared into. For a platform admin: the everyone group
 // and each organisation's, of invoice templates and of the glossary separately (PORTH-789).
-// For a tenant admin: the glossary's whole tenant group (a template is the whole tenant's
-// from the start, so nothing is shared into its one). Porth asks for the
-// step that leads to a group and, for an organisation's, which organisation; the picked
-// group says both, so nobody is asked for them here.
+// For a tenant admin: each feature's whole tenant group. Porth asks for the step that leads
+// to a group and, for an organisation's, which organisation; the picked group says both, so
+// nobody is asked for them here.
 //
 // The approver is an approver group, a kind of its own that an admin makes under Groups and
 // adds people to, in the signed-in admin's own tenant: for a platform admin a platform group,
-// whose members can come from any tenant (PORTH-787). No other kind approves, so none is
+// whose members can come from any tenant (PORTH-787). It is for one feature, so it is offered
+// for that feature's items alone; one made before groups had a feature is not offered until it
+// is given one, and goes on approving where it is set. No other kind approves, so none is
 // offered. A created group is not a group to pick first either, while nothing can be shared
 // into one: the page names those rather than leave them out without a word.
 import { Link } from 'react-router-dom'
@@ -120,6 +121,10 @@ export default function ApproverGroupsPage() {
   }, [ways, groups])
   const groupId = receiving.length === 1 ? receiving[0].id : picked
 
+  /** Approver groups made before groups had a feature: offered for none until they have one. */
+  const unplaced = approvers.filter(g => !g.repository_id)
+  const offeredFor = (w: Way) => approvers.filter(g => g.repository_id === w.step.repository_id)
+
   const intoCreated = ways.some(w => w.groupId === OTHER_GROUPS)
 
   const nameOf = (a: Pick<ApproverGroup, 'group_id'>) =>
@@ -165,13 +170,22 @@ export default function ApproverGroupsPage() {
             </select>
           </label>
           {ways.filter(w => w.groupId === groupId).map(w => (
-            <PickApprover key={`${w.groupId}/${kindOf(w.step)}`} way={w} options={approvers} busy={busy}
-              nameOf={nameOf} onSet={id => void set(w, id)} />
+            <div key={`${w.groupId}/${kindOf(w.step)}`} className="space-y-2">
+              <PickApprover way={w} options={offeredFor(w)} busy={busy} nameOf={nameOf} onSet={id => void set(w, id)} />
+              {offeredFor(w).length === 0 && (
+                <p className="text-xs text-amber-700">
+                  There is no approver group for {w.step.repository_name} yet.
+                  Make one under <Link to="/admin/tenant/groups" className="underline">Groups</Link>, with that feature
+                  and the kind Approver, and add people to it.
+                </p>
+              )}
+            </div>
           ))}
-          {approvers.length === 0 && (
-            <p className="text-xs text-amber-700">
-              There is no approver group yet. Make one under <Link to="/admin/tenant/groups" className="underline">Groups</Link>,
-              with the kind Approver, and add people to it.
+          {unplaced.length > 0 && (
+            <p className="text-xs text-gray-500">
+              Not offered until you choose which feature they are for, under{' '}
+              <Link to="/admin/tenant/groups" className="underline">Groups</Link>: {unplaced.map(g => g.name).join(', ')}.
+              They still approve wherever they are set.
             </p>
           )}
           {created.length > 0 && !intoCreated && (

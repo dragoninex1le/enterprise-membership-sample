@@ -1,20 +1,21 @@
 """Invoice templates: the owner's side (Porth repositories, group design; PORTH-780).
 
-A template is owned by its tenant's whole-tenant group, so every user of the tenant owns
-it, and a creator leaving changes nothing. Because everyone in the tenant is in the owner
-group, these routes carry a permission (``templates.write`` to create, edit and delete,
-``templates.share`` to share and remove access, ``templates.read`` to list and view); that
-is also where the surface applies. Porth's repository check comes after it and consults no
-permission: the caller's groups, then the template's own flags.
+A template is owned by a group of its tenant (PORTH-789): its creator's default group for
+templates, or the whole tenant, which every user is in, when they have none. So a creator
+leaving changes nothing. Everyone may be in the owner group, so these routes carry a
+permission (``templates.write`` to create, edit and delete, ``templates.share`` to share,
+remove access and hand over, ``templates.read`` to list and view); that is also where the
+surface applies. Porth's repository check comes after it and consults no permission: the
+caller's groups, then the template's own flags.
 
-A template may be proposed to the whole organisation and then to everyone: each is a group
-EMS keeps (tenant_groups.py), and the template is shared into it. Each step waits for that
-step's approver group (PORTH-790), which decides through the sharing API
-(``sample_app.sharing``). Readers in other tenants use the sharing API too, and get what
-those tributaries declare (view and take up) with no role for it in their own tenant. Once
-a step shares a template, edits to it are held for the approver group of the widest step.
-This router runs on the ordinary tenant role, which reaches this tenant's templates and
-nothing else.
+A template may be proposed to the whole tenant, then to the whole organisation and then to
+everyone. The first is the tenant's whole-tenant group for templates; the others are groups
+EMS keeps (tenant_groups.py). Each step waits for that step's approver group (PORTH-790),
+which decides through the sharing API (``sample_app.sharing``). Readers, in the tenant or
+another, use the sharing API too, and get what those tributaries declare (view and take up)
+with no role for it. Once a step shares a template, edits to it are held for the approver
+group of the widest step. This router runs on the ordinary tenant role, which reaches this
+tenant's templates and nothing else.
 
 What the owner decides alone, and at once: the template's conditions, whether copies may be
 taken, and taking the template back.
@@ -34,7 +35,7 @@ from porth_common.shared_content import track as tr
 from .. import shared_content as sc
 from ..dependencies import porth, require_permission
 from ..director import SampleAppDirector
-from ..invoice_templates import APPROVALS, REPO, TYPE, describe, for_owner
+from ..invoice_templates import APPROVALS, REPO, TYPE, for_owner, for_reader
 
 router = APIRouter(prefix="/sample/templates", tags=["templates"])
 
@@ -58,7 +59,11 @@ class TakeUpBody(BaseModel):
 
 
 class GroupBody(BaseModel):
-    group: Literal["organisation", "everyone"]
+    group: Literal["tenant", "organisation", "everyone"]
+
+
+class OwnerBody(BaseModel):
+    group_id: str = Field(min_length=1)
 
 
 def _ctx(director):
@@ -76,10 +81,21 @@ def _moved(store, caller, item, decision, number, act, **more) -> dict:
 
 @router.get("", dependencies=[Depends(require_permission("templates.read"))])
 def list_templates(director: SampleAppDirector = Depends(porth)) -> list[dict]:
-    """The tenant's templates: everything its whole-tenant group owns, each with where it
-    stands and the edits held for it."""
+    """Every template the caller's groups own, the whole tenant's included, each with where
+    it stands and the edits held for it. One that another group shared with the whole tenant
+    is among those shared with the caller, on the sharing API."""
     store, caller = _ctx(director)
     return [for_owner(store, i, caller) for i in store.mine(REPO, TYPE, caller)]
+
+
+@router.get("/me", dependencies=[Depends(require_permission("templates.read"))])
+def me(director: SampleAppDirector = Depends(porth)) -> dict:
+    """The caller's groups that may own a template, and the one a new template of theirs
+    takes. Before ``/{object_id}``, which would take it for a template's id."""
+    _, caller = _ctx(director)
+    repository = sc.repository(REPO)
+    return {"owner_groups": check.own_groups(caller, repository),
+            "default_group": caller.default_group_in(repository)}
 
 
 @router.post("", status_code=201, dependencies=[Depends(require_permission("templates.write"))])
@@ -105,7 +121,7 @@ def create_template(body: TemplateBody, director: SampleAppDirector = Depends(po
 def read_template(object_id: str, director: SampleAppDirector = Depends(porth)) -> dict:
     store, caller = _ctx(director)
     item, _ = sc.require(store, caller, REPO, TYPE, "view", object_id)
-    return for_owner(store, item, caller)
+    return for_owner(store, item, caller) if store.owns(caller, item) else for_reader(item)
 
 
 @router.put("/{object_id}", dependencies=[Depends(require_permission("templates.write"))])
@@ -146,8 +162,9 @@ def set_take_up(object_id: str, body: TakeUpBody,
 
 @router.post("/{object_id}/share", dependencies=[Depends(require_permission("templates.share"))])
 def share(object_id: str, body: GroupBody, director: SampleAppDirector = Depends(porth)) -> dict:
-    """Propose the template to the whole organisation, then to everyone. It waits at each
-    for that step's approver group. A tenant in no organisation goes straight to everyone."""
+    """Propose the template to the whole tenant, then the whole organisation, then everyone.
+    It waits at each for that step's approver group. A tenant in no organisation goes from the
+    whole tenant to everyone."""
     return APPROVALS.propose(*_ctx(director), object_id, body.group)
 
 
@@ -157,6 +174,14 @@ def unshare(object_id: str, body: GroupBody, director: SampleAppDirector = Depen
     after it. Readers stop reaching it on their next request; copies already taken stay
     theirs (recall asks for those)."""
     return APPROVALS.unshare(*_ctx(director), object_id, body.group)
+
+
+@router.put("/{object_id}/owner", dependencies=[Depends(require_permission("templates.share"))])
+def change_owner(object_id: str, body: OwnerBody,
+                 director: SampleAppDirector = Depends(porth)) -> dict:
+    """The owner group hands the template to another group of its tenant, or to the whole
+    tenant."""
+    return APPROVALS.change_owner(*_ctx(director), object_id, body.group_id)
 
 
 @router.post("/{object_id}/recall", dependencies=[Depends(require_permission("templates.share"))])

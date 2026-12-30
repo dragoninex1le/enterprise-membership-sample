@@ -1,20 +1,21 @@
 import { useEffect, useState } from 'react'
 import { errorText, sharingAvailable } from '../api/shared'
-import { STEP_LABEL } from '../api/glossary'
+import { STEP_LABEL, type Step } from '../api/glossary'
 import {
   nextTemplateStep, templatesApi,
-  type Template, type TemplateBody, type TemplateDesk, type TemplateDeskEntry, type TemplateStep, type TrackRow,
+  type Template, type TemplateBody, type TemplateDesk, type TemplateDeskEntry, type TemplatesMe, type TrackRow,
 } from '../api/templates'
-import { btn, Decide, groupName } from '../components/Approval'
+import { btn, Decide, groupName, HandOver } from '../components/Approval'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
 
-// Invoice templates (Porth repositories, root-per-tenant; PORTH-780). A template is
-// owned by the whole tenant, so every user of the tenant owns it; this page's
-// buttons follow the role's permissions, and Porth's check decides on the object, so
-// a button the check would refuse still answers with the reason. A template is proposed
-// to the whole organisation, then to everyone, and waits at each for that step's approver
-// group (PORTH-790); readers there may take up a copy when allowed.
+// Invoice templates (Porth repositories, root-per-tenant; PORTH-780). A template is owned by
+// a group: its writer's default group for templates, which is the whole tenant unless an
+// admin set another (PORTH-789). "Yours" is what your groups own. This page's buttons follow
+// the role's permissions, and Porth's check decides on the object, so a button the check
+// would refuse still answers with the reason. A template is proposed to the whole tenant,
+// the whole organisation, then everyone, and waits at each for that step's approver group
+// (PORTH-790); readers there may take up a copy when allowed.
 
 // What EMS says a template's condition bits mean; every copy taken keeps them.
 const CONDITIONS = ['attribution', 'share-alike', 'no-derivatives', 'non-commercial'] as const
@@ -29,7 +30,7 @@ const CONTENT: [keyof TemplateBody, string][] = [
 /** Where a template stands, in words. */
 function standing(t: Template): string {
   const s = t.status
-  const read = s.widest ? `Read by ${STEP_LABEL[s.widest]}` : 'Your tenant only'
+  const read = s.widest ? `Read by ${STEP_LABEL[s.widest]}` : `Private to ${groupName(t.owner_group)}`
   return s.waiting.length ? `${read}; waiting for approval for ${STEP_LABEL[s.waiting[0]]}` : read
 }
 
@@ -59,6 +60,7 @@ export default function TemplatesPage() {
   const canAdopt = perms.includes(PERMISSIONS.TEMPLATES_ADOPT)
 
   const [mine, setMine] = useState<Template[]>([])
+  const [me, setMe] = useState<TemplatesMe | null>(null)
   const [shared, setShared] = useState<Template[]>([])
   const [desk, setDesk] = useState<TemplateDesk>(NO_DESK)
   const [error, setError] = useState<string | null>(null)
@@ -72,7 +74,10 @@ export default function TemplatesPage() {
 
   function load() {
     setError(null)
-    if (canRead) templatesApi.mine().then(setMine).catch(fail)
+    if (canRead) {
+      templatesApi.mine().then(setMine).catch(fail)
+      templatesApi.me().then(setMe).catch(fail)
+    }
     if (sharingAvailable()) {
       templatesApi.shared().then(setShared).catch(fail)
       templatesApi.desk().then(setDesk).catch(fail)
@@ -92,7 +97,7 @@ export default function TemplatesPage() {
     const saving = editing
       ? templatesApi.edit(editing, form).then(r => {
         if ('held' in r && r.held === true) {
-          setNotice(`Your edit is held for the approver group of ${STEP_LABEL[(r as { step: TemplateStep }).step]}. Everybody keeps the current version until it is accepted.`)
+          setNotice(`Your edit is held for the approver group of ${STEP_LABEL[(r as { step: Step }).step]}. Everybody keeps the current version until it is accepted.`)
         }
       })
       : templatesApi.create(form)
@@ -112,10 +117,11 @@ export default function TemplatesPage() {
   }
 
   /** The steps where one of your approver groups may take this template back out. */
-  const takeOutSteps = (t: Template): TemplateStep[] => desk.desks
-    .filter(d => t.status.shared.includes(d.tributary as TemplateStep))
-    .filter(d => d.scope === (d.tributary === 'organisation' ? t.owner_organization_id : '*'))
-    .map(d => d.tributary as TemplateStep)
+  const takeOutSteps = (t: Template): Step[] => desk.desks
+    .filter(d => t.status.shared.includes(d.tributary))
+    .filter(d => d.scope === (d.tributary === 'tenant' ? t.owner_tenant_id
+      : d.tributary === 'organisation' ? t.owner_organization_id : '*'))
+    .map(d => d.tributary)
 
   function ownerActions(t: Template) {
     const s = t.status
@@ -161,9 +167,9 @@ export default function TemplatesPage() {
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">Invoice templates</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Your tenant's templates, and the ones other tenants share with you. Propose one to your
-          organisation first, then to everyone; each waits for that step's approver group. Tick "Copies"
-          to let readers take up a copy of their own.
+          Your groups' templates, and the ones shared with you. Propose one to your whole tenant first,
+          then to your organisation, then to everyone; each waits for that step's approver group. Tick
+          "Copies" to let readers take up a copy of their own.
         </p>
       </div>
 
@@ -193,7 +199,8 @@ export default function TemplatesPage() {
           <label className="flex items-center gap-2 text-sm text-gray-600">Accent
             <input type="color" value={form.accent_colour} onChange={e => setForm({ ...form, accent_colour: e.target.value })} />
           </label>
-          <div className="flex justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
+            {!editing && me && <span className="mr-auto text-xs text-gray-500">New templates go to {groupName(me.default_group)}.</span>}
             {editing && <button type="button" className={btn} onClick={() => { setEditing(null); setForm(EMPTY) }}>Cancel</button>}
             <button type="submit" className="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white">{editing ? 'Save' : 'Add template'}</button>
           </div>
@@ -213,6 +220,7 @@ export default function TemplatesPage() {
                 </td>
                 <td className="space-y-1 py-2 pr-3">
                   <p>{standing(t)}</p>
+                  {t.status.widest && <p className="text-xs text-gray-500">Owned by {groupName(t.owner_group)}</p>}
                   {t.status.sent_back && <p className="text-xs text-amber-800">Sent back from {STEP_LABEL[t.status.sent_back.step]}: “{t.status.sent_back.reason}”</p>}
                   {t.status.taken_out && <p className="text-xs text-amber-800">Taken out of {STEP_LABEL[t.status.taken_out.step]}: “{t.status.taken_out.reason}”</p>}
                   {(t.held?.length ?? 0) > 0 && <p className="text-xs text-gray-500">{t.held!.length === 1 ? 'One edit is' : `${t.held!.length} edits are`} waiting for approval</p>}
@@ -234,6 +242,12 @@ export default function TemplatesPage() {
                 </td>
                 <td className="space-x-1 whitespace-nowrap text-right">
                   {ownerActions(t)}
+                  {canShare && (
+                    <div className="flex justify-end">
+                      <HandOver owner={t.owner_group} groups={me?.owner_groups ?? []}
+                        onHandOver={g => act(templatesApi.changeOwner(t.object_id, g))} />
+                    </div>
+                  )}
                 </td>
               </tr>
             ))}

@@ -6,7 +6,7 @@ import {
   type TermPermissions,
 } from '../api/glossary'
 import { usersApi } from '../api/users'
-import { btn, Decide, groupName } from '../components/Approval'
+import { btn, Decide, groupName, HandOver } from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 
@@ -208,7 +208,6 @@ export default function GlossaryPage() {
   const [showHistory, setShowHistory] = useState(false)
   const [showPerms, setShowPerms] = useState(false)
   const [termPerms, setPerms] = useState<TermPermissions | null>(null)
-  const [newOwner, setNewOwner] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -280,11 +279,6 @@ export default function GlossaryPage() {
     .filter(d => d.scope === (d.tributary === 'tenant' ? t.owner_tenant_id
       : d.tributary === 'organisation' ? t.owner_organization_id : '*'))
     .map(d => d.tributary)
-
-  /** Your own tenant's groups (the whole tenant first), for handing a term to another. An
-   * approver group owns nothing, so it is not one. */
-  const ownGroups = (me?.groups ?? []).filter(g => g.startsWith(`${me?.tenant_id}:`)
-    && !g.startsWith(`${me?.tenant_id}:approver:`))
 
   function actions(t: Term) {
     const out: JSX.Element[] = []
@@ -382,19 +376,8 @@ export default function GlossaryPage() {
               </div>
               <div className="flex flex-wrap justify-end gap-1">{actions(open)}</div>
             </div>
-            {isMine(open) && ownGroups.length > 1 && (
-              <form className="mt-3 flex items-center gap-2 text-xs" onSubmit={e => {
-                e.preventDefault()
-                act(glossaryApi.changeOwner(open.object_id, newOwner), () => setNewOwner(''))
-              }}>
-                <span className="text-gray-500">Change owner group</span>
-                <select aria-label="Owner group" value={newOwner} onChange={e => setNewOwner(e.target.value)} className="rounded-md border-gray-300 text-xs">
-                  <option value="">Choose a group…</option>
-                  {ownGroups.filter(g => g !== open.owner_group).map(g => <option key={g} value={g}>{groupName(g)}</option>)}
-                </select>
-                <button type="submit" className={btn} disabled={!newOwner}>Hand over</button>
-              </form>
-            )}
+            {isMine(open) && <HandOver key={open.object_id} owner={open.owner_group} groups={me?.owner_groups ?? []}
+              onHandOver={g => act(glossaryApi.changeOwner(open.object_id, g))} />}
             {open.status.sent_back && isMine(open) && (
               <div className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
                 Sent back from {STEP_LABEL[open.status.sent_back.step]} by {who(open.status.sent_back.by_user, open.status.sent_back.by_tenant)}:

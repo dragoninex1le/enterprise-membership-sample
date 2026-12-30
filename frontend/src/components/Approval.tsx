@@ -16,6 +16,25 @@ export function groupName(id: string | null | undefined): string {
   return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
 }
 
+/** Hand an item to another of your groups that may own one of its kind. */
+export function HandOver({ owner, groups, onHandOver }: {
+  owner: string; groups: string[]; onHandOver: (groupId: string) => void
+}) {
+  const [to, setTo] = useState('')
+  const others = groups.filter(g => g !== owner)
+  if (others.length === 0) return null
+  return (
+    <form className="mt-3 flex items-center gap-2 text-xs" onSubmit={e => { e.preventDefault(); onHandOver(to); setTo('') }}>
+      <span className="text-gray-500">Change owner group</span>
+      <select aria-label="Owner group" value={to} onChange={e => setTo(e.target.value)} className="rounded-md border-gray-300 text-xs">
+        <option value="">Choose a group…</option>
+        {others.map(g => <option key={g} value={g}>{groupName(g)}</option>)}
+      </select>
+      <button type="submit" className={btn} disabled={!to}>Hand over</button>
+    </form>
+  )
+}
+
 /** A yes, or a no with a reason the owner group (or whoever suggested it) reads. */
 export function Decide({ yes, no, onYes, onNo }: {
   yes: string; no: string; onYes: () => void; onNo: (reason: string) => void

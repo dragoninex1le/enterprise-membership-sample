@@ -19,6 +19,7 @@ export const PERMISSIONS = {
   TEMPLATES_SHARE: 'templates.share',
   TEMPLATES_ADOPT: 'templates.adopt',
   // Setting the approver group of each step of the invoice templates (PORTH-790).
+  TEMPLATES_APPOINT_TENANT: 'templates.appoint.tenant',
   TEMPLATES_APPOINT_ORGANISATION: 'templates.appoint.organisation',
   TEMPLATES_APPOINT_EVERYONE: 'templates.appoint.everyone',
   GLOSSARY_WRITE: 'glossary.write',

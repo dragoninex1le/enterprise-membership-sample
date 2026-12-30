@@ -100,6 +100,14 @@
       "sort_order": 40
     },
     {
+      "key": "templates.appoint.tenant",
+      "display_name": "Set a tenant's invoice template approver group",
+      "category": "Invoice templates",
+      "admin_role": "tenant-admin",
+      "sort_order": 49,
+      "description": "Choose which of your tenant's groups approves invoice templates proposed to the whole tenant."
+    },
+    {
       "key": "templates.appoint.organisation",
       "display_name": "Set an organisation's invoice template approver group",
       "category": "Invoice templates",
@@ -173,6 +181,7 @@
         "templates.write",
         "templates.share",
         "templates.adopt",
+        "templates.appoint.tenant",
         "templates.appoint.organisation",
         "templates.appoint.everyone",
         "glossary.write",
@@ -263,7 +272,7 @@
         {
           "key": "template",
           "display_name": "Invoice template",
-          "owner": "tenant",
+          "owner": "group",
           "create_permission": "templates.write",
           "conditions": [
             {
@@ -285,8 +294,18 @@
           ],
           "tributaries": [
             {
+              "group": "tenant",
+              "rights": [
+                "view",
+                "take-up"
+              ],
+              "requires_approval": true,
+              "approver_permission": "templates.appoint.tenant"
+            },
+            {
               "group": "organisation",
               "into": "templates-organisation",
+              "after": "tenant",
               "rights": [
                 "view",
                 "take-up"

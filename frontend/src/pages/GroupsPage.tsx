@@ -7,6 +7,10 @@
 // platform admin. A platform group (one made there, or the graveyard) can have
 // people from any tenant as its members, each acting from their own (PORTH-787).
 //
+// Every group is for one feature, the glossary or invoice templates (PORTH-789): an admin says
+// which when making it, and it then owns, or approves, that feature's items alone. One made
+// before groups had a feature keeps what it has, and an admin chooses its feature here, once.
+//
 // Every group is in one list, and its kind says how people come to be in it:
 //   implied         the whole tenant, once for invoice templates and once for the glossary.
 //                   Being in the tenant is being in both; nobody made them.
@@ -31,6 +35,7 @@ import { tenantsApi } from '../api/tenants'
 import { usersApi } from '../api/users'
 import { errorText } from '../api/shared'
 import { groupName } from '../components/Approval'
+import { defaultFor, FEATURES, featureOf } from '../lib/tenantGroups'
 import { NO_TENANT, TenantPicker, type PickedTenant } from '../components/TenantPicker'
 import { PLATFORM_TENANT_ID } from '../hooks/useManagedTenant'
 import type { Group, GroupKind, Organization, User, UserGroups } from '../api/types'
@@ -55,8 +60,8 @@ const KIND_COLOUR: Record<GroupKind, string> = {
 const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'approver', 'graveyard']
 
 const KIND_MEANS: Record<GroupKind, string> = {
-  created: 'It can own items. Its members are the people added to it here.',
-  approver: 'It approves what comes into other groups. Its members are the people added to it here.',
+  created: 'It can own its feature\'s items. Its members are the people added to it here.',
+  approver: 'It approves what comes into its feature\'s groups. Its members are the people added to it here.',
   tenant: 'Everyone in this tenant, because they are in the tenant: nobody made it or adds '
     + 'people to it. It owns its feature\'s items that belong to the whole tenant.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
@@ -70,8 +75,8 @@ const FROM_ANY_TENANT = ' They can be from any tenant, and each one acts from th
 
 /** The kinds an admin makes here: what each is for. */
 const MADE_KINDS: { kind: 'created' | 'approver'; means: string }[] = [
-  { kind: 'created', means: 'Owns items, such as the glossary terms its people write.' },
-  { kind: 'approver', means: 'Approves what comes into other groups.' },
+  { kind: 'created', means: 'Owns the items its people write.' },
+  { kind: 'approver', means: 'Approves what comes into the feature\'s groups.' },
 ]
 const isMade = (kind: GroupKind) => MADE_KINDS.some(m => m.kind === kind)
 
@@ -140,9 +145,12 @@ export default function GroupsPage() {
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [newKind, setNewKind] = useState<'created' | 'approver'>('created')
+  const [newFeature, setNewFeature] = useState('')
   const [openId, setOpenId] = useState<string | null>(null)
   const [rename, setRename] = useState('')
   const [pick, setPick] = useState('')
+  /** The feature chosen for an open group that has none. */
+  const [feature, setFeature] = useState('')
   const [deleting, setDeleting] = useState(false)
   /** The group that takes over from the one being deleted. */
   const [successor, setSuccessor] = useState('')
@@ -261,22 +269,31 @@ export default function GroupsPage() {
       const kind = approvals.tributaries.find(s => s.repository_id === a.repository_id && s.object_type === a.object_type)
       const into = byId[a.receiving_group]
       // The name of a feature's group says what comes into it.
-      return `approves what comes into ${into?.name ?? groupName(a.receiving_group)}`
+      const what = `approves what comes into ${into?.name ?? groupName(a.receiving_group)}`
         + (into ? '' : ` (${kind?.repository_name ?? a.object_type})`)
+      return { what, repository: a.repository_id }
     }),
-    ...approvals.roots.filter(r => r.owner?.group_id === open.id).map(r => `owns the shared root of ${r.repository_name}`),
+    ...approvals.roots.filter(r => r.owner?.group_id === open.id)
+      .map(r => ({ what: `owns the shared root of ${r.repository_name}`, repository: r.repository_id })),
   ]
+  /** Whether *g*, with its feature if it has one, can take over what is in *repository*. */
+  const canTake = (g: Group, repository: string | null | undefined) => !g.repository_id || g.repository_id === repository
+  /** The features a group with none can still be given: only the one it approves in, if it does. */
+  const choices = FEATURES.filter(f => places.every(p => p.repository === f.id))
   const others = (kind: GroupKind) => groups.filter(g => g.kind === kind && g.id !== openId)
-  // An approver group's places go to another approver group if there is one. With none, Porth
-  // gives them to the graveyard until somebody sets another. It has nothing else to take
-  // over, so the whole tenant is named and nobody is asked. A created group may own items.
-  const approverTakesOver = open?.kind === 'approver' && places.length > 0 && others('approver').length > 0
-  const successors = approverTakesOver ? others('approver')
-    : [...(wholeTenant ? [wholeTenant] : []), ...(open?.kind === 'created' ? others('created') : [])]
+  // An approver group's places go to another approver group if one can take any of them. With
+  // none, Porth gives them to the graveyard until somebody sets another. It has nothing else to
+  // take over, so the whole tenant is named and nobody is asked. A created group may own items.
+  const approverTakesOver = open?.kind === 'approver' && places.length > 0
+    && others('approver').some(g => places.some(p => canTake(g, p.repository)))
+  const successors = approverTakesOver ? others('approver').filter(g => places.every(p => canTake(g, p.repository)))
+    : [...(wholeTenant ? [wholeTenant] : []),
+      ...(open?.kind === 'created' ? others('created').filter(g => canTake(g, open.repository_id)) : [])]
 
   function openGroup(g: Group) {
     setOpenId(g.id)
     setRename(g.name)
+    setFeature('')
     setPick('')
     setFrom(NO_TENANT)
     setDeleting(false)
@@ -310,7 +327,7 @@ export default function GroupsPage() {
   async function createGroup(e: React.FormEvent) {
     e.preventDefault()
     await act(async () => {
-      const g = await groupsApi.create(tenantId, newName.trim(), newKind)
+      const g = await groupsApi.create(tenantId, newName.trim(), newKind, newFeature)
       setGroups(await groupsApi.list(tenantId))
       setRosters(r => ({ ...r, [g.id]: {} }))
       setCreating(false)
@@ -323,6 +340,14 @@ export default function GroupsPage() {
     if (!open) return
     const g = await groupsApi.rename(tenantId, open.id, rename.trim())
     setGroups(gs => gs.map(x => (x.id === g.id ? g : x)))
+  })
+
+  const chooseFeature = () => act(async () => {
+    if (!open || !feature) return
+    await groupsApi.setRepository(tenantId, open.id, feature)
+    setFeature('')
+    // Whose default group it was, everywhere, now has it as that feature's.
+    await load()
   })
 
   const deleteGroup = () => act(async () => {
@@ -353,14 +378,21 @@ export default function GroupsPage() {
     if (isPlatform) await rosterOf(open.id)
   })
 
-  async function setDefault(userId: string, groupId: string) {
+  async function setDefault(userId: string, groupId: string, repositoryId: string) {
     setError(null)
     try {
-      const ug = await groupsApi.setDefault(tenantId, userId, groupId)
+      const ug = await groupsApi.setDefault(tenantId, userId, groupId, repositoryId)
       setMemberships(m => ({ ...m, [userId]: ug }))
     } catch (e) {
       setError(errorText(e))
     }
+  }
+
+  /** Which feature a group is for; one an admin made before groups had one has yet to be told. */
+  const featureCell = (g: Group) => {
+    const found = featureOf(g)
+    if (found) return <span className="text-gray-700">{found.name}</span>
+    return isMade(g.kind) ? <span className="text-amber-700">not chosen</span> : <span className="text-gray-400">—</span>
   }
 
   const membersCell = (g: Group) => {
@@ -400,12 +432,12 @@ export default function GroupsPage() {
     <div className="relative">
       <div className="flex items-center justify-between mb-2">
         <h1 className="text-2xl font-bold text-gray-900">Groups</h1>
-        <button onClick={() => { setCreating(true); setNewName(''); setNewKind('created'); setPanelError(null) }} className={primary}>
+        <button onClick={() => { setCreating(true); setNewName(''); setNewKind('created'); setNewFeature(''); setPanelError(null) }} className={primary}>
           + New Group
         </button>
       </div>
       <p className="text-sm text-gray-500 mb-3 max-w-3xl">
-        A group holds rights on objects in shared repositories, such as glossary terms. Groups never
+        A group holds rights on one feature's items: glossary terms, or invoice templates. Groups never
         carry permissions: those stay on roles. These are the groups of <span className="font-mono">{tenantId}</span>.
         {isPlatform && ' Their members can come from any tenant.'}
       </p>
@@ -417,9 +449,9 @@ export default function GroupsPage() {
           <dd>Made by the app, which adds and removes the people.</dd>
         </>}
         <dt className="font-medium text-gray-700">Created</dt>
-        <dd>Made here, to own items. You add the people, and you can delete it.</dd>
+        <dd>Made here, to own a feature's items. You add the people, and you can delete it.</dd>
         <dt className="font-medium text-gray-700">Approver</dt>
-        <dd>Made here, to approve what comes into other groups. You add the people, and you can delete it.</dd>
+        <dd>Made here, to approve what comes into a feature's groups. You add the people, and you can delete it.</dd>
       </dl>
 
       {error && (
@@ -436,6 +468,7 @@ export default function GroupsPage() {
             <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
               <tr>
                 <th className="px-4 py-3">Name</th>
+                <th className="px-4 py-3">Feature</th>
                 <th className="px-4 py-3">Kind</th>
                 <th className="px-4 py-3">Who is in it</th>
                 <th className="px-4 py-3">Id</th>
@@ -446,6 +479,7 @@ export default function GroupsPage() {
                 <tr key={g.id} onClick={() => openGroup(g)}
                   className={`cursor-pointer hover:bg-indigo-50 transition-colors ${openId === g.id ? 'bg-indigo-50' : ''}`}>
                   <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
+                  <td className="px-4 py-3">{featureCell(g)}</td>
                   <td className="px-4 py-3">
                     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${KIND_COLOUR[g.kind]}`}>
                       {KIND_LABEL[g.kind]}
@@ -461,8 +495,8 @@ export default function GroupsPage() {
           <h2 className="text-lg font-semibold text-gray-900 mb-1">People</h2>
           <p className="text-sm text-gray-500 mb-4 max-w-3xl">
             {isPlatform && 'The people of the platform tenant itself. '}
-            A person's default group owns the glossary terms they write. It can be the whole tenant
-            or a group they are in.
+            A person's default group owns what they write. They have one for each feature: the whole
+            tenant, or a created group they are in that is for that feature.
           </p>
           {people.length === 0 ? (
             <p className="text-gray-500 text-sm">No people in this tenant yet.</p>
@@ -472,14 +506,13 @@ export default function GroupsPage() {
                 <tr>
                   <th className="px-4 py-3">Person</th>
                   <th className="px-4 py-3">Groups</th>
-                  <th className="px-4 py-3">Default group</th>
+                  {FEATURES.map(f => <th key={f.id} className="px-4 py-3">New {f.items} go to</th>)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 bg-white">
                 {people.map(u => {
                   const ug = memberships[u.id]
                   const inGroups = (ug?.groups ?? []).map(id => byId[id]).filter((g): g is Group => !!g)
-                  const choices = [...(wholeTenant ? [wholeTenant] : []), ...inGroups.filter(g => g.kind === 'created')]
                   return (
                     <tr key={u.id}>
                       <td className="px-4 py-3">
@@ -500,17 +533,23 @@ export default function GroupsPage() {
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3">
-                        {ug && (
-                          <select value={ug.default_group_id} onChange={e => void setDefault(u.id, e.target.value)}
-                            className="border border-gray-300 rounded-lg px-2 py-1 text-sm">
-                            {choices.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-                            {!choices.some(g => g.id === ug.default_group_id) && (
-                              <option value={ug.default_group_id}>{byId[ug.default_group_id]?.name ?? ug.default_group_id}</option>
+                      {FEATURES.map(f => {
+                        const offered = [...(wholeTenant ? [wholeTenant] : []),
+                          ...inGroups.filter(g => g.kind === 'created' && g.repository_id === f.id)]
+                        const now = ug && defaultFor(ug, f, byId[ug.default_group_id], wholeTenant?.id ?? ug.default_group_id)
+                        return (
+                          <td key={f.id} className="px-4 py-3">
+                            {now && (
+                              <select aria-label={`New ${f.items} of ${nameOf(u)} go to`} value={now}
+                                onChange={e => void setDefault(u.id, e.target.value, f.id)}
+                                className="border border-gray-300 rounded-lg px-2 py-1 text-sm max-w-[14rem]">
+                                {offered.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                                {!offered.some(g => g.id === now) && <option value={now}>{byId[now]?.name ?? now}</option>}
+                              </select>
                             )}
-                          </select>
-                        )}
-                      </td>
+                          </td>
+                        )
+                      })}
                     </tr>
                   )
                 })}
@@ -530,6 +569,7 @@ export default function GroupsPage() {
               <span className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-xs font-medium ${KIND_COLOUR[open.kind]}`}>
                 {KIND_LABEL[open.kind]}
               </span>
+              {featureOf(open) && <span className="ml-2 text-xs text-gray-600">{featureOf(open)!.name}</span>}
             </div>
             <button onClick={() => setOpenId(null)} aria-label="Close"
               className="text-gray-400 hover:text-gray-600 text-xl font-light leading-none mt-0.5">×</button>
@@ -594,6 +634,36 @@ export default function GroupsPage() {
               </div>
             )}
 
+            {isMade(open.kind) && !open.repository_id && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 space-y-2 text-sm text-gray-700">
+                <h3 className={heading}>Feature</h3>
+                {choices.length === 0 ? (
+                  <p>
+                    It approves for more than one feature, so it can't be given one yet. Make an approver group for
+                    one of them, set it under <Link to="/admin/tenant/approver-groups" className="text-indigo-700 underline">Approver groups</Link>,
+                    then come back here.
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      {open.kind === 'created'
+                        ? 'It was made before groups had a feature, when a group could own only glossary terms. If it owns any, choose Glossary. Until you choose, nobody can be given it as a default group.'
+                        : 'It was made before groups had a feature. Until you choose, it can\'t be set as an approver anywhere new.'}
+                      {' '}It can't be changed later.
+                    </p>
+                    <div className="flex gap-2">
+                      <select aria-label="Feature" value={feature} onChange={e => setFeature(e.target.value)}
+                        className="flex-1 min-w-0 border border-gray-300 rounded-lg px-2 py-1.5 text-sm bg-white">
+                        <option value="">Choose a feature…</option>
+                        {choices.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                      </select>
+                      <button onClick={() => void chooseFeature()} disabled={busy || !feature} className={secondary}>Choose</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {hasMembers(open.kind) && (
               <div>
                 <h3 className={heading}>Members</h3>
@@ -607,7 +677,7 @@ export default function GroupsPage() {
                           <div className="text-sm text-gray-900 truncate">{m.user ? nameOf(m.user) : m.id}</div>
                           <div className="text-xs text-gray-400 truncate">
                             {m.user?.email}
-                            {memberships[m.id]?.default_group_id === open.id && <span className="ml-2 text-indigo-600">default</span>}
+                            {memberships[m.id] && [memberships[m.id].default_group_id, ...Object.values(memberships[m.id].default_groups)].includes(open.id) && <span className="ml-2 text-indigo-600">default</span>}
                           </div>
                           {isPlatform && (
                             <div className="text-xs text-gray-500 truncate">
@@ -660,12 +730,13 @@ export default function GroupsPage() {
                     </p>
                     {places.length > 0 && (
                       <div>
-                        <p>{approverTakesOver ? 'The group that takes over does this:'
-                          : 'There is no other approver group to do this, so the graveyard does until you set another approver:'}</p>
-                        <ul className="list-disc pl-5">{places.map(p => <li key={p}>{p}</li>)}</ul>
+                        <p>{!approverTakesOver ? 'There is no other approver group to do this, so the graveyard does until you set another approver:'
+                          : successors.length > 0 ? 'The group that takes over does this:'
+                            : 'No other approver group can do all of this, since each is for one feature. Set another approver for each under Approver groups first:'}</p>
+                        <ul className="list-disc pl-5">{places.map(p => <li key={p.what}>{p.what}</li>)}</ul>
                       </div>
                     )}
-                    {(open.kind === 'created' || approverTakesOver) && (
+                    {(open.kind === 'created' || (approverTakesOver && successors.length > 0)) && (
                       <label className="block">
                         <span className="block text-gray-700 mb-1">Who takes over</span>
                         <select value={successor} onChange={e => setSuccessor(e.target.value)}
@@ -708,6 +779,16 @@ export default function GroupsPage() {
                   onChange={e => setNewName(e.target.value)} className={input} />
               </div>
               <fieldset>
+                <legend className="block text-sm font-medium text-gray-700 mb-1">Feature</legend>
+                {FEATURES.map(f => (
+                  <label key={f.id} className="flex items-center gap-2 py-1 text-sm font-medium text-gray-900">
+                    <input type="radio" name="new-group-feature" required checked={newFeature === f.id}
+                      onChange={() => setNewFeature(f.id)} />
+                    {f.name}
+                  </label>
+                ))}
+              </fieldset>
+              <fieldset>
                 <legend className="block text-sm font-medium text-gray-700 mb-1">Kind</legend>
                 {MADE_KINDS.map(({ kind, means }) => (
                   <label key={kind} className="flex items-start gap-2 py-1 text-sm">
@@ -717,11 +798,11 @@ export default function GroupsPage() {
                       <span className="block text-gray-500">{means}</span></span>
                   </label>
                 ))}
-                <p className="text-xs text-gray-400">It can't be changed later.</p>
+                <p className="text-xs text-gray-400">Neither the feature nor the kind can be changed later.</p>
               </fieldset>
               <div className="flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => setCreating(false)} className={secondary}>Cancel</button>
-                <button type="submit" disabled={busy || !newName.trim()} className={primary}>
+                <button type="submit" disabled={busy || !newName.trim() || !newFeature} className={primary}>
                   {busy ? 'Creating…' : 'Create'}
                 </button>
               </div>

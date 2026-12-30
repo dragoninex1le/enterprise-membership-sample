@@ -285,7 +285,9 @@ export interface Group {
   kept_by?: string | null
   step?: string | null
   organization_id?: string | null
-  /** On a repository's own whole-tenant group: that repository. */
+  /** The one repository it is for: whose own whole-tenant group it is, or where a created
+   * group owns and an approver group approves. None on a group made before groups had one,
+   * until an admin chooses it. EMS calls a repository a feature (lib/tenantGroups.ts). */
   repository_id?: string | null
 }
 /** Stored members only: the whole tenant is implied. `member_tenants` gives each member's
@@ -294,5 +296,9 @@ export interface Group {
 export interface GroupMembers {
   group: Group; members: string[]; member_tenants: Record<string, string>; tenants?: string[]
 }
-/** A user's stored groups in one tenant, and the group a new object of theirs takes. */
-export interface UserGroups { tenant_id: string; user_id: string; groups: string[]; default_group_id: string }
+/** A user's stored groups in one tenant, and the group a new object of theirs takes: by
+ * repository where they have a default of its own there, `default_group_id` everywhere else. */
+export interface UserGroups {
+  tenant_id: string; user_id: string; groups: string[]; default_group_id: string
+  default_groups: Record<string, string>
+}

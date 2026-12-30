@@ -1,8 +1,8 @@
 """EMS's repository content on the group design: invoice templates and the glossary.
 
 The store passes Porth's conformance pack (PORTH-778), and the two APIs behave end to end
-on a stand-in table: a template owned by the whole tenant, shared with the organisation
-and taken up (PORTH-780); a glossary term written as a private addition and approved step
+on a stand-in table: a template owned by a group, shared with its tenant and then the
+organisation, and taken up (PORTH-780); a glossary term written as a private addition and approved step
 by step by approver groups, with held edits and taking back out (PORTH-779).
 
 moto does not enforce IAM, so the tenant fence on the table and the by-group index is
@@ -182,11 +182,16 @@ def _kept(org, features=("templates", "glossary")):
 
 
 def _event(tenant, user, org="org-1", sharing=False, perms=(), groups=(), default="",
-           approving=(), operator=False, owns_roots=(), kept=None):
+           approving=(), operator=False, owns_roots=(), kept=None, defaults=None, group_for=None):
+    """*defaults*: the user's default group by feature; *group_for*: the feature of each of
+    their groups that is for one."""
     groups = (*groups, *(_kept(org) if kept is None else kept))
+    entry = lambda feature, g: groups_model.repository_entry(f"sample-app:{feature}", g)  # noqa: E731
     ctx = {"tenant_id": tenant, "environment": "e-test", "user_id": user, "porth_user_id": user,
            "organization_id": org or "", "permissions": ",".join(sorted(perms)),
            "groups": ",".join(groups), "default_group": default or f"{tenant}:tenant",
+           "default_groups": ",".join(entry(f, g) for f, g in (defaults or {}).items()),
+           "group_repositories": ",".join(entry(f, g) for g, f in (group_for or {}).items()),
            "approves": ",".join(approving), "owns_roots": ",".join(owns_roots),
            "route_kind": "session",
            "surface": "sample-app:admin", "hatch": "identity-provider:auth0"}
@@ -224,9 +229,12 @@ def apis(table, monkeypatch):
 
 @pytest.fixture
 def desks(apis):
-    """acme and globex share org-1; initech is in org-2. globex's reviewers approve
-    templates proposed to org-1, and initech's curators those proposed to everyone."""
+    """acme and globex share org-1; initech is in org-2. acme's checkers approve templates
+    proposed to the whole of acme, globex's reviewers those proposed to org-1, and initech's
+    curators those proposed to everyone."""
     return {
+        "tenant": apis("acme", "t1", sharing=True, groups=("acme:approver:checkers",),
+                       approving=(approves_templates("tenant", "acme", "acme:approver:checkers"),)),
         "organisation": apis("globex", "o1", sharing=True, groups=("globex:reviewers",),
                              approving=(approves_templates("organisation", "org-1", "globex:reviewers"),)),
         "everyone": apis("initech", "e1", org="org-2", sharing=True, groups=("initech:curators",),
@@ -254,11 +262,13 @@ def _waiting(client):
 def test_a_template_shared_with_the_organisation(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme, payment_terms="30 days")
-    # Everyone before the organisation is out of order.
-    out = acme.post(f"/sample/templates/{tid}/share", json={"group": "everyone"})
-    assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
+    # The organisation before the whole tenant is out of order, and so is everyone before it.
+    for early in ("organisation", "everyone"):
+        out = acme.post(f"/sample/templates/{tid}/share", json={"group": early})
+        assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
+    _share(acme, desks, tid, "tenant")
     proposed = acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).json()
-    assert proposed["status"]["waiting"] == ["organisation"] and proposed["shared"] == []
+    assert proposed["status"]["waiting"] == ["organisation"] and proposed["shared"] == ["tenant"]
 
     # Proposed is not shared: readers have nothing until the approver group approves, and
     # the approver group reads it, on its desk and not in its list of shared templates.
@@ -275,7 +285,7 @@ def test_a_template_shared_with_the_organisation(apis, desks):
 
     shared = desks["organisation"].post(f"/shared/templates/{tid}/approve",
                                         json={"group": "organisation"}).json()
-    assert shared["shared"] == ["organisation"] and shared["owner_group"] == ACME_TEMPLATES
+    assert shared["shared"] == ["tenant", "organisation"] and shared["owner_group"] == ACME_TEMPLATES
     assert _waiting(desks["organisation"]) == []
     assert [t["object_id"] for t in globex.get("/shared/templates").json()] == [tid]
     read = globex.get(f"/shared/templates/{tid}").json()
@@ -310,7 +320,7 @@ def test_who_reads_a_shared_template_is_who_is_in_the_group_it_was_shared_into(a
     gives nothing by itself; being in the group does, listed and opened alike."""
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
-    _share(acme, desks, tid, "organisation")
+    _share(acme, desks, tid, "tenant", "organisation")
 
     def reads(**who):
         reader = apis(who.pop("tenant", "globex"), "u2", sharing=True, **who)
@@ -340,6 +350,7 @@ def test_the_groups_ems_shares_into_approve_nothing(apis, desks):
     """Everybody is in them, so an entry naming one as an approver group counts for nothing."""
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
+    _share(acme, desks, tid, "tenant")
     acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
     group = ems_group("templates", "organisation", "org-1")
     reader = apis("globex", "u2", sharing=True,
@@ -352,17 +363,19 @@ def test_the_groups_ems_shares_into_approve_nothing(apis, desks):
 def test_a_template_sent_back_says_why_and_can_be_proposed_again(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
+    _share(acme, desks, tid, "tenant")
     acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
     back = desks["organisation"].post(f"/shared/templates/{tid}/decline",
                                       json={"group": "organisation", "reason": "no VAT number"})
     assert back.status_code == 200
     status = acme.get(f"/sample/templates/{tid}").json()["status"]
-    assert status["waiting"] == [] and status["shared"] == []
+    assert status["waiting"] == [] and status["shared"] == ["tenant"]
     assert status["sent_back"]["reason"] == "no VAT number" and status["sent_back"]["by_tenant"] == "globex"
-    # Nothing shares it, so the correction is live, and it is proposed again.
+    # Out of the tenant too, nothing shares it: the correction is live, and it is proposed again.
+    acme.post(f"/sample/templates/{tid}/unshare", json={"group": "tenant"})
     fixed = acme.put(f"/sample/templates/{tid}", json={"name": "With VAT"})
     assert fixed.status_code == 200 and fixed.json()["name"] == "With VAT"
-    _share(acme, desks, tid, "organisation", "everyone")
+    _share(acme, desks, tid, "tenant", "organisation", "everyone")
     assert [t["name"] for t in apis("initech", "u3", org="org-2", sharing=True)
             .get("/shared/templates").json()] == ["With VAT"]
     assert acme.get(f"/sample/templates/{tid}").json()["status"]["sent_back"] is None
@@ -372,7 +385,7 @@ def test_an_edit_to_a_shared_template_waits_for_the_widest_step(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     reader = apis("globex", "u2", sharing=True)
     tid = _template(acme, footer="Old")
-    _share(acme, desks, tid, "organisation")
+    _share(acme, desks, tid, "tenant", "organisation")
 
     held = acme.put(f"/sample/templates/{tid}", json={"name": "Standard", "footer": "New"})
     assert held.status_code == 202 and held.json()["step"] == "organisation"
@@ -408,33 +421,36 @@ def test_an_edit_to_a_shared_template_waits_for_the_widest_step(apis, desks):
 def test_what_is_held_goes_back_when_the_template_is_no_longer_shared(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
-    _share(acme, desks, tid, "organisation")
+    _share(acme, desks, tid, "tenant", "organisation")
     acme.put(f"/sample/templates/{tid}", json={"name": "Later"})
+    # Out of the organisation, the whole tenant's approver group has it to decide.
     acme.post(f"/sample/templates/{tid}/unshare", json={"group": "organisation"})
+    assert _waiting(desks["tenant"]) == [("change", "tenant", "Standard")]
+    acme.post(f"/sample/templates/{tid}/unshare", json={"group": "tenant"})
     now = acme.get(f"/sample/templates/{tid}").json()
     assert now["name"] == "Standard" and now["held"] == []
     assert [r["name"] for r in now["returned"]] == ["Later"]
-    assert _waiting(desks["organisation"]) == []
+    assert _waiting(desks["organisation"]) == [] == _waiting(desks["tenant"])
 
 
 def test_an_approver_group_takes_a_template_back_out(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
-    _share(acme, desks, tid, "organisation", "everyone")
+    _share(acme, desks, tid, "tenant", "organisation", "everyone")
     out = desks["organisation"].post(f"/shared/templates/{tid}/take-out",
                                      json={"group": "organisation", "reason": "out of date"})
-    assert out.status_code == 200 and out.json()["shared"] == []
+    assert out.status_code == 200 and out.json()["shared"] == ["tenant"]
     status = acme.get(f"/sample/templates/{tid}").json()["status"]
     assert status["taken_out"]["step"] == "organisation" and status["taken_out"]["reason"] == "out of date"
     assert apis("initech", "u3", org="org-2", sharing=True).get("/shared/templates").json() == []
 
 
 def test_nobody_decides_a_template_they_had_a_hand_in(apis, desks):
-    """A platform group approves for the organisation here, with people of the owner tenant
-    in it: whoever created, proposed or edited it still does not, and a member who did none
-    of that does."""
-    reviewers = "platform:template-reviewers"
-    approving = (approves_templates("organisation", "org-1", reviewers),)
+    """The approver group of the whole tenant's step has the same people in it as write the
+    templates: whoever created, proposed or edited one still does not decide it, and a member
+    who did none of that does."""
+    reviewers = "acme:approver:reviewers"
+    approving = (approves_templates("tenant", "acme", reviewers),)
 
     def person(user, sharing=False):
         return apis("acme", user, sharing=sharing, perms=TEMPLATES, groups=(reviewers,), approving=approving)
@@ -442,14 +458,14 @@ def test_nobody_decides_a_template_they_had_a_hand_in(apis, desks):
     tid = _template(person("creator"))
     person("editor").put(f"/sample/templates/{tid}", json={"name": "Standard", "footer": "x"})
     person("licensor").put(f"/sample/templates/{tid}/conditions", json={"conditions": ["attribution"]})
-    person("proposer").post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
+    person("proposer").post(f"/sample/templates/{tid}/share", json={"group": "tenant"})
     for user in ("creator", "editor", "licensor", "proposer"):
         refused = person(user, sharing=True).post(f"/shared/templates/{tid}/approve",
-                                                  json={"group": "organisation"})
+                                                  json={"group": "tenant"})
         assert refused.status_code == 403 and refused.json()["detail"]["reason"] == sc.HAD_A_HAND, user
         assert _waiting(person(user, sharing=True)) == []
     assert person("colleague", sharing=True).post(
-        f"/shared/templates/{tid}/approve", json={"group": "organisation"}).status_code == 200
+        f"/shared/templates/{tid}/approve", json={"group": "tenant"}).status_code == 200
     # Nor does whoever made a held edit accept it.
     sid = person("editor").put(f"/sample/templates/{tid}", json={"name": "Again"}).json()["suggestion"]["id"]
     own = person("editor", sharing=True).post(f"/shared/templates/{tid}/suggestions/{sid}/accept")
@@ -459,7 +475,8 @@ def test_nobody_decides_a_template_they_had_a_hand_in(apis, desks):
 
 
 def test_a_template_shared_before_approval_was_needed_stays_shared(apis, desks, table):
-    """Its readers keep it; its next edit is held like any other."""
+    """Its readers keep it; its next edit is held like any other. Nor does it go back for the
+    whole tenant's step, which came later (PORTH-789): it goes on to everyone."""
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
     store = sc.SharedContentStore(table, "e-test")
@@ -472,9 +489,10 @@ def test_a_template_shared_before_approval_was_needed_stays_shared(apis, desks, 
     assert [t["object_id"] for t in reader.get("/shared/templates").json()] == [tid]
     assert acme.put(f"/sample/templates/{tid}", json={"name": "New"}).status_code == 202
     assert _waiting(desks["organisation"]) == [("change", "organisation", "Standard")]
+    _share(acme, desks, tid, "everyone")
 
 
-def test_a_template_belongs_to_the_whole_tenant(apis):
+def test_a_template_belongs_to_the_whole_tenant_unless_its_writer_has_a_default_group(apis):
     creator = apis("acme", "u1", perms=TEMPLATES)
     tid = creator.post("/sample/templates", json={"name": "Standard"}).json()["object_id"]
     # Another user of the tenant, with the edit permission, edits it: the creator's
@@ -490,12 +508,117 @@ def test_a_template_belongs_to_the_whole_tenant(apis):
     assert apis("globex", "u9", perms=TEMPLATES).get(f"/sample/templates/{tid}").status_code == 404
 
 
+def _designer(apis, user, **more):
+    """Somebody in acme's templates group, who writes for it, and in its glossary group."""
+    return apis("acme", user, perms=TEMPLATES | {"glossary.write"},
+                groups=("acme:designers", "acme:writers"),
+                defaults={"invoice-templates": "acme:designers", "glossary": "acme:writers"},
+                group_for={"acme:designers": "invoice-templates", "acme:writers": "glossary"}, **more)
+
+
+def test_a_groups_template_is_its_own_until_the_whole_tenant_approves_it(apis, desks):
+    """PORTH-789: a template works like a glossary term, with a group of its tenant for owner."""
+    designer, colleague = _designer(apis, "d1"), apis("acme", "u2", perms=TEMPLATES)
+    reading = apis("acme", "u2", sharing=True, perms=TEMPLATES)
+    tid = _template(designer, footer="Draft")
+    assert designer.get(f"/sample/templates/{tid}").json()["owner_group"] == "acme:designers"
+    assert _designer(apis, "d2").put(f"/sample/templates/{tid}",
+                                     json={"name": "Standard", "footer": "Ready"}).status_code == 200
+    # The rest of the tenant neither lists nor opens it, whatever their role allows.
+    assert colleague.get("/sample/templates").json() == [] == reading.get("/shared/templates").json()
+    assert colleague.get(f"/sample/templates/{tid}").status_code == 404
+
+    designer.post(f"/sample/templates/{tid}/share", json={"group": "tenant"})
+    assert _waiting(desks["tenant"]) == [("proposal", "tenant", "Standard")]
+    assert reading.get("/shared/templates").json() == []
+    assert desks["tenant"].post(f"/shared/templates/{tid}/approve", json={"group": "tenant"}).status_code == 200
+    # Approved, the whole tenant reads it as readers do, and its owners as theirs.
+    assert [t["object_id"] for t in reading.get("/shared/templates").json()] == [tid]
+    assert _designer(apis, "d2", sharing=True).get("/shared/templates").json() == []
+    assert "held" not in colleague.get(f"/sample/templates/{tid}").json()
+    assert "held" in designer.get(f"/sample/templates/{tid}").json()
+    assert colleague.put(f"/sample/templates/{tid}", json={"name": "No"}).status_code == 403
+    assert apis("globex", "u3", sharing=True).get("/shared/templates").json() == []
+    # Its next edit waits for the whole tenant's approver group.
+    assert designer.put(f"/sample/templates/{tid}", json={"name": "Later"}).status_code == 202
+    assert _waiting(desks["tenant"]) == [("change", "tenant", "Standard")]
+
+
+def test_a_template_is_handed_to_a_group_for_templates(apis):
+    designer = _designer(apis, "d1")
+    assert designer.get("/sample/templates/me").json() == {
+        "owner_groups": [ACME_TEMPLATES, "acme:designers"], "default_group": "acme:designers"}
+    tid = _template(designer)
+
+    def hand_to(group, who=designer):
+        return who.put(f"/sample/templates/{tid}/owner", json={"group_id": group})
+
+    for group, reason in (("acme:writers", "owner_group_of_another_repository"),
+                          (ACME_GLOSSARY, "owner_group_outside_tenant"),
+                          ("acme:approver:checkers", "owner_group_outside_tenant"),
+                          ("globex:tenant", "owner_group_outside_tenant")):
+        refused = hand_to(group)
+        assert refused.status_code == 409 and refused.json()["detail"]["reason"] == reason, group
+    assert hand_to("acme:tenant").json()["owner_group"] == ACME_TEMPLATES
+    # It is the whole tenant's now, so anyone there with the permission hands it on.
+    assert hand_to("acme:designers", apis("acme", "u2", perms={"templates.read"})).status_code == 403
+    colleague = apis("acme", "u2", perms=TEMPLATES)
+    assert [t["object_id"] for t in colleague.get("/sample/templates").json()] == [tid]
+    assert hand_to("acme:designers", colleague).json()["owner_group"] == "acme:designers"
+    assert colleague.get("/sample/templates").json() == []
+    assert [r["act"] for r in designer.get(f"/sample/templates/{tid}/track").json()].count("change-owner") == 2
+
+
+def test_a_copy_belongs_to_the_group_its_taker_writes_templates_for(apis, desks):
+    acme = apis("acme", "u1", perms=TEMPLATES)
+    tid = _template(acme)
+    acme.put(f"/sample/templates/{tid}/take-up", json={"allowed": True})
+    _share(acme, desks, tid, "tenant", "organisation")
+    taker = apis("globex", "u2", sharing=True, perms=TEMPLATES, groups=("globex:design",),
+                 defaults={"invoice-templates": "globex:design"})
+    assert taker.post(f"/shared/templates/{tid}/take-up").json()["owner_group"] == "globex:design"
+
+
+def test_each_feature_has_a_default_group_and_owner_groups_of_its_own(apis):
+    me = _designer(apis, "d1", sharing=True)
+    term = me.post("/shared/glossary", json={"title": "Accrual"}).json()
+    assert term["owner_group"] == "acme:writers"
+    said = me.get("/shared/glossary/me").json()
+    assert (said["default_group"], said["owner_groups"]) == ("acme:writers", [ACME_GLOSSARY, "acme:writers"])
+    refused = me.put(f"/shared/glossary/{term['object_id']}/owner", json={"group_id": "acme:designers"})
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["reason"] == "owner_group_of_another_repository"
+
+
+def test_a_group_from_before_groups_had_a_feature_owns_terms_alone(apis):
+    """Only a term could belong to a group then, so none of its templates can turn up in a
+    group an administrator has since made the glossary's."""
+    old = {"groups": ("acme:old",), "default": "acme:old", "perms": TEMPLATES | {"glossary.write"}}
+    me, reading = apis("acme", "u1", **old), apis("acme", "u1", sharing=True, **old)
+    assert me.get("/sample/templates/me").json() == {
+        "owner_groups": [ACME_TEMPLATES], "default_group": ACME_TEMPLATES}
+    tid = _template(me)
+    assert me.get(f"/sample/templates/{tid}").json()["owner_group"] == ACME_TEMPLATES
+    refused = me.put(f"/sample/templates/{tid}/owner", json={"group_id": "acme:old"})
+    assert refused.status_code == 409
+
+    said = reading.get("/shared/glossary/me").json()
+    assert (said["default_group"], said["owner_groups"]) == ("acme:old", [ACME_GLOSSARY, "acme:old"])
+    assert reading.post("/shared/glossary", json={"title": "Accrual"}).json()["owner_group"] == "acme:old"
+    # A default chosen for the glossary since then stands.
+    since = apis("acme", "u1", sharing=True, perms=TEMPLATES, groups=("acme:old", "acme:writers"), default="acme:old",
+                 defaults={"glossary": "acme:writers"}, group_for={"acme:writers": "glossary"})
+    assert since.get("/shared/glossary/me").json()["default_group"] == "acme:writers"
+
+
 def test_a_tenant_in_no_organisation_shares_with_everyone_directly(apis, desks):
     solo = apis("solo", "u1", org=None, perms=TEMPLATES)
     tid = solo.post("/sample/templates", json={"name": "Solo"}).json()["object_id"]
     refused = solo.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
     assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "no_organisation"
-    _share(solo, desks, tid, "everyone")
+    checker = apis("solo", "t1", org=None, sharing=True, groups=("solo:approver:checkers",),
+                   approving=(approves_templates("tenant", "solo", "solo:approver:checkers"),))
+    _share(solo, {**desks, "tenant": checker}, tid, "tenant", "everyone")
     assert [t["object_id"] for t in apis("initech", "u3", org="org-2", sharing=True)
             .get("/shared/templates").json()] == [tid]
 
@@ -929,10 +1052,27 @@ def _deliver(table, detail_type, detail, environment="e-test"):
         store=sc.SharedContentStore(table, "e-test"))
 
 
-def _replaced(table, group, successor):
+def _replaced(table, group, successor, **more):
     return _deliver(table, "group.replaced", {"tenant_id": "acme", "group_id": group,
                                               "actor": "admin", "action": "replaced",
-                                              "data": {"successor_id": successor}})
+                                              "data": {"successor_id": successor, **more}})
+
+
+def test_a_deleted_groups_items_never_go_to_another_features_group(table, apis):
+    """An administrator can name the wrong feature for an old group, so one for templates may
+    own terms. Its successor is for templates too, and those terms are the whole tenant's."""
+    designer = _designer(apis, "d1")
+    tid = _template(designer)
+    old = apis("acme", "d1", sharing=True, perms={"glossary.write"}, groups=("acme:designers",),
+               default="acme:designers")
+    term = old.post("/shared/glossary", json={"title": "Accrual"}).json()
+    assert term["owner_group"] == "acme:designers"
+
+    assert _replaced(table, "acme:designers", "acme:brand",
+                     successor_repository_id="sample-app:invoice-templates")["objects"] == 2
+    store = sc.SharedContentStore(table, "e-test")
+    assert store.get("invoice-templates", "template", tid)["owner_group"] == "acme:brand"
+    assert store.get("glossary", "term", term["object_id"])["owner_group"] == ACME_GLOSSARY
 
 
 def test_a_deleted_groups_terms_and_rows_move_to_its_successor(people, apis, table):

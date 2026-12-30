@@ -93,6 +93,9 @@ export interface GlossaryMe {
   organization_id: string | null
   /** Every group the caller is in, their whole tenant and the groups EMS keeps included. */
   groups: string[]
+  /** Those that may own a term: the glossary's whole tenant first, then the created ones. */
+  owner_groups: string[]
+  /** What a new term of theirs belongs to. */
   default_group: string
   may_write: boolean
   desks: Desk[]

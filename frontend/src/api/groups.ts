@@ -11,14 +11,18 @@ export const groupsApi = {
   /** The tenant's built-in groups first, then those its administrator made, by name. */
   list: (tenantId: string) =>
     apiClient.get<Group[]>('/groups/', { params: { tenant_id: tenantId } }).then(r => r.data),
-  /** Which kind it is can't be changed afterwards. */
-  create: (tenantId: string, name: string, kind: 'created' | 'approver') =>
-    apiClient.post<Group>('/groups/', { tenant_id: tenantId, name, kind }).then(r => r.data),
+  /** Neither its kind nor the repository it is for can be changed afterwards. */
+  create: (tenantId: string, name: string, kind: 'created' | 'approver', repositoryId: string) =>
+    apiClient.post<Group>('/groups/', { tenant_id: tenantId, name, kind, repository_id: repositoryId }).then(r => r.data),
   /** A group and, for one an admin made or the graveyard, its members and their tenants. */
   get: (tenantId: string, groupId: string) =>
     apiClient.get<GroupMembers>(`/groups/${seg(tenantId)}/${seg(groupId)}`).then(r => r.data),
   rename: (tenantId: string, groupId: string, name: string) =>
     apiClient.patch<Group>(`/groups/${seg(tenantId)}/${seg(groupId)}`, { name }).then(r => r.data),
+  /** Say which repository a group made without one is for, once. A member whose default
+   * group it was everywhere has it as their default there instead. */
+  setRepository: (tenantId: string, groupId: string, repositoryId: string) =>
+    apiClient.patch<Group>(`/groups/${seg(tenantId)}/${seg(groupId)}`, { repository_id: repositoryId }).then(r => r.data),
   /** Delete a created or approver group. Porth can't see what a group owns in each
    * application, so it asks which takes over: the whole tenant, or another created group.
    * Where an approver group approves, another approver group does. */
@@ -33,8 +37,9 @@ export const groupsApi = {
     apiClient.delete(`/groups/${seg(tenantId)}/${seg(groupId)}/members/${seg(userId)}`),
   userGroups: (tenantId: string, userId: string) =>
     apiClient.get<UserGroups>(`/groups/${seg(tenantId)}/users/${seg(userId)}`).then(r => r.data),
-  /** The whole-tenant group, or a created group the user is in. */
-  setDefault: (tenantId: string, userId: string, groupId: string) =>
-    apiClient.put<UserGroups>(`/groups/${seg(tenantId)}/users/${seg(userId)}/default`, { group_id: groupId })
-      .then(r => r.data),
+  /** Their default group in one repository: the whole-tenant group, or a created group the
+   * user is in. */
+  setDefault: (tenantId: string, userId: string, groupId: string, repositoryId: string) =>
+    apiClient.put<UserGroups>(`/groups/${seg(tenantId)}/users/${seg(userId)}/default`,
+      { group_id: groupId, repository_id: repositoryId }).then(r => r.data),
 }

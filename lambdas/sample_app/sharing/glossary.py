@@ -5,9 +5,9 @@ EMS's glossary works like a small wiki, shaped like ElegansPedia: one shared roo
 tenant reads. Every route is here, on the sharing API.
 
 1. **A private addition.** Writing a term needs ``glossary.write``, the one permission
-   the glossary has. The term is owned by the writer's default group (the tenant's
-   whole-tenant group when they are in none); that group sees it and may edit, delete
-   and share it.
+   the glossary has. The term is owned by the writer's default group for the glossary (the
+   tenant's whole-tenant group when they have none); that group sees it and may edit,
+   delete and share it.
 2. **Proposed to the whole tenant**, then **the whole organisation**, then **everyone**.
    Each step waits for that step's approver group (set in Porth's administration,
    PORTH-766: the tenant's for the tenant step, the organisation's, then everyone's),
@@ -172,14 +172,15 @@ def my_terms(ctx=Depends(context)) -> list[dict]:
 
 @router.get("/me")
 def me(ctx=Depends(context)) -> dict:
-    """Who the reader is to the glossary: their groups, the group a new term of theirs
-    takes, whether they may write one, and the desks their approver groups have."""
+    """Who the reader is to the glossary: their groups, those that may own a term, the one a
+    new term of theirs takes, whether they may write one, and their approver groups' desks."""
     store, caller, _ = ctx
     return {
         "tenant_id": caller.tenant_id, "user_id": caller.user_id,
         "organization_id": caller.organization_id,
         "groups": sorted(check.groups_held(caller, _repo())),
-        "default_group": sc.owner_group(REPO, caller.default_group, caller.tenant_id),
+        "owner_groups": check.own_groups(caller, _repo()),
+        "default_group": caller.default_group_in(_repo()),
         "may_write": bool(check.may_create(caller, _repo(), TYPE)),
         "desks": [asdict(d) for d in check.desks(caller, _repo())],
         "owns_root": _repo().id in caller.owns_roots,
@@ -340,16 +341,7 @@ def change_owner(object_id: str, body: OwnerBody, ctx=Depends(context)) -> dict:
     """The owner group hands the term to another group of its tenant (or the whole
     tenant). It never leaves the tenant."""
     store, caller, _ = ctx
-    item, decision = sc.require(store, caller, REPO, TYPE, "change-owner", object_id)
-    try:
-        group = moves.change_owner(item.get("owner_tenant_id"), body.group_id, _repo())
-    except moves.MoveRefused as exc:
-        raise sc.refused(exc) from exc
-    number = int(item["access_number"])
-    saved = APPROVALS.write(store, {**item, "owner_group": group}, was=number)
-    store.append(tr.record("change-owner", sc.ref(REPO, TYPE, object_id), caller, rule="allowed",
-                           number=number, group=decision.group, to_group=group))
-    return describe(saved)
+    return APPROVALS.change_owner(store, caller, object_id, body.group_id)
 
 
 # response_model=None, response_class=Response: FastAPI 0.111 (the Lambda's pin) reads
