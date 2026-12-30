@@ -7,9 +7,11 @@
 // platform admin. A platform group (one made there, or the graveyard) can have
 // people from any tenant as its members, each acting from their own (PORTH-787).
 //
-// The platform admin also sees the groups EMS keeps (PORTH-789): Everyone, and everyone in
-// each organisation. Templates and terms are shared into them; each has its own approvers,
-// a separate group for each kind of item, set under Approver groups.
+// Every group is in one list, and its kind says whether it is implied: people are in an
+// implied group without anybody adding them. The whole tenant is one, and so, for the
+// platform admin, are the groups EMS keeps (PORTH-789): Everyone, and everyone in each
+// organisation. Templates and terms are shared into those; who approves what comes into
+// each is set under Approver groups.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { usePorthContext } from '../context/PorthContext'
@@ -26,10 +28,13 @@ import type { Group, GroupKind, Organization, User, UserGroups } from '../api/ty
 
 const KIND_LABEL: Record<GroupKind, string> = {
   created: 'Created',
-  tenant: 'Whole tenant (implied)',
+  tenant: 'Implied',
   graveyard: 'Graveyard',
-  application: 'Kept by the app',
+  application: 'Implied',
 }
+
+/** The list's order: the implied groups, widest first, then those people are added to. */
+const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'graveyard']
 
 const KIND_MEANS: Record<GroupKind, string> = {
   created: 'Its members are the people added to it here.',
@@ -179,7 +184,8 @@ export default function GroupsPage() {
       .sort((a, b) => label(a).localeCompare(label(b)))
   }, [isPlatform, people, memberships, rosters, outsiders, tenantId])
   const wholeTenant = groups.find(g => g.kind === 'tenant')
-  const kept = groups.filter(g => g.kind === 'application')
+  const listed = useMemo(
+    () => [...groups].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)), [groups])
   /** The steps that share into the groups the app keeps, by kind of item. */
   const itemSteps = useMemo(() => {
     const kinds = new Map<string, ApprovalStep[]>()
@@ -270,7 +276,7 @@ export default function GroupsPage() {
       const n = holds[g.id].length
       return <span className="text-gray-700">everyone in {n === 1 ? '1 tenant' : `${n} tenants`}</span>
     }
-    if (!hasMembers(g.kind)) return <span className="text-gray-400">implied</span>
+    if (g.kind === 'tenant') return <span className="text-gray-700">everyone in this tenant</span>
     const n = membersOf(g.id).length
     return <span className="text-gray-700">{n === 1 ? '1 person' : `${n} people`}</span>
   }
@@ -308,7 +314,8 @@ export default function GroupsPage() {
       <p className="text-sm text-gray-500 mb-6 max-w-3xl">
         A group holds rights on objects in shared repositories, such as glossary terms. Groups never
         carry permissions: those stay on roles. These are the groups of <span className="font-mono">{tenantId}</span>.
-        {isPlatform && ' Their members can come from any tenant.'}
+        {isPlatform && ' Their members can come from any tenant.'} An implied group has its
+        people automatically; a created group has the people added to it.
       </p>
 
       {error && (
@@ -321,52 +328,17 @@ export default function GroupsPage() {
         </div>
       ) : (
         <>
-          {kept.length > 0 && (
-            <section className="mb-10">
-              <h2 className="text-lg font-semibold text-gray-900 mb-1">Groups items are shared into</h2>
-              <p className="text-sm text-gray-500 mb-4 max-w-3xl">
-                The app fills these itself, so nobody maintains a list. An item proposed to one is seen by its
-                approvers first, and by everybody in the group once they approve it. Where there is nobody yet,
-                items wait. Set them under <Link to="/admin/tenant/approver-groups" className="text-indigo-700 underline">Approver groups</Link>.
-              </p>
-              <table className="w-full text-sm border border-gray-200 rounded-lg overflow-hidden">
-                <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
-                  <tr>
-                    <th className="px-4 py-3">Group</th>
-                    <th className="px-4 py-3">Who is in it</th>
-                    {itemSteps.map(([s]) => (
-                      <th key={`${s.repository_id}/${s.object_type}`} className="px-4 py-3">{s.repository_name} approved by</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 bg-white">
-                  {kept.map(g => (
-                    <tr key={g.id} onClick={() => openGroup(g)}
-                      className={`cursor-pointer hover:bg-indigo-50 transition-colors ${openId === g.id ? 'bg-indigo-50' : ''}`}>
-                      <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
-                      <td className="px-4 py-3">{membersCell(g)}</td>
-                      {itemSteps.map(steps => (
-                        <td key={`${steps[0].repository_id}/${steps[0].object_type}`} className="px-4 py-3">{approvedBy(g, steps)}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          )}
-
-          {kept.length > 0 && <h2 className="text-lg font-semibold text-gray-900 mb-3">Groups of people</h2>}
           <table className="w-full text-sm border border-gray-200 rounded-lg overflow-hidden mb-10">
             <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
               <tr>
                 <th className="px-4 py-3">Name</th>
                 <th className="px-4 py-3">Kind</th>
-                <th className="px-4 py-3">Members</th>
+                <th className="px-4 py-3">Who is in it</th>
                 <th className="px-4 py-3">Id</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 bg-white">
-              {groups.filter(g => g.kind !== 'application').map(g => (
+              {listed.map(g => (
                 <tr key={g.id} onClick={() => openGroup(g)}
                   className={`cursor-pointer hover:bg-indigo-50 transition-colors ${openId === g.id ? 'bg-indigo-50' : ''}`}>
                   <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
@@ -476,6 +448,9 @@ export default function GroupsPage() {
                     </div>
                   ))}
                 </dl>
+                <p className="mt-2 text-xs text-gray-500">
+                  Set under <Link to="/admin/tenant/approver-groups" className="text-indigo-700 underline">Approver groups</Link>.
+                </p>
               </div>
             )}
 
