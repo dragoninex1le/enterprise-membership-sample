@@ -1,14 +1,14 @@
 // Every group is in one list whose kind says whether it is implied, filled by the app or
-// made here, and only one made here can be deleted. Invoice templates and the glossary each
+// made here (created, to own items, or approver), and only one made here can be deleted. Invoice templates and the glossary each
 // have groups of their own. On the approvers page a person picks a group and then its
-// approver; only a group made here is offered (PORTH-789). Porth is mocked.
+// approver; only an approver group is offered (PORTH-789). Porth is mocked.
 import { test, expect, type Page, type Route } from '@playwright/test'
 import { mockBootstrap, mockOrgs, DEFAULT_ORG, DEFAULT_TENANT } from '../helpers/mocks'
 
 const json = (route: Route, body: unknown) =>
   route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
-const group = (id: string, name: string, kind: string, more = {}) => ({ id, tenant_id: 'platform', name, kind, built_in: kind !== 'created', ...more })
+const group = (id: string, name: string, kind: string, more = {}) => ({ id, tenant_id: 'platform', name, kind, built_in: !['created', 'approver'].includes(kind), ...more })
 /** One feature's group for everyone, and its group for Acme Corp. */
 const ofFeature = (feature: string, name: string) => [
   group(`platform:app:sample-app:${feature}-everyone`, `${name}: everyone`, 'application', { kept_by: 'sample-app', step: `${feature}-everyone` }),
@@ -17,12 +17,13 @@ const ofFeature = (feature: string, name: string) => [
 const [GLOSSARY_ALL, GLOSSARY_ACME] = ofFeature('glossary', 'Glossary')
 const [TEMPLATES_ALL, TEMPLATES_ACME] = ofFeature('templates', 'Invoice templates')
 const KEPT = [GLOSSARY_ALL, GLOSSARY_ACME, TEMPLATES_ALL, TEMPLATES_ACME]
-const REVIEWERS = group('platform:reviewers', 'Template reviewers', 'created')
+const REVIEWERS = group('platform:approver:reviewers', 'Template reviewers', 'approver')
+const SALES = group('platform:sales', 'Sales team', 'created')
 /** Each feature's whole tenant, after the one with no feature, which only pickers offer. */
 const wholeTenant = (tenant: string) => [group(`${tenant}:tenant`, 'Whole tenant', 'tenant'),
   ...[['glossary', 'Glossary'], ['invoice-templates', 'Invoice templates']].map(([key, name]) =>
     group(`${tenant}:tenant:sample-app:${key}`, `${name}: whole tenant`, 'tenant', { repository_id: `sample-app:${key}` }))]
-const GROUPS = [...wholeTenant('platform'), group('graveyard', 'Graveyard', 'graveyard'), ...KEPT, REVIEWERS]
+const GROUPS = [...wholeTenant('platform'), group('graveyard', 'Graveyard', 'graveyard'), ...KEPT, REVIEWERS, SALES]
 
 const step = (repository: string, name: string, object_type: string, tributary: string) => ({
   into: tributary === 'tenant' ? '' : `${repository === 'glossary' ? 'glossary' : 'templates'}-${tributary}`,
@@ -62,6 +63,13 @@ async function mockPorth(page: Page, { tenant = 'platform', groups = GROUPS, tri
       groups = groups.filter(g => g.id !== gone)
       return json(route, { group: null, handed_over: [], to_graveyard: [] })
     }
+    if (route.request().method() === 'POST') {
+      const asked = route.request().postDataJSON()
+      sent.push(['made', asked])
+      const made = group(`${tenant}:${asked.kind === 'approver' ? 'approver:' : ''}new`, asked.name, asked.kind)
+      groups = [...groups, made]
+      return json(route, made)
+    }
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/groups/')[1]).split('/')[1]
     if (!id) return json(route, groups)
     const tenants = id.endsWith('-everyone') ? ['acme', 'beta', 'platform'] : id.includes('-organisation.') ? ['acme'] : []
@@ -89,7 +97,8 @@ test('every group is in one list, and its kind says how people come to be in it'
     await expect(cells(name)).toHaveText([name, 'Implied', 'everyone in this tenant', `platform:tenant:sample-app:${key}`])
   }
   await expect(cells('Whole tenant')).toHaveCount(0)
-  await expect(cells('Template reviewers')).toHaveText(['Template reviewers', 'Created', '0 people', REVIEWERS.id])
+  await expect(cells('Template reviewers')).toHaveText(['Template reviewers', 'Approver', '0 people', REVIEWERS.id])
+  await expect(cells('Sales team')).toHaveText(['Sales team', 'Created', '0 people', SALES.id])
   await expect(cells('Graveyard')).toHaveText(['Graveyard', 'Graveyard', '0 people', 'graveyard'])
   await expect(page.getByRole('table')).toHaveCount(1)
 
@@ -110,8 +119,29 @@ test('every group is in one list, and its kind says how people come to be in it'
     await expect(page.getByRole('heading', { name, level: 2, exact: true })).toBeVisible()
     await expect(remove).toHaveCount(0)
   }
-  await cells('Template reviewers').first().click()
-  await expect(remove).toBeVisible()
+  for (const name of ['Template reviewers', 'Sales team']) {
+    await cells(name).first().click()
+    await expect(page.getByRole('heading', { name, level: 2, exact: true })).toBeVisible()
+    await expect(remove).toBeVisible()
+  }
+})
+
+test('a group is made as a created or an approver group', async ({ page }) => {
+  const sent = await mockPorth(page)
+  await page.goto('/admin/tenant/groups')
+  const make = async (name: string, kind?: string) => {
+    await page.getByRole('button', { name: '+ New Group' }).click()
+    await expect(page.getByRole('radio', { name: 'Created' })).toBeChecked()
+    await page.getByRole('textbox', { name: 'Name' }).fill(name)
+    if (kind) await page.getByRole('radio', { name: kind }).check()
+    await page.getByRole('button', { name: 'Create', exact: true }).click()
+    return page.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) }).getByRole('cell').nth(1)
+  }
+  await expect(await make('Legal', 'Approver')).toHaveText('Approver')
+  await page.getByRole('button', { name: 'Close' }).click()
+  await expect(await make('Sharing tenant')).toHaveText('Created')
+  expect(sent).toEqual([['made', { tenant_id: 'platform', name: 'Legal', kind: 'approver' }],
+    ['made', { tenant_id: 'platform', name: 'Sharing tenant', kind: 'created' }]])
 })
 
 test('opening a group lists the people in it', async ({ page }) => {
@@ -155,10 +185,11 @@ test('opening a group lists the people in it', async ({ page }) => {
 test('an empty group is deleted, and the whole tenant takes over', async ({ page }) => {
   const sent = await mockPorth(page, { approvers: [] })
   await page.goto('/admin/tenant/groups')
-  const row = page.getByRole('row', { name: /Template reviewers/ })
+  const row = page.getByRole('row', { name: /Sales team/ })
   await row.click()
   await page.getByRole('button', { name: 'Delete this group' }).click()
   await expect(page.getByText('Nobody is in it.')).toBeVisible()
+  // An approver group owns nothing, so it is not offered to take over what this one owns.
   await expect(page.getByLabel('Who takes over').getByRole('option')).toHaveText(['Whole tenant'])
 
   await page.getByRole('button', { name: 'Cancel' }).click()
@@ -166,29 +197,29 @@ test('an empty group is deleted, and the whole tenant takes over', async ({ page
   await page.getByRole('button', { name: 'Delete this group' }).click()
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(row).toHaveCount(0)
-  expect(sent).toEqual([['deleted', REVIEWERS.id, 'platform:tenant']])
+  expect(sent).toEqual([['deleted', SALES.id, 'platform:tenant']])
 })
 
-test('deleting a group that approves says so, and a created group takes over', async ({ page }) => {
-  const LEGAL = group('platform:legal', 'Legal', 'created')
+test('deleting a group that approves says so, and another approver group takes over', async ({ page }) => {
+  const LEGAL = group('platform:approver:legal', 'Legal', 'approver')
   const sent = await mockPorth(page, { groups: [...GROUPS, LEGAL] })
   await page.goto('/admin/tenant/groups')
   await page.getByRole('row', { name: /Template reviewers/ }).click()
   await page.getByRole('button', { name: 'Delete this group' }).click()
   await expect(page.getByText('approves what comes into Invoice templates: everyone in Acme Corp', { exact: true })).toBeVisible()
-  // The whole tenant never approves, so it is not offered while another group can.
+  // No other kind approves, so none is offered while another approver group can.
   await expect(page.getByLabel('Who takes over').getByRole('option')).toHaveText(['Legal'])
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect.poll(() => sent).toEqual([['deleted', REVIEWERS.id, LEGAL.id]])
 })
 
-test('deleting the only created group leaves what it approves to the graveyard', async ({ page }) => {
+test('deleting the only approver group leaves what it approves to the graveyard', async ({ page }) => {
   await mockPorth(page)
   await page.goto('/admin/tenant/groups')
   await page.getByRole('row', { name: /Template reviewers/ }).click()
   await page.getByRole('button', { name: 'Delete this group' }).click()
   await expect(page.getByText(/so the graveyard does until you set another approver/)).toBeVisible()
-  await expect(page.getByLabel('Who takes over').getByRole('option')).toHaveText(['Whole tenant'])
+  await expect(page.getByLabel('Who takes over')).toHaveCount(0)
 
   // Porth has the last word, and what it says is shown.
   await page.route(/\/groups\/platform\//, route => route.request().method() === 'DELETE'
@@ -220,8 +251,10 @@ test('any group is picked from one list, and then its approver', async ({ page }
   const set = page.getByRole('button', { name: 'Set', exact: true })
   await expect(group.getByRole('option')).toHaveText(['Choose a group…', ...KEPT.map(g => g.name)])
   await expect(templates).toHaveCount(0)
+  // A created group is not one to pick, since nothing is shared into it, and the page says so.
+  await expect(page.getByText(/^Not in the list: Sales team\./)).toBeVisible()
 
-  // A group receives one feature's items, so it has one approver. Only a created group is offered.
+  // A group receives one feature's items, so it has one approver. Only an approver group is offered.
   await group.selectOption(GLOSSARY_ALL.name)
   await expect(templates).toHaveCount(0)
   await expect(glossary.getByRole('option')).toHaveText(['Nobody: items wait', 'Template reviewers'])
@@ -263,7 +296,8 @@ test('an approver that is not in the lists is still shown', async ({ page }) => 
 })
 
 test('a tenant admin picks who approves for their whole tenant', async ({ page }) => {
-  const sent = await mockPorth(page, { tenant: 'acme', groups: [...wholeTenant('acme'), group('acme:legal', 'Legal', 'created')].map(g => ({ ...g, tenant_id: 'acme' })),
+  const LEGAL = group('acme:approver:legal', 'Legal', 'approver')
+  const sent = await mockPorth(page, { tenant: 'acme', groups: [...wholeTenant('acme'), LEGAL, group('acme:sharing', 'Sharing tenant', 'created')].map(g => ({ ...g, tenant_id: 'acme' })),
     approvers: [], tributaries: [{ ...step('glossary', 'Glossary', 'term', 'tenant'), after: null, scope: 'acme' }] })
   // The Groups page says who approves for the glossary's; nothing is shared into the templates' one.
   await page.goto('/admin/tenant/groups')
@@ -276,7 +310,9 @@ test('a tenant admin picks who approves for their whole tenant', async ({ page }
 
   await page.goto('/admin/tenant/approver-groups')
   await expect(page.getByLabel('Group', { exact: true }).locator('option:checked')).toHaveText('Glossary: whole tenant')
+  await expect(page.getByLabel('Glossary approver').getByRole('option')).toHaveText(['Nobody: items wait', 'Legal'])
+  await expect(page.getByText(/^Not in the list: Sharing tenant\./)).toBeVisible()
   await page.getByLabel('Glossary approver').selectOption('Legal')
   await page.getByRole('button', { name: 'Set' }).click()
-  await expect.poll(() => sent).toEqual([['sample-app:glossary/term/tenant', { tenant_id: 'acme', group_id: 'acme:legal' }]])
+  await expect.poll(() => sent).toEqual([['sample-app:glossary/term/tenant', { tenant_id: 'acme', group_id: LEGAL.id }]])
 })

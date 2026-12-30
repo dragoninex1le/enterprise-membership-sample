@@ -11,7 +11,8 @@ export function groupName(id: string | null | undefined): string {
   if (id.startsWith('root:')) return "the shared glossary's owner group"
   const kept = tenantGroupLabel(id)
   if (kept) return kept
-  const [tenant, local] = id.split(':')
+  // An approver group's id has its kind before its own part: {tenant}:approver:{id}.
+  const [tenant, local] = id.replace(':approver:', ':').split(':')
   return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
 }
 

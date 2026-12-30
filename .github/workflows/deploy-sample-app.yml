@@ -335,10 +335,11 @@ jobs:
           # PORTH-789: templates and terms are shared into groups EMS keeps through a Porth
           # function that 0.5.16 adds, each step names the group it leads to (`into`, 0.5.18),
           # and each repository names its whole-tenant group (`whole_tenant`), which 0.5.19
-          # reads. An older Porth would refuse the repositories.
+          # reads. An older Porth would refuse the repositories, and one before 0.5.20 has no
+          # approver groups, which the Groups page makes and the Approver groups page offers.
           INSTALLED=$(scripts/installed-porth-version.sh "$PORTH_STACK_NAME")
-          if ! scripts/porth-version-at-least.sh 0.5.19 "$INSTALLED"; then
-            echo "::error::Porth $INSTALLED is installed and this needs 0.5.19 or later. Run porth-install.yml first."
+          if ! scripts/porth-version-at-least.sh 0.5.20 "$INSTALLED"; then
+            echo "::error::Porth $INSTALLED is installed and this needs 0.5.20 or later. Run porth-install.yml first."
             exit 1
           fi
           echo "✅ Porth $INSTALLED"

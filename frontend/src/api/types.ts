@@ -265,15 +265,18 @@ export interface ClaimMappingConfig {
 }
 
 // Groups (PORTH-763). A group is the only holder of rights on an object in a shared
-// repository; it never carries permissions. Ids are `{tenant}:{id}` for a tenant's own
-// groups, `{tenant}:tenant`, and `graveyard` in the platform tenant.
+// repository; it never carries permissions. Ids are `{tenant}:{id}` for a group an admin
+// creates, `{tenant}:approver:{id}` for an approver group, `{tenant}:tenant`, and `graveyard`
+// in the platform tenant. A created group owns items; an approver group approves what comes
+// into other groups and owns nothing. Go by `kind`: a group that approved before there were
+// approver groups is one, with a created group's id (PORTH-789).
 // The whole tenant is implied, and each repository that names one has its own
 // (`{tenant}:tenant:{application}:{repository}`): that is what owns items and what the tenant
 // step leads to there. The one without a repository is what a person's default group and a
 // deleted group's successor name, and stands for whichever repository an item is in. An application's group
 // (PORTH-789) holds whole tenants: the application makes it and keeps it, and objects are
 // shared into it. It owns nothing and approves nothing; EMS's are in lib/tenantGroups.ts.
-export type GroupKind = 'created' | 'tenant' | 'graveyard' | 'application'
+export type GroupKind = 'created' | 'approver' | 'tenant' | 'graveyard' | 'application'
 export interface Group {
   id: string; tenant_id: string; name: string; kind: GroupKind; built_in: boolean
   created_at?: string | null; updated_at?: string | null

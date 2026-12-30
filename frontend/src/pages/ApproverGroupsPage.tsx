@@ -8,9 +8,12 @@
 // step that leads to a group and, for an organisation's, which organisation; the picked
 // group says both, so nobody is asked for them here.
 //
-// The approver is a group somebody created and added people to, in the signed-in admin's
-// own tenant: for a platform admin a platform group, whose members can come from any
-// tenant (PORTH-787). An implied or auto-populated group never approves, so none is offered.
+// The approver is an approver group, a kind of its own that an admin makes under Groups and
+// adds people to, in the signed-in admin's own tenant: for a platform admin a platform group,
+// whose members can come from any tenant (PORTH-787). No other kind approves, so none is
+// offered. A created group is not a group to pick first either, while nothing can be shared
+// into one: the page names those rather than leave them out without a word.
+import { Link } from 'react-router-dom'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { approverGroupsApi, leadsTo, type ApprovalStep, type ApproverGroup, type ApproverGroupsView } from '../api/approverGroups'
 import { groupsApi } from '../api/groups'
@@ -106,7 +109,8 @@ export default function ApproverGroupsPage() {
 
   useEffect(() => { void load() }, [load])
 
-  const approvers = useMemo(() => groups.filter(g => g.kind === 'created'), [groups])
+  const approvers = useMemo(() => groups.filter(g => g.kind === 'approver'), [groups])
+  const created = groups.filter(g => g.kind === 'created')
   const ways = useMemo(() => (view ? waysInto(view, groups) : []), [view, groups])
   /** The groups items come into, each once, in the order Porth lists them. */
   const receiving = useMemo(() => {
@@ -115,6 +119,8 @@ export default function ApproverGroupsPage() {
     return [...found].map(([id, name]) => ({ id, name })).sort((a, b) => at(a.id) - at(b.id))
   }, [ways, groups])
   const groupId = receiving.length === 1 ? receiving[0].id : picked
+
+  const intoCreated = ways.some(w => w.groupId === OTHER_GROUPS)
 
   const nameOf = (a: Pick<ApproverGroup, 'group_id'>) =>
     groups.find(g => g.id === a.group_id)?.name ?? groupName(a.group_id)
@@ -163,7 +169,16 @@ export default function ApproverGroupsPage() {
               nameOf={nameOf} onSet={id => void set(w, id)} />
           ))}
           {approvers.length === 0 && (
-            <p className="text-xs text-amber-700">There is no group to approve yet. Create one under Groups and add people to it.</p>
+            <p className="text-xs text-amber-700">
+              There is no approver group yet. Make one under <Link to="/admin/tenant/groups" className="underline">Groups</Link>,
+              with the kind Approver, and add people to it.
+            </p>
+          )}
+          {created.length > 0 && !intoCreated && (
+            <p className="text-xs text-gray-500">
+              Not in the list: {created.map(g => g.name).join(', ')}. Items can't be shared into a created group yet,
+              so there is nothing to approve.
+            </p>
           )}
         </section>
       )}

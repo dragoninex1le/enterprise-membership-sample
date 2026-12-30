@@ -14,8 +14,11 @@
 //                   platform admin sees: for invoice templates and for the glossary, one
 //                   for everyone and one for each organisation. Items are shared into
 //                   those; who approves what comes in is set under Approver groups.
-//   created         made here, and people are added to it here. Only these are deleted
-//                   here: what the group owns goes to the group named to take over.
+//   created         made here to own items, and people are added to it here. When one is
+//                   deleted, what it owns goes to the group named to take over.
+//   approver        made here to approve what comes into other groups, and people are added
+//                   to it here. It owns nothing. When one is deleted, another approver group
+//                   approves in its place. Only a created or approver group is deleted here.
 // Opening any group lists the people in it: a created group's members, everyone in the
 // tenant for the whole tenant, and everyone in each of its tenants for an auto-populated one.
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -34,6 +37,7 @@ import type { Group, GroupKind, Organization, User, UserGroups } from '../api/ty
 
 const KIND_LABEL: Record<GroupKind, string> = {
   created: 'Created',
+  approver: 'Approver',
   tenant: 'Implied',
   graveyard: 'Graveyard',
   application: 'Auto-populated',
@@ -41,16 +45,18 @@ const KIND_LABEL: Record<GroupKind, string> = {
 
 const KIND_COLOUR: Record<GroupKind, string> = {
   created: 'bg-indigo-100 text-indigo-700',
+  approver: 'bg-amber-100 text-amber-800',
   tenant: 'bg-gray-100 text-gray-600',
   graveyard: 'bg-gray-100 text-gray-600',
   application: 'bg-emerald-100 text-emerald-700',
 }
 
 /** The list's order: the widest first, then those people are added to. */
-const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'graveyard']
+const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'approver', 'graveyard']
 
 const KIND_MEANS: Record<GroupKind, string> = {
-  created: 'Its members are the people added to it here.',
+  created: 'It can own items. Its members are the people added to it here.',
+  approver: 'It approves what comes into other groups. Its members are the people added to it here.',
   tenant: 'Everyone in this tenant, because they are in the tenant: nobody made it or adds '
     + 'people to it. It owns its feature\'s items that belong to the whole tenant.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
@@ -60,14 +66,20 @@ const KIND_MEANS: Record<GroupKind, string> = {
     + 'It approves nothing and owns nothing.',
 }
 
-const PLATFORM_CREATED_MEANS = 'Its members are the people added to it here, from any tenant. '
-  + 'Each one acts from their own tenant.'
+const FROM_ANY_TENANT = ' They can be from any tenant, and each one acts from their own.'
+
+/** The kinds an admin makes here: what each is for. */
+const MADE_KINDS: { kind: 'created' | 'approver'; means: string }[] = [
+  { kind: 'created', means: 'Owns items, such as the glossary terms its people write.' },
+  { kind: 'approver', means: 'Approves what comes into other groups.' },
+]
+const isMade = (kind: GroupKind) => MADE_KINDS.some(m => m.kind === kind)
 
 /** A person in a group: who they are, where known, and their own tenant. */
 interface Member { id: string; tenantId: string; user?: User }
 
 /** Only these have members stored; the whole tenant follows from a person's tenant. */
-const hasMembers = (kind: GroupKind) => kind === 'created' || kind === 'graveyard'
+const hasMembers = (kind: GroupKind) => isMade(kind) || kind === 'graveyard'
 
 function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
@@ -127,6 +139,7 @@ export default function GroupsPage() {
 
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
+  const [newKind, setNewKind] = useState<'created' | 'approver'>('created')
   const [openId, setOpenId] = useState<string | null>(null)
   const [rename, setRename] = useState('')
   const [pick, setPick] = useState('')
@@ -253,11 +266,13 @@ export default function GroupsPage() {
     }),
     ...approvals.roots.filter(r => r.owner?.group_id === open.id).map(r => `owns the shared root of ${r.repository_name}`),
   ]
-  const otherCreated = groups.filter(g => g.kind === 'created' && g.id !== openId)
-  // Only a created group approves, so one takes over an approver if there is one. With
-  // none, Porth gives those places to the graveyard until somebody sets another.
-  const successors = places.length && otherCreated.length ? otherCreated
-    : [...(wholeTenant ? [wholeTenant] : []), ...otherCreated]
+  const others = (kind: GroupKind) => groups.filter(g => g.kind === kind && g.id !== openId)
+  // An approver group's places go to another approver group if there is one. With none, Porth
+  // gives them to the graveyard until somebody sets another. It has nothing else to take
+  // over, so the whole tenant is named and nobody is asked. A created group may own items.
+  const approverTakesOver = open?.kind === 'approver' && places.length > 0 && others('approver').length > 0
+  const successors = approverTakesOver ? others('approver')
+    : [...(wholeTenant ? [wholeTenant] : []), ...(open?.kind === 'created' ? others('created') : [])]
 
   function openGroup(g: Group) {
     setOpenId(g.id)
@@ -295,7 +310,7 @@ export default function GroupsPage() {
   async function createGroup(e: React.FormEvent) {
     e.preventDefault()
     await act(async () => {
-      const g = await groupsApi.create(tenantId, newName.trim())
+      const g = await groupsApi.create(tenantId, newName.trim(), newKind)
       setGroups(await groupsApi.list(tenantId))
       setRosters(r => ({ ...r, [g.id]: {} }))
       setCreating(false)
@@ -385,7 +400,7 @@ export default function GroupsPage() {
     <div className="relative">
       <div className="flex items-center justify-between mb-2">
         <h1 className="text-2xl font-bold text-gray-900">Groups</h1>
-        <button onClick={() => { setCreating(true); setNewName(''); setPanelError(null) }} className={primary}>
+        <button onClick={() => { setCreating(true); setNewName(''); setNewKind('created'); setPanelError(null) }} className={primary}>
           + New Group
         </button>
       </div>
@@ -402,7 +417,9 @@ export default function GroupsPage() {
           <dd>Made by the app, which adds and removes the people.</dd>
         </>}
         <dt className="font-medium text-gray-700">Created</dt>
-        <dd>Made here. You add the people, and you can delete it.</dd>
+        <dd>Made here, to own items. You add the people, and you can delete it.</dd>
+        <dt className="font-medium text-gray-700">Approver</dt>
+        <dd>Made here, to approve what comes into other groups. You add the people, and you can delete it.</dd>
       </dl>
 
       {error && (
@@ -520,7 +537,7 @@ export default function GroupsPage() {
 
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
             <p className="text-sm text-gray-600">
-              {isPlatform && open.kind === 'created' ? PLATFORM_CREATED_MEANS : KIND_MEANS[open.kind]}
+              {KIND_MEANS[open.kind]}{isPlatform && isMade(open.kind) && FROM_ANY_TENANT}
             </p>
 
             {waysIn.length > 0 && (
@@ -566,7 +583,7 @@ export default function GroupsPage() {
               </div>
             )}
 
-            {open.kind === 'created' && (
+            {isMade(open.kind) && (
               <div>
                 <label htmlFor="group-name" className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Name</label>
                 <div className="flex gap-2">
@@ -625,7 +642,7 @@ export default function GroupsPage() {
               </div>
             )}
 
-            {open.kind === 'created' && (
+            {isMade(open.kind) && (
               <div>
                 <h3 className={heading}>Delete</h3>
                 {!deleting ? (
@@ -638,22 +655,25 @@ export default function GroupsPage() {
                     <p>
                       {membersOf(open.id).length === 0 ? 'Nobody is in it.'
                         : `${membersOf(open.id).length === 1 ? '1 person leaves' : `${membersOf(open.id).length} people leave`} it.`}
-                      {' '}It may still own items, so another group takes over from it. This can't be undone.
+                      {open.kind === 'created' && ' It may still own items, so another group takes over from it.'}
+                      {' '}This can't be undone.
                     </p>
                     {places.length > 0 && (
                       <div>
-                        <p>{otherCreated.length ? 'The group that takes over also does this:'
-                          : 'There is no other created group to do this, so the graveyard does until you set another approver:'}</p>
+                        <p>{approverTakesOver ? 'The group that takes over does this:'
+                          : 'There is no other approver group to do this, so the graveyard does until you set another approver:'}</p>
                         <ul className="list-disc pl-5">{places.map(p => <li key={p}>{p}</li>)}</ul>
                       </div>
                     )}
-                    <label className="block">
-                      <span className="block text-gray-700 mb-1">Who takes over</span>
-                      <select value={successor} onChange={e => setSuccessor(e.target.value)}
-                        className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm">
-                        {successors.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-                      </select>
-                    </label>
+                    {(open.kind === 'created' || approverTakesOver) && (
+                      <label className="block">
+                        <span className="block text-gray-700 mb-1">Who takes over</span>
+                        <select value={successor} onChange={e => setSuccessor(e.target.value)}
+                          className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm">
+                          {successors.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                        </select>
+                      </label>
+                    )}
                     <div className="flex gap-2">
                       <button onClick={() => void deleteGroup()} disabled={busy || !successor}
                         className="px-3 py-1.5 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50">
@@ -687,6 +707,18 @@ export default function GroupsPage() {
                 <input id="new-group-name" required maxLength={100} value={newName}
                   onChange={e => setNewName(e.target.value)} className={input} />
               </div>
+              <fieldset>
+                <legend className="block text-sm font-medium text-gray-700 mb-1">Kind</legend>
+                {MADE_KINDS.map(({ kind, means }) => (
+                  <label key={kind} className="flex items-start gap-2 py-1 text-sm">
+                    <input type="radio" name="new-group-kind" className="mt-1" checked={newKind === kind}
+                      onChange={() => setNewKind(kind)} />
+                    <span><span className="font-medium text-gray-900">{KIND_LABEL[kind]}</span>
+                      <span className="block text-gray-500">{means}</span></span>
+                  </label>
+                ))}
+                <p className="text-xs text-gray-400">It can't be changed later.</p>
+              </fieldset>
               <div className="flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => setCreating(false)} className={secondary}>Cancel</button>
                 <button type="submit" disabled={busy || !newName.trim()} className={primary}>

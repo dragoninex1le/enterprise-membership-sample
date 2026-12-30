@@ -68,7 +68,9 @@ fastapi==0.111.0
 #           (`into`), so invoice templates and the glossary each have their own.
 #   0.1.16  the release Porth 0.5.19 ships (PORTH-789): a repository names a whole-tenant
 #           group of its own (`whole_tenant`), so the two features each have one too.
-porth-common==0.1.16
+#   0.1.17  the release Porth 0.5.20 ships (PORTH-789): an approver group is a kind of its
+#           own, and no object can be handed to one.
+porth-common==0.1.17
 # porth-common reads settings through estyn-settings, which it imports lazily and
 # does not require. CodeArtifact's estyn-platform-py, like shopify_app's.
 estyn-settings==0.1.0

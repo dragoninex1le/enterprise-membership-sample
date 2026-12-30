@@ -281,8 +281,10 @@ export default function GlossaryPage() {
       : d.tributary === 'organisation' ? t.owner_organization_id : '*'))
     .map(d => d.tributary)
 
-  /** Your own tenant's groups (the whole tenant first), for handing a term to another. */
-  const ownGroups = (me?.groups ?? []).filter(g => g.startsWith(`${me?.tenant_id}:`))
+  /** Your own tenant's groups (the whole tenant first), for handing a term to another. An
+   * approver group owns nothing, so it is not one. */
+  const ownGroups = (me?.groups ?? []).filter(g => g.startsWith(`${me?.tenant_id}:`)
+    && !g.startsWith(`${me?.tenant_id}:approver:`))
 
   function actions(t: Term) {
     const out: JSX.Element[] = []
