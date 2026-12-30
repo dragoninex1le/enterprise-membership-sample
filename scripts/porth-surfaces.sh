@@ -43,7 +43,8 @@ for SCOPE in $(tr -d '[]" ' <<<"$ENV_SCOPES" | tr ',' ' '); do
           --permissions-table "porth-permissions-${ENV_NAME}")
   echo "── ${SCOPE}: register the app's permissions and surfaces ──"
   porth-install register-permissions --file "$DECLARATION" "${TABLES[@]}" \
-    --roles-table "porth-roles-${ENV_NAME}" --tenants all
+    --roles-table "porth-roles-${ENV_NAME}" --tenants all \
+    --audit-table "porth-audit-log-${ENV_NAME}" --event-bus "porth-events-${ENV_NAME}"
 
   echo "── ${SCOPE}: sign-ins with no surface go on ${SURFACE} ──"
   ATTACH=(porth-install tenants attach-providers --surface "$SURFACE" "${TABLES[@]}"
