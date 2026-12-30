@@ -14,9 +14,9 @@ tenant reads. Every route is here, on the sharing API.
    which approves or declines. A decline clears that step's waiting flag; the term keeps
    the reach it had. A tenant in no organisation skips the organisation step.
 3. **Approved at a step**, the term reaches that step's group, whose users may view it
-   and suggest a change. The organisation's group and Everyone are EMS's own
-   (tenant_groups.py): who reads the term is who is in them (PORTH-789). From then on edits are held, the owner group's own included, for
-   the approver group of the widest step the term is shared through; readers keep the
+   and suggest a change. The organisation's group and everyone's are EMS's own, kept for
+   the glossary alone (tenant_groups.py): who reads the term is who is in them (PORTH-789).
+   From then on edits are held, the owner group's own included, for the approver group of the widest step the term is shared through; readers keep the
    approved text. That approver group may also take the term back out of its step, and
    every step after it.
 4. **Approved at the last step (everyone), the term joins the shared root** (PORTH-770).
@@ -153,7 +153,7 @@ def _as_reader(caller: Caller) -> Caller:
 @router.get("")
 def read_glossary(ctx=Depends(context)) -> list[dict]:
     """Every term shared with a group the reader is in: their tenant, their
-    organisation's, Everyone. Each checked as a reader (an approver's view of a term
+    organisation's, everyone's. Each checked as a reader (an approver's view of a term
     waiting at their step is the desk, not the glossary)."""
     store, caller, _ = ctx
     reader = _as_reader(caller)

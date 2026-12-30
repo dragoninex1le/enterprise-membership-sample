@@ -2,19 +2,20 @@
 
 Creating these groups is EMS's job. Porth stores them, puts them in a person's session and
 shares an item into them; it creates none. :func:`groups_of` is where EMS says which there
-are:
+are. Each feature, invoice templates and the glossary, has its own:
 
-* **Everyone**: every tenant;
-* **Everyone in {organisation}**: that organisation's tenants.
+* **{feature}: everyone**: every tenant;
+* **{feature}: everyone in {organisation}**: that organisation's tenants.
 
 They fill themselves: everyone in a tenant is in its groups, people who join later
 included, so nobody maintains a list. An invoice template or a glossary term is *shared
-into* them, through the steps deploy/sample-app/permissions.json declares. They own nothing
+into* its feature's groups, through the steps deploy/sample-app/permissions.json declares:
+each step names the group it leads to (`into`). They own nothing
 and approve nothing: who approves what comes into each is a separate, small group of named
 people, set on the Approver groups page.
 
-The platform's own tenant is the operators', so it is in Everyone and in no organisation's
-group.
+The platform's own tenant is the operators', so it is in each feature's everyone group and
+in no organisation's.
 
 One Lambda runs the rule: for one tenant when Porth says that tenant changed, and for
 every tenant as soon as a deploy of this stack finishes, which fills them the first time,
@@ -35,17 +36,20 @@ log = logging.getLogger(__name__)
 
 #: EMS's namespace, as in deploy/sample-app/permissions.json.
 NAMESPACE = "sample-app"
-#: The steps EMS's items are shared through, as in the same file.
-EVERYONE, ORGANISATION = "everyone", "organisation"
+#: The features with groups of their own: what their groups' keys begin with, as in the same
+#: file's `into`, and what people call them.
+FEATURES = {"templates": "Invoice templates", "glossary": "Glossary"}
 
 
 def groups_of(tenant: TenantFacts) -> list[AppGroup]:
     """The rule: the groups one tenant is in."""
-    found = [AppGroup.at(EVERYONE, "Everyone")]
-    if tenant.organization_id and not tenant.is_platform:
-        where = tenant.organization_name or tenant.organization_id
-        found.append(AppGroup.at(ORGANISATION, f"Everyone in {where}",
-                                 organisation=tenant.organization_id))
+    found = []
+    for feature, name in FEATURES.items():
+        found.append(AppGroup.at(f"{feature}-everyone", f"{name}: everyone"))
+        if tenant.organization_id and not tenant.is_platform:
+            where = tenant.organization_name or tenant.organization_id
+            found.append(AppGroup.at(f"{feature}-organisation", f"{name}: everyone in {where}",
+                                     organisation=tenant.organization_id))
     return found
 
 

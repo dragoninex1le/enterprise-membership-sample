@@ -7,15 +7,18 @@
 // platform admin. A platform group (one made there, or the graveyard) can have
 // people from any tenant as its members, each acting from their own (PORTH-787).
 //
-// Every group is in one list, and its kind says whether it is implied: people are in an
-// implied group without anybody adding them. The whole tenant is one, and so, for the
-// platform admin, are the groups EMS keeps (PORTH-789): Everyone, and everyone in each
-// organisation. Templates and terms are shared into those; who approves what comes into
-// each is set under Approver groups.
+// Every group is in one list, and its kind says how people come to be in it:
+//   implied         the whole tenant. Being in the tenant is being in it; nobody made it.
+//   auto-populated  the groups EMS makes and fills with tenants (PORTH-789), which a
+//                   platform admin sees: for invoice templates and for the glossary, one
+//                   for everyone and one for each organisation. Items are shared into
+//                   those; who approves what comes in is set under Approver groups.
+//   created         made here, and people are added to it here. Only these are deleted
+//                   here: what the group owns goes to the group named to take over.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { usePorthContext } from '../context/PorthContext'
-import { approverGroupsApi, type ApprovalStep, type ApproverGroupsView } from '../api/approverGroups'
+import { approverGroupsApi, leadsTo, type ApprovalStep, type ApproverGroupsView } from '../api/approverGroups'
 import { groupsApi } from '../api/groups'
 import { organizationsApi } from '../api/organizations'
 import { tenantsApi } from '../api/tenants'
@@ -30,20 +33,28 @@ const KIND_LABEL: Record<GroupKind, string> = {
   created: 'Created',
   tenant: 'Implied',
   graveyard: 'Graveyard',
-  application: 'Implied',
+  application: 'Auto-populated',
 }
 
-/** The list's order: the implied groups, widest first, then those people are added to. */
+const KIND_COLOUR: Record<GroupKind, string> = {
+  created: 'bg-indigo-100 text-indigo-700',
+  tenant: 'bg-gray-100 text-gray-600',
+  graveyard: 'bg-gray-100 text-gray-600',
+  application: 'bg-emerald-100 text-emerald-700',
+}
+
+/** The list's order: the widest first, then those people are added to. */
 const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'graveyard']
 
 const KIND_MEANS: Record<GroupKind, string> = {
   created: 'Its members are the people added to it here.',
-  tenant: 'Everyone in this tenant. It is each person\'s default group until one is set, '
+  tenant: 'Everyone in this tenant, because they are in the tenant: nobody made it or adds '
+    + 'people to it. It is each person\'s default group until one is set, '
     + 'and a new object goes to it when its creator is in no group.',
   graveyard: 'Holds objects left behind when their tenant is deleted. Its members are the '
     + 'people who look after them.',
-  application: 'Everyone in the tenants below is in it, people who join them later included, '
-    + 'and reads what is shared into it. The app keeps it up to date, so nobody edits it here. '
+  application: 'The app made it and fills it. Everyone in the tenants below is in it, people '
+    + 'who join them later included, and reads what is shared into it. Nobody edits it here. '
     + 'It approves nothing and owns nothing.',
 }
 
@@ -79,7 +90,7 @@ export default function GroupsPage() {
   const [outsiders, setOutsiders] = useState<Record<string, User>>({})
   // An application's group: the tenants in it.
   const [holds, setHolds] = useState<Record<string, string[]>>({})
-  // Who approves what comes into each application's group.
+  // Who approves what comes into each group.
   const [approvals, setApprovals] = useState<ApproverGroupsView | null>(null)
   const [tenantNames, setTenantNames] = useState<Record<string, string>>({})
   const [orgs, setOrgs] = useState<Organization[]>([])
@@ -94,6 +105,9 @@ export default function GroupsPage() {
   const [openId, setOpenId] = useState<string | null>(null)
   const [rename, setRename] = useState('')
   const [pick, setPick] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  /** The group that takes over from the one being deleted. */
+  const [successor, setSuccessor] = useState('')
   const [busy, setBusy] = useState(false)
   const [panelError, setPanelError] = useState<string | null>(null)
 
@@ -125,23 +139,23 @@ export default function GroupsPage() {
     setLoading(true)
     setError(null)
     try {
-      const [gs, us] = await Promise.all([
+      const [gs, us, approving] = await Promise.all([
         groupsApi.list(tenantId),
         usersApi.listByTenant(self.organization_id, tenantId),
+        approverGroupsApi.list().catch(e => { setError(errorText(e)); return null }),
       ])
       setGroups(gs)
+      setApprovals(approving)
       const sorted = [...us].sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
       setPeople(sorted)
       const all = await Promise.all(sorted.map(u => groupsApi.userGroups(tenantId, u.id)))
       setMemberships(Object.fromEntries(all.map(ug => [ug.user_id, ug])))
       if (isPlatform) {
-        const [details, kept, organisations, approving] = await Promise.all([
+        const [details, kept, organisations] = await Promise.all([
           Promise.all(gs.filter(g => hasMembers(g.kind)).map(g => groupsApi.get(tenantId, g.id))),
           Promise.all(gs.filter(g => g.kind === 'application').map(g => groupsApi.get(tenantId, g.id))),
           organizationsApi.list().catch(e => { setError(errorText(e)); return [] }),
-          approverGroupsApi.list().catch(e => { setError(errorText(e)); return null }),
         ])
-        setApprovals(approving)
         setRosters(Object.fromEntries(details.map(d => [d.group.id, d.member_tenants])))
         setHolds(Object.fromEntries(kept.map(d => [d.group.id, d.tenants ?? []])))
         setOrgs(organisations)
@@ -186,23 +200,33 @@ export default function GroupsPage() {
   const wholeTenant = groups.find(g => g.kind === 'tenant')
   const listed = useMemo(
     () => [...groups].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)), [groups])
-  /** The steps that share into the groups the app keeps, by kind of item. */
-  const itemSteps = useMemo(() => {
-    const kinds = new Map<string, ApprovalStep[]>()
-    for (const s of approvals?.tributaries ?? []) {
-      if (s.scope_kind === 'tenant') continue
-      const kind = `${s.repository_id}/${s.object_type}`
-      kinds.set(kind, [...(kinds.get(kind) ?? []), s])
-    }
-    return [...kinds.values()]
-  }, [approvals])
   const open = openId ? byId[openId] : undefined
+  /** How items come into the open group. Porth lists only the steps this person may set. */
+  const waysIn = open ? (approvals?.tributaries ?? []).filter(s => leadsTo(s, open)) : []
+
+  /** What the open group approves, and the shared roots it owns: whoever takes over does. */
+  const places = !open || !approvals ? [] : [
+    ...approvals.approver_groups.filter(a => a.group_id === open.id).map(a => {
+      const kind = approvals.tributaries.find(s => s.repository_id === a.repository_id && s.object_type === a.object_type)
+      const into = byId[a.receiving_group]
+      // The name of one of the app's groups says what comes into it.
+      return `approves what comes into ${into?.name ?? groupName(a.receiving_group)}`
+        + (into?.kind === 'application' ? '' : ` (${kind?.repository_name ?? a.object_type})`)
+    }),
+    ...approvals.roots.filter(r => r.owner?.group_id === open.id).map(r => `owns the shared root of ${r.repository_name}`),
+  ]
+  const otherCreated = groups.filter(g => g.kind === 'created' && g.id !== openId)
+  // Only a created group approves, so one takes over an approver if there is one. With
+  // none, Porth gives those places to the graveyard until somebody sets another.
+  const successors = places.length && otherCreated.length ? otherCreated
+    : [...(wholeTenant ? [wholeTenant] : []), ...otherCreated]
 
   function openGroup(g: Group) {
     setOpenId(g.id)
     setRename(g.name)
     setPick('')
     setFrom(NO_TENANT)
+    setDeleting(false)
     setPanelError(null)
   }
 
@@ -234,6 +258,13 @@ export default function GroupsPage() {
     if (!open) return
     const g = await groupsApi.rename(tenantId, open.id, rename.trim())
     setGroups(gs => gs.map(x => (x.id === g.id ? g : x)))
+  })
+
+  const deleteGroup = () => act(async () => {
+    if (!open || !successor) return
+    await groupsApi.remove(tenantId, open.id, successor)
+    setOpenId(null)
+    await load()
   })
 
   const addMember = () => act(async () => {
@@ -281,11 +312,8 @@ export default function GroupsPage() {
     return <span className="text-gray-700">{n === 1 ? '1 person' : `${n} people`}</span>
   }
 
-  /** Who approves one kind of item before it comes into a group the app keeps. */
-  const approvedBy = (g: Group, steps: ApprovalStep[]) => {
-    const step = steps.find(s => s.tributary === g.step)
-    // Porth lists only the steps whose approvers this person may set.
-    if (!step) return <span className="text-gray-400">not yours to set</span>
+  /** Who approves what comes into a group the app keeps through *step*. */
+  const approvedBy = (g: Group, step: ApprovalStep) => {
     const found = approvals?.approver_groups.find(a => a.repository_id === step.repository_id
       && a.object_type === step.object_type && a.receiving_group === g.id)
     if (!found) return <span className="text-amber-700">nobody yet</span>
@@ -311,12 +339,21 @@ export default function GroupsPage() {
           + New Group
         </button>
       </div>
-      <p className="text-sm text-gray-500 mb-6 max-w-3xl">
+      <p className="text-sm text-gray-500 mb-3 max-w-3xl">
         A group holds rights on objects in shared repositories, such as glossary terms. Groups never
         carry permissions: those stay on roles. These are the groups of <span className="font-mono">{tenantId}</span>.
-        {isPlatform && ' Their members can come from any tenant.'} An implied group has its
-        people automatically; a created group has the people added to it.
+        {isPlatform && ' Their members can come from any tenant.'}
       </p>
+      <dl className="text-sm text-gray-500 mb-6 max-w-3xl grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt className="font-medium text-gray-700">Implied</dt>
+        <dd>The whole tenant. Being in the tenant puts a person in it.</dd>
+        {isPlatform && <>
+          <dt className="font-medium text-gray-700">Auto-populated</dt>
+          <dd>Made by the app, which adds and removes the people.</dd>
+        </>}
+        <dt className="font-medium text-gray-700">Created</dt>
+        <dd>Made here. You add the people, and you can delete it.</dd>
+      </dl>
 
       {error && (
         <div className="mb-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">{error}</div>
@@ -343,8 +380,7 @@ export default function GroupsPage() {
                   className={`cursor-pointer hover:bg-indigo-50 transition-colors ${openId === g.id ? 'bg-indigo-50' : ''}`}>
                   <td className="px-4 py-3 font-medium text-gray-900">{g.name}</td>
                   <td className="px-4 py-3">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                      g.kind === 'created' ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-600'}`}>
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${KIND_COLOUR[g.kind]}`}>
                       {KIND_LABEL[g.kind]}
                     </span>
                   </td>
@@ -424,7 +460,7 @@ export default function GroupsPage() {
             <div className="flex-1 min-w-0 pr-4">
               <h2 className="text-base font-semibold text-gray-900 truncate">{open.name}</h2>
               <p className="text-xs text-gray-400 font-mono mt-0.5 truncate">{open.id}</p>
-              <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600">
+              <span className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-xs font-medium ${KIND_COLOUR[open.kind]}`}>
                 {KIND_LABEL[open.kind]}
               </span>
             </div>
@@ -437,14 +473,14 @@ export default function GroupsPage() {
               {isPlatform && open.kind === 'created' ? PLATFORM_CREATED_MEANS : KIND_MEANS[open.kind]}
             </p>
 
-            {open.kind === 'application' && itemSteps.length > 0 && (
+            {open.kind === 'application' && waysIn.length > 0 && (
               <div>
                 <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Who approves what comes in</h3>
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                  {itemSteps.map(steps => (
-                    <div key={`${steps[0].repository_id}/${steps[0].object_type}`} className="contents">
-                      <dt className="text-gray-500">{steps[0].repository_name}</dt>
-                      <dd>{approvedBy(open, steps)}</dd>
+                  {waysIn.map(step => (
+                    <div key={`${step.repository_id}/${step.object_type}`} className="contents">
+                      <dt className="text-gray-500">{step.repository_name}</dt>
+                      <dd>{approvedBy(open, step)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -520,6 +556,47 @@ export default function GroupsPage() {
                 </div>
                 {(isPlatform ? candidates?.length === 0 : people.length === 0) && (
                   <p className="text-xs text-gray-400 mt-2">People appear here once they have signed in.</p>
+                )}
+              </div>
+            )}
+
+            {open.kind === 'created' && (
+              <div>
+                <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Delete</h3>
+                {!deleting ? (
+                  <button disabled={busy} className="px-3 py-1.5 text-sm text-red-700 border border-red-300 rounded-lg hover:bg-red-50 disabled:opacity-50"
+                    onClick={() => { setDeleting(true); setSuccessor(successors[0]?.id ?? ''); setPanelError(null) }}>
+                    Delete this group
+                  </button>
+                ) : (
+                  <div className="space-y-3 text-sm text-gray-600">
+                    <p>
+                      {membersOf(open.id).length === 0 ? 'Nobody is in it.'
+                        : `${membersOf(open.id).length === 1 ? '1 person leaves' : `${membersOf(open.id).length} people leave`} it.`}
+                      {' '}It may still own items, so another group takes over from it. This can't be undone.
+                    </p>
+                    {places.length > 0 && (
+                      <div>
+                        <p>{otherCreated.length ? 'The group that takes over also does this:'
+                          : 'There is no other created group to do this, so the graveyard does until you set another approver:'}</p>
+                        <ul className="list-disc pl-5">{places.map(p => <li key={p}>{p}</li>)}</ul>
+                      </div>
+                    )}
+                    <label className="block">
+                      <span className="block text-gray-700 mb-1">Who takes over</span>
+                      <select value={successor} onChange={e => setSuccessor(e.target.value)}
+                        className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm">
+                        {successors.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                      </select>
+                    </label>
+                    <div className="flex gap-2">
+                      <button onClick={() => void deleteGroup()} disabled={busy || !successor}
+                        className="px-3 py-1.5 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50">
+                        {busy ? 'Deleting…' : 'Delete'}
+                      </button>
+                      <button onClick={() => { setDeleting(false); setPanelError(null) }} disabled={busy} className={secondary}>Cancel</button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}

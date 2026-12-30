@@ -18,6 +18,10 @@ export const groupsApi = {
     apiClient.get<GroupMembers>(`/groups/${seg(tenantId)}/${seg(groupId)}`).then(r => r.data),
   rename: (tenantId: string, groupId: string, name: string) =>
     apiClient.patch<Group>(`/groups/${seg(tenantId)}/${seg(groupId)}`, { name }).then(r => r.data),
+  /** Delete a created group. Porth can't see what it owns in each application, so it asks
+   * which group takes over: the whole tenant, or another created group. */
+  remove: (tenantId: string, groupId: string, successor: string) =>
+    apiClient.delete(`/groups/${seg(tenantId)}/${seg(groupId)}`, { params: { successor } }),
   /** `memberTenantId` is the person's own tenant, when it is not the group's: only a
    * platform group takes another tenant's people (PORTH-787). */
   addMember: (tenantId: string, groupId: string, userId: string, memberTenantId?: string) =>

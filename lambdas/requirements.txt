@@ -64,7 +64,9 @@ fastapi==0.111.0
 #   0.1.14  the release Porth 0.5.16 ships (PORTH-789): porth_common.app_groups, with which
 #           EMS keeps its own groups (sample_app/tenant_groups.py), and a check that shares
 #           an object into them. From 0.1.12; 0.1.13 was in no release.
-porth-common==0.1.14
+#   0.1.15  the release Porth 0.5.18 ships (PORTH-789): a step names the group it leads to
+#           (`into`), so invoice templates and the glossary each have their own.
+porth-common==0.1.15
 # porth-common reads settings through estyn-settings, which it imports lazily and
 # does not require. CodeArtifact's estyn-platform-py, like shopify_app's.
 estyn-settings==0.1.0

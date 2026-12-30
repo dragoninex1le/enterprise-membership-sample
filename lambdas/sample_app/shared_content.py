@@ -4,16 +4,17 @@ Two repositories, declared in deploy/sample-app/permissions.json:
 
 * **invoice-templates** (PORTH-780): each template is owned by its tenant's whole-tenant
   group, so every user of the tenant owns it; it may be shared into its organisation's
-  group and then into Everyone, and a reader may take up a copy when the owner allows.
+  group and then the one for everyone, and a reader may take up a copy when the owner allows.
 * **glossary** (PORTH-779): one shared root every tenant reads. A term is written as a
   private addition owned by its writer's default group (the whole-tenant group when they
   are in none) and is proposed step by step: the whole tenant, its organisation's group,
-  then Everyone. Each step waits for that step's approver group. Once a term is shared
+  then the one for everyone. Each step waits for that step's approver group. Once a term is shared
   through a step that needs approval, edits to it, its owner group's included, are held
   as suggestions for the approver group of the widest such step.
 
-The organisation's group and Everyone are EMS's own (tenant_groups.py, PORTH-789): Porth
-puts them in a person's session, and that is what lets them read what was shared there.
+Those groups are EMS's own (tenant_groups.py, PORTH-789), and each repository has its own
+set. Porth puts them in a person's session, and that is what lets them read what was shared
+there.
 
 This is a *facts* store: it reads one object's partition and hands Porth's check the
 facts. It never decides who may do what; :func:`porth_common.shared_content.storage.authorize`
@@ -421,8 +422,8 @@ class SharedContentStore:
                                                     ("gsk", f"{repo}#{object_type}#"))]
 
     def audience(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
-        """Candidates shared into the groups the caller is in: Everyone, an organisation's,
-        their tenant's. Not yet checked: the caller checks each. An object is filed under
+        """Candidates shared into this repository's groups that the caller is in: everyone's,
+        an organisation's, their tenant's. Not yet checked: the caller checks each. An object is filed under
         its widest step only, so everyone's and their organisation's are always looked at:
         somebody reached through a narrower step, their own tenant's say, finds it there."""
         steps = declared(repo, object_type)

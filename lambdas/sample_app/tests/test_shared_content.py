@@ -165,14 +165,16 @@ def approves_templates(step, scope, group):
         approver_token("sample-app:invoice-templates", "template", step, scope), group)
 
 
-def ems_group(step, org=""):
-    """One of the groups EMS keeps (tenant_groups.py), as a session names it."""
-    return groups_model.application("platform", "sample-app", groups_model.step_key(step, org))
+def ems_group(feature, step, org=""):
+    """One of the groups EMS keeps for a feature (tenant_groups.py), as a session names it."""
+    return groups_model.application(
+        "platform", "sample-app", groups_model.step_key(f"{feature}-{step}", org))
 
 
-def _kept(org):
+def _kept(org, features=("templates", "glossary")):
     """The groups EMS puts a tenant of *org* in, so everyone in it."""
-    return (ems_group("everyone"), *((ems_group("organisation", org),) if org else ()))
+    return tuple(group for f in features for group in (
+        ems_group(f, "everyone"), *((ems_group(f, "organisation", org),) if org else ())))
 
 
 def _event(tenant, user, org="org-1", sharing=False, perms=(), groups=(), default="",
@@ -313,15 +315,19 @@ def test_who_reads_a_shared_template_is_who_is_in_the_group_it_was_shared_into(a
         assert listed == opened
         return opened
 
-    org, everyone = ems_group("organisation", "org-1"), ems_group("everyone")
+    org, everyone = ems_group("templates", "organisation", "org-1"), ems_group("templates", "everyone")
     assert reads() and reads(kept=(org,))
     assert not reads(kept=()) and not reads(kept=(everyone,))
     # Another organisation's group, or another application's, is not this one.
-    assert not reads(kept=(ems_group("organisation", "org-2"),))
+    assert not reads(kept=(ems_group("templates", "organisation", "org-2"),))
     assert not reads(kept=(groups_model.application("platform", "other-app", "organisation.org-1"),))
+
+    # Nor are the glossary's groups: each feature has its own.
+    assert not reads(kept=_kept("org-1", features=("glossary",)))
 
     # Shared with everyone as well, it is found through either group.
     _share(acme, desks, tid, "everyone")
+    assert not reads(kept=_kept("org-1", features=("glossary",)))
     assert reads(kept=(org,)) and reads(kept=(everyone,)) and not reads(kept=())
     assert reads(tenant="initech", org="org-2") and reads(tenant="solo", org=None)
 
@@ -331,7 +337,7 @@ def test_the_groups_ems_shares_into_approve_nothing(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme)
     acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"})
-    group = ems_group("organisation", "org-1")
+    group = ems_group("templates", "organisation", "org-1")
     reader = apis("globex", "u2", sharing=True,
                   approving=(approves_templates("organisation", "org-1", group),))
     assert reader.get("/shared/templates/desk").json() == {"desks": [], "waiting": []}
@@ -852,7 +858,7 @@ def test_a_terms_permissions_name_the_deciding_group(people):
     p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"})
     p["o1"].post(f"/shared/glossary/{oid}/approve", json={"group": "organisation"})
     reader = p["globex"].get(f"/shared/glossary/{oid}/permissions").json()
-    assert reader["you"]["reach"] == [{"group": ems_group("organisation", "org-1"),
+    assert reader["you"]["reach"] == [{"group": ems_group("glossary", "organisation", "org-1"),
                                        "rights": ["view", "suggest"]}]
     me = p["a1"].get("/shared/glossary/me").json()
     assert [(d["tributary"], d["scope"], d["group"]) for d in me["desks"]] == [("tenant", "acme", "acme:approvers")]

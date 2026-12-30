@@ -28,33 +28,41 @@ def _tenant(tenant_id="acme", org="o1", tier="production", platform=False, org_n
 
 
 @pytest.mark.parametrize("tier", ["production", "staging", "development", "sandbox"])
-def test_a_tenant_is_with_everyone_and_its_organisation_whatever_its_type(tier):
+def test_each_feature_has_its_own_groups_for_everyone_and_for_an_organisation(tier):
+    """Whatever type of tenant it is."""
     assert [(g.key, g.name) for g in tg.groups_of(_tenant(tier=tier))] == [
-        ("everyone", "Everyone"), ("organisation.o1", "Everyone in Acme Group")]
+        ("templates-everyone", "Invoice templates: everyone"),
+        ("templates-organisation.o1", "Invoice templates: everyone in Acme Group"),
+        ("glossary-everyone", "Glossary: everyone"),
+        ("glossary-organisation.o1", "Glossary: everyone in Acme Group")]
 
 
 def test_every_step_that_leads_to_a_group_has_one():
     """What EMS shares into a group must reach somebody: each such step in the
-    declarations has its group in the rule, and the rule makes no group no step uses."""
+    declarations has its group in the rule, and the rule makes no group no step uses. No two
+    steps lead to one group, so no two features share one."""
     doc = json.loads((ROOT / "deploy" / "sample-app" / "permissions.json").read_text())
-    steps = {t.group for r in doc["repositories"]
-             for o in RepositoryDefinition.model_validate(r).object_types
-             for t in o.tributaries if t.leads_to_kept_group}
-    made = {read_application(application("platform", tg.NAMESPACE, g.key)).step
-            for g in tg.groups_of(_tenant())}
-    assert made == steps == {"organisation", "everyone"}
+    into = [t.leads_to for r in doc["repositories"]
+            for o in RepositoryDefinition.model_validate(r).object_types
+            for t in o.tributaries if t.leads_to_kept_group]
+    made = [read_application(application("platform", tg.NAMESPACE, g.key)).step
+            for g in tg.groups_of(_tenant())]
+    assert sorted(made) == sorted(into) and len(set(into)) == len(into) == 4
+
+
+EVERYONES = ["templates-everyone", "glossary-everyone"]
 
 
 def test_the_platforms_own_tenant_is_only_with_everyone():
-    assert [g.key for g in tg.groups_of(_tenant("platform", org="ops", platform=True))] == ["everyone"]
+    assert [g.key for g in tg.groups_of(_tenant("platform", org="ops", platform=True))] == EVERYONES
 
 
 def test_a_tenant_in_no_organisation_is_only_with_everyone():
-    assert [g.key for g in tg.groups_of(_tenant(org=""))] == ["everyone"]
+    assert [g.key for g in tg.groups_of(_tenant(org=""))] == EVERYONES
 
 
 def test_an_organisation_with_no_name_is_shown_by_its_id():
-    assert tg.groups_of(_tenant(org_name=""))[1].name == "Everyone in o1"
+    assert tg.groups_of(_tenant(org_name=""))[1].name == "Invoice templates: everyone in o1"
 
 
 class _Porth:
@@ -89,7 +97,9 @@ def test_one_tenants_event_runs_the_rule_for_that_tenant():
     assert tg.handler(event, keep=_keep(porth)) == {"outcome": "set"}
     synced = [t for c in porth.calls if c["operation"] == "sync" for t in c["tenants"]]
     assert [t["tenant_id"] for t in synced] == ["globex"]
-    assert [g["key"] for g in synced[0]["groups"]] == ["everyone", "organisation.o2"]
+    assert [g["key"] for g in synced[0]["groups"]] == [
+        "templates-everyone", "templates-organisation.o2",
+        "glossary-everyone", "glossary-organisation.o2"]
 
 
 def test_another_environments_event_is_ignored():

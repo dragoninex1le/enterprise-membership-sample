@@ -6,6 +6,7 @@
 // everyone step is set by a platform admin. Either way the caller also needs the
 // step's approver permission (glossary.appoint.*).
 import { apiClient } from './client'
+import type { Group } from './types'
 
 export type ScopeKind = 'tenant' | 'organisation' | 'everyone'
 
@@ -20,8 +21,16 @@ export interface ApprovalStep {
   /** The caller's tenant for a tenant step; empty where the caller picks it (an
    * organisation) or there is none (everyone). */
   scope: string
+  /** The group of the app's that it leads to, as that group's `step`; empty inside a tenant. */
+  into: string
   approver_permission: string
 }
+
+/** Whether *step* is how items come into *group*. */
+export const leadsTo = (step: ApprovalStep, group: Group): boolean =>
+  step.tributary === 'tenant' ? group.kind === 'tenant'
+    : group.kind === 'application' && group.step === step.into
+      && group.kept_by === step.repository_id.split(':')[0]
 
 export interface ApproverGroup {
   repository_id: string

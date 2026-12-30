@@ -274,8 +274,8 @@ export type GroupKind = 'created' | 'tenant' | 'graveyard' | 'application'
 export interface Group {
   id: string; tenant_id: string; name: string; kind: GroupKind; built_in: boolean
   created_at?: string | null; updated_at?: string | null
-  /** On an application's group: the application that keeps it, the step that shares into
-   * it, and its organisation where the step has a group for each. */
+  /** On an application's group: the application that keeps it, what the step that
+   * shares into it calls it, and its organisation where the step has a group for each. */
   kept_by?: string | null
   step?: string | null
   organization_id?: string | null
