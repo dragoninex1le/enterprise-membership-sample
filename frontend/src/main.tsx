@@ -6,6 +6,7 @@ import { authBaseUrl as resolveAuthBaseUrl } from './lib/apiHost'
 import App from './App'
 import SignInRefused from './components/SignInRefused'
 import { captureSignInRefusal } from './lib/signInRefusal'
+import { captureSignInReturn } from './lib/signInReturn'
 import SupplierLinkPage from './pages/SupplierLinkPage'
 import './index.css'
 
@@ -33,6 +34,9 @@ const authBaseUrl = resolveAuthBaseUrl()
 // login_error / login_error_description. Read once, before anything renders, and
 // cleared from the address bar so a reload does not ask again.
 const signInRefusal = captureSignInRefusal()
+
+// PORTH-791: likewise once, before the router decides whether they may see the page they came back to.
+captureSignInReturn()
 
 function TenantBootstrap() {
   const { config, loading, error } = useTenantConfig()

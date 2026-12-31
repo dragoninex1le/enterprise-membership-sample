@@ -2,6 +2,8 @@ import { Navigate, Outlet } from 'react-router-dom'
 import { useAuth } from '@estyn/porth-admin/auth'
 import { usePorthContext } from '../context/PorthContext'
 import { useHasRole } from '../hooks/useRoles'
+import { useIsSignInReturn } from '../lib/signInReturn'
+import { DASHBOARD_ROLES } from '../constants'
 
 interface Props {
   // Role names are tenant-configured strings, not a fixed enum.
@@ -17,9 +19,14 @@ export default function ProtectedRoute({ roles }: Props) {
   // /unauthorized before currentUser is populated, and the user gets stuck.
   const { userLoading } = usePorthContext()
   const allowed = useHasRole(...roles)
+  const hasHome = useHasRole(...DASHBOARD_ROLES)
+  const signInReturn = useIsSignInReturn()
 
   if (authLoading || userLoading) return null
   if (!isAuthenticated) return <Navigate to="/" replace />
+  // PORTH-791: they didn't ask for this page, sign-in brought them back to it. / is where their role
+  // lands. Someone with nowhere to land is told so, rather than sent round.
+  if (!allowed && signInReturn && hasHome) return <Navigate to="/" replace />
   if (!allowed) return <Navigate to="/unauthorized" replace />
 
   return <Outlet />

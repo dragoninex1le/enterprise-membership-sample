@@ -2,7 +2,7 @@ import { createBrowserRouter, Navigate, useSearchParams } from 'react-router-dom
 import Layout from './components/Layout'
 import ProtectedRoute from './components/ProtectedRoute'
 import { useHasRole } from './hooks/useRoles'
-import { PLATFORM_ADMIN, SAMPLE_ROLES } from './constants'
+import { DASHBOARD_ROLES, PLATFORM_ADMIN, SAMPLE_ROLES } from './constants'
 
 const { TENANT_ADMIN, VIEWER, AR_CLERK, AP_CLERK, CONTROLLER } = SAMPLE_ROLES
 
@@ -63,7 +63,7 @@ export const router = createBrowserRouter([
 
       // ── Functional areas ──────────────────────────────────────────────────
       {
-        element: <ProtectedRoute roles={[VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN, PLATFORM_ADMIN]} />,
+        element: <ProtectedRoute roles={DASHBOARD_ROLES} />,
         children: [
           { path: 'dashboard', element: <DashboardPage /> },
         ],

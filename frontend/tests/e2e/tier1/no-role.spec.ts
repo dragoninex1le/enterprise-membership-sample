@@ -30,6 +30,8 @@ test('from anywhere else, it still shows the claim the roles come from', async (
 
   await expect(page.getByText('Ask an administrator to give you one')).toBeVisible()
   await expect(page.getByText('JWT roles claim')).toBeVisible()
+  await expect(page.getByText('check the claim mapping')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Go to the dashboard' })).toHaveCount(0)
   await expect(page.getByText('Shopify')).toHaveCount(0)
 })
 
@@ -39,4 +41,9 @@ test('someone with a role is told only that the page is not for them', async ({ 
 
   await expect(page.getByText("doesn't have permission to open this page")).toBeVisible()
   await expect(page.getByText('you have no role')).toHaveCount(0)
+  // Porth found them a role, so the claim mapping worked, whatever claim it read (PORTH-791).
+  await expect(page.getByText('claim mapping')).toHaveCount(0)
+
+  await page.getByRole('link', { name: 'Go to the dashboard' }).click()
+  await expect(page).toHaveURL('/dashboard')
 })

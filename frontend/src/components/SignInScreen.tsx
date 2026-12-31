@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react'
 import { useAuth, useSignInOptions } from '@estyn/porth-admin/auth'
 import { usePorthContext } from '../context/PorthContext'
 import { siteName } from '../hooks/useTenantConfig'
+import { markSigningIn } from '../lib/signInReturn'
 import { WEB_ADMIN_SURFACE } from './IdpFields'
 
 const OPTIONS_WAIT_MS = 3000
@@ -32,6 +33,12 @@ export default function SignInScreen() {
     return () => clearTimeout(timer)
   }, [])
 
+  // No return address: Porth comes back to the page they are on now.
+  function signIn(idp?: string) {
+    markSigningIn()
+    signinRedirect(undefined, idp ? { idp } : undefined)
+  }
+
   return (
     <div className="flex h-screen items-center justify-center bg-gray-50">
       <div className="w-full max-w-sm text-center">
@@ -46,7 +53,7 @@ export default function SignInScreen() {
           <>
             <button
               data-prawfid="signin.primary"
-              onClick={() => signinRedirect(undefined, primary && !primary.primary ? { idp: primary.idpId } : undefined)}
+              onClick={() => signIn(primary && !primary.primary ? primary.idpId : undefined)}
               className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors font-medium"
             >
               Sign in
@@ -60,7 +67,7 @@ export default function SignInScreen() {
                       <li key={option.idpId}>
                         <button
                           data-prawfid={`signin.option.${option.idpId}`}
-                          onClick={() => signinRedirect(undefined, { idp: option.idpId })}
+                          onClick={() => signIn(option.idpId)}
                           className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-left hover:bg-gray-100 transition-colors"
                         >
                           <span className="block text-sm font-medium text-gray-900">{option.displayName}</span>

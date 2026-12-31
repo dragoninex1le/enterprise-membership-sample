@@ -1,4 +1,5 @@
 import { authBaseUrl as resolveAuthBaseUrl } from './apiHost'
+import { markSigningIn } from './signInReturn'
 
 // Dead-session recovery (PORTH-531). Ported from the Style Classifier admin app,
 // the proven consumer of this contract: a 401 from the API means the http-only
@@ -11,6 +12,7 @@ let redirecting = false
 export function redirectToLogin(): void {
   if (redirecting) return
   redirecting = true
+  markSigningIn()
   const authBaseUrl = resolveAuthBaseUrl()
   const params = new URLSearchParams()
   params.set('return_to', window.location.href)

@@ -38,6 +38,13 @@ export const SAMPLE_ROLES = {
   TENANT_ADMIN: 'tenant-admin',
 } as const
 
+/** Who the dashboard is for: everyone who works in a tenant, and platform admins. Not a supplier or a
+ * storefront shopper, whose roles are for other surfaces. */
+export const DASHBOARD_ROLES: string[] = [
+  SAMPLE_ROLES.VIEWER, SAMPLE_ROLES.AR_CLERK, SAMPLE_ROLES.AP_CLERK, SAMPLE_ROLES.CONTROLLER,
+  SAMPLE_ROLES.TENANT_ADMIN, PLATFORM_ADMIN,
+]
+
 /** The roles-claim namespace this install's Auth0 Action writes into the JWT.
  *
  * "{audience}/roles": Auth0 namespaces custom claims with the API identifier, so
