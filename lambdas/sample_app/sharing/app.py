@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import asdict, replace
-from typing import Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +21,7 @@ from porth_common.shared_content import track as tr
 
 from .. import shared_content as sc
 from .. import trace
+from ..approvals import ReasonedStepBody, StepBody
 from ..invoice_templates import APPROVALS, FIELDS, REPO as T_REPO, TYPE as T_TYPE, describe, for_reader
 from ..mapping_key import RestoreMappingKey
 from . import glossary
@@ -32,16 +32,6 @@ from .session import Middleware, SharingDirector, context, director  # noqa: F40
 templates = APIRouter(prefix="/shared/templates", tags=["shared templates"])
 #: Taking up a copy is a reader's route, so it carries the reader's permission (PORTH-780).
 ADOPT = "templates.adopt"
-
-TemplateStep = Literal["tenant", "organisation", "everyone"]
-
-
-class StepBody(BaseModel):
-    group: TemplateStep
-
-
-class ReasonedStepBody(StepBody):
-    reason: str = Field("", max_length=2000)
 
 
 class ReasonBody(BaseModel):
@@ -60,14 +50,13 @@ def _picture(d: SharingDirector, item: dict) -> str | None:
 
 @templates.get("")
 def shared_templates(ctx=Depends(context)) -> list[dict]:
-    """Templates shared into the reader's template groups (their whole tenant, their
-    organisation's or everyone's) that none of their own groups owns, each checked as a reader
-    (an approver's view of one waiting at their step is the desk, not this list). A template
-    has no group rows (it declares no tenant-groups tributary), so the indexed row is all the
-    check needs."""
+    """Templates shared into the reader's template groups (a created group they are in, their
+    whole tenant, their organisation's or everyone's) that none of their own groups owns, each
+    checked as a reader (an approver's view of one waiting at their step is the desk, not this
+    list)."""
     store, caller, _ = ctx
     repository, reader = sc.repository(T_REPO), replace(caller, approves=frozenset())
-    return [for_reader(item) for item in store.audience(T_REPO, T_TYPE, caller)
+    return [for_reader(item, caller) for item in store.shared_with_caller(T_REPO, T_TYPE, caller)
             if not store.owns(caller, item)
             and check.check(reader, repository, T_TYPE, "view", sc.facts_of(item))]
 
@@ -90,20 +79,20 @@ def template_desk(ctx=Depends(context)) -> dict:
 @templates.post("/{object_id}/approve")
 def approve_template(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
-    item, decision = APPROVALS.proposal(store, caller, object_id, "approve", body.group)
-    return APPROVALS.approve(store, caller, item, decision, body.group)
+    item, decision = APPROVALS.proposal(store, caller, object_id, "approve", body)
+    return APPROVALS.approve(store, caller, item, decision, body)
 
 
 @templates.post("/{object_id}/decline")
 def decline_template(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
-    return APPROVALS.decline(store, caller, object_id, body.group, body.reason)
+    return APPROVALS.decline(store, caller, object_id, body)
 
 
 @templates.post("/{object_id}/take-out")
 def take_out_template(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
-    return APPROVALS.take_out(store, caller, object_id, body.group, body.reason)
+    return APPROVALS.take_out(store, caller, object_id, body)
 
 
 @templates.post("/{object_id}/suggestions/{suggestion_id}/accept")
@@ -126,7 +115,7 @@ def shared_template(object_id: str, ctx=Depends(context)) -> dict:
     item, decision = sc.require(store, caller, T_REPO, T_TYPE, "view", object_id)
     store.append(tr.record("read-shared", sc.ref(T_REPO, T_TYPE, object_id), caller,
                            rule="allowed", number=int(item["access_number"]), group=decision.group))
-    return {**for_reader(item), "logo_url": _picture(d, item)}
+    return {**for_reader(item, caller), "logo_url": _picture(d, item)}
 
 
 @templates.post("/{object_id}/take-up", status_code=201)

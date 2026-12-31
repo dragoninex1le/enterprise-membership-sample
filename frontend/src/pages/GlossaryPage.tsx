@@ -1,20 +1,25 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { errorText, sharingAvailable } from '../api/shared'
 import {
-  DESK_LABEL, glossaryApi, nextStep, STEP_LABEL, STEPS,
-  type DeskEntry, type GlossaryMe, type Held, type Step, type Term, type TermBody,
+  glossaryApi, nextStep, STEP_LABEL, STEPS, takenOutOf,
+  type DeskEntry, type GlossaryMe, type Held, type Term, type TermBody,
   type TermPermissions,
 } from '../api/glossary'
 import { usersApi } from '../api/users'
-import { btn, Decide, groupName, HandOver } from '../components/Approval'
+import {
+  btn, Decide, groupName, HandOver, nameOfPlace, placeName, placeOf, reach, ShareWithGroups, useGroupsToShareInto,
+} from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
+import { GLOSSARY } from '../lib/tenantGroups'
 
 // The glossary (Porth repositories, shared root, PORTH-779). A small wiki every tenant
 // reads. A term starts as a private addition owned by its writer's group, and is proposed
 // step by step: the whole tenant, the whole organisation, everyone. Each step waits for
-// that step's approver group. Once others read a term, edits to it (its owner group's
-// too) are held for the approver group of the widest step it is shared through.
+// that step's approver group. At any time it can also be proposed to a group an admin made to
+// share into, and waits for that group's own approver group. Once others read a term, edits to
+// it (its owner group's too) are held for the approver group of the widest step it is shared
+// through.
 //
 // Who may do what is Porth's check, from the caller's groups; the buttons here follow
 // what the page knows, and a refused act still answers with the reason.
@@ -42,22 +47,26 @@ function WikiText({ text, open }: { text: string; open: (title: string) => void 
   )
 }
 
+type NameOf = (groupId: string) => string
+
 /** Where a term stands, in words. */
-function standing(t: Term): string {
+function standing(t: Term, nameOf: NameOf): string {
   const s = t.status
   if (t.owner_tenant_id === null) return 'Shared glossary (everyone)'
-  if (s.waiting.length) return `Waiting for approval for ${STEP_LABEL[s.waiting[0]]}`
-  if (s.widest) return `Read by ${STEP_LABEL[s.widest]}`
-  if (s.sent_back) return `Sent back from ${STEP_LABEL[s.sent_back.step]}`
-  if (s.taken_out) return `Taken out of ${STEP_LABEL[s.taken_out.step]}`
-  return `Private to ${groupName(t.owner_group)}`
+  const { read, waiting } = reach(s, nameOf)
+  const now = read.length ? `Read by ${read.join(', ')}` : ''
+  if (waiting.length) return `${now ? `${now}; waiting` : 'Waiting'} for approval for ${waiting.join(', ')}`
+  if (now) return now
+  if (s.sent_back) return `Sent back from ${placeName(s.sent_back.step, s.sent_back.to_group, nameOf)}`
+  if (s.taken_out) return `Taken out of ${placeName(s.taken_out.step, s.taken_out.to_group, nameOf)}`
+  return `Private to ${nameOf(t.owner_group)}`
 }
 
 function tag(t: Term): string {
   if (t.owner_tenant_id === null || t.status.widest === 'everyone') return 'everyone'
-  if (t.status.waiting.length) return 'waiting'
+  if (t.status.waiting.length || t.status.groups.some(g => g.waiting)) return 'waiting'
   if (t.status.widest) return t.status.widest
-  return 'private'
+  return t.status.groups.length ? 'group' : 'private'
 }
 
 /** The three steps, with this term's place on the path. */
@@ -125,7 +134,7 @@ function refusal(a: TermPermissions['you']['actions'][number]): string {
 
 /** What a term carries, how far it reaches, and what Porth's check decides for you on
  * every act, with the group whose rights decide it. */
-function PermissionsPanel({ p }: { p: TermPermissions }) {
+function PermissionsPanel({ p, nameOf }: { p: TermPermissions; nameOf: NameOf }) {
   const on = p.flags.filter(f => f.on).length
   return (
     <section className="mt-4 space-y-4 border-t pt-3 text-xs text-gray-700">
@@ -164,6 +173,14 @@ function PermissionsPanel({ p }: { p: TermPermissions }) {
                 <td className="py-1">{s.shared ? 'shared' : s.waiting ? 'waiting' : '—'}</td>
               </tr>
             ))}
+            {p.group_rows.map(g => (
+              <tr key={g.group_id} className="border-t border-gray-100 align-top">
+                <td className="py-1 pr-3">{nameOf(g.group_id)}</td>
+                <td className="py-1 pr-3 font-mono">{p.flags.filter(f => g.rights & (1 << f.bit)).map(f => f.flag).join(', ')}</td>
+                <td className="py-1 pr-3 font-mono">{g.group_id}</td>
+                <td className="py-1">{g.pending ? 'waiting' : 'shared'}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -174,8 +191,8 @@ function PermissionsPanel({ p }: { p: TermPermissions }) {
         <table className="mt-1 w-full">
           <tbody>
             {p.you.actions.map(a => (
-              <tr key={`${a.action}-${a.step ?? ''}`} className="border-t border-gray-100">
-                <td className="py-1 pr-3 font-mono">{a.action}{a.step ? ` (${a.step})` : ''}</td>
+              <tr key={`${a.action}-${a.step ?? ''}-${a.to_group ?? ''}`} className="border-t border-gray-100">
+                <td className="py-1 pr-3 font-mono">{a.action}{a.step ? ` (${a.to_group ? nameOf(a.to_group) : a.step})` : ''}</td>
                 <td className={`py-1 ${a.allowed ? 'text-green-700' : 'text-gray-500'}`}>
                   {a.allowed ? `Allowed, through ${groupName(a.group)}` : refusal(a)}</td>
               </tr>
@@ -212,6 +229,7 @@ export default function GlossaryPage() {
   const [notice, setNotice] = useState<string | null>(null)
 
   const fail = (err: unknown) => setError(errorText(err))
+  const { groups, nameOf: groupNamed } = useGroupsToShareInto(GLOSSARY.id, !!currentUser, fail)
 
   function load() {
     setError(null)
@@ -273,13 +291,6 @@ export default function GlossaryPage() {
     p.then(() => { after?.(); load() }).catch(fail)
   }
 
-  /** The steps where one of your approver groups may take this term back out. */
-  const takeOutSteps = (t: Term): Step[] => t.status.in_root ? [] : (me?.desks ?? [])
-    .filter(d => t.status.shared.includes(d.tributary))
-    .filter(d => d.scope === (d.tributary === 'tenant' ? t.owner_tenant_id
-      : d.tributary === 'organisation' ? t.owner_organization_id : '*'))
-    .map(d => d.tributary)
-
   function actions(t: Term) {
     const out: JSX.Element[] = []
     const s = t.status
@@ -294,13 +305,13 @@ export default function GlossaryPage() {
       out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>
         {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
       const next = nextStep(t)
-      if (next) out.push(<button key="propose" className={btn} onClick={() => act(glossaryApi.propose(t.object_id, next))}>
+      if (next) out.push(<button key="propose" className={btn} onClick={() => act(glossaryApi.propose(t.object_id, { group: next }))}>
         Propose to {STEP_LABEL[next]}</button>)
-      if (s.waiting.length) out.push(<button key="withdraw" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, s.waiting[0]))}>
+      if (s.waiting.length) out.push(<button key="withdraw" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.waiting[0] }))}>
         Withdraw proposal</button>)
-      if (s.widest) out.push(<button key="unshare" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, s.widest!))}>
+      if (s.widest) out.push(<button key="unshare" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.widest! }))}>
         Stop sharing with {STEP_LABEL[s.widest]}</button>)
-      if (!s.shared.length && !s.waiting.length) {
+      if (!s.shared.length && !s.waiting.length && !s.groups.length) {
         out.push(<button key="del" className={btn} onClick={() => act(glossaryApi.remove(t.object_id), () => setOpenId(null))}>Delete</button>)
       }
     } else if (s.edits_decided_at && reading.some(r => r.object_id === t.object_id)) {
@@ -368,7 +379,7 @@ export default function GlossaryPage() {
               <div>
                 <h2 className="text-xl font-semibold">{open.title}</h2>
                 <p className="text-xs text-gray-400">
-                  {standing(open)} · owned by {groupName(open.owner_group)}
+                  {standing(open, groupNamed)} · owned by {groupName(open.owner_group)}
                   {open.owner_tenant_id && open.owner_tenant_id !== self?.tenant_id && ` · written in ${open.owner_tenant_id}`}
                   {open.status.promoted_from && ` · proposed by ${groupName(open.status.promoted_from.group)}`}
                 </p>
@@ -376,17 +387,21 @@ export default function GlossaryPage() {
               </div>
               <div className="flex flex-wrap justify-end gap-1">{actions(open)}</div>
             </div>
+            {isMine(open) && !open.status.in_root && <ShareWithGroups key={`share-${open.object_id}`} status={open.status}
+              owner={open.owner_group} groups={groups} nameOf={groupNamed}
+              onPropose={to => act(glossaryApi.propose(open.object_id, to))}
+              onStop={from => act(glossaryApi.unshare(open.object_id, from))} />}
             {isMine(open) && <HandOver key={open.object_id} owner={open.owner_group} groups={me?.owner_groups ?? []}
               onHandOver={g => act(glossaryApi.changeOwner(open.object_id, g))} />}
             {open.status.sent_back && isMine(open) && (
               <div className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
-                Sent back from {STEP_LABEL[open.status.sent_back.step]} by {who(open.status.sent_back.by_user, open.status.sent_back.by_tenant)}:
+                Sent back from {placeName(open.status.sent_back.step, open.status.sent_back.to_group, groupNamed)} by {who(open.status.sent_back.by_user, open.status.sent_back.by_tenant)}:
                 <span className="italic"> “{open.status.sent_back.reason}”</span>
               </div>
             )}
             {open.status.taken_out && isMine(open) && (
               <div className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
-                Taken out of {STEP_LABEL[open.status.taken_out.step]} by {who(open.status.taken_out.by_user, open.status.taken_out.by_tenant)}:
+                Taken out of {placeName(open.status.taken_out.step, open.status.taken_out.to_group, groupNamed)} by {who(open.status.taken_out.by_user, open.status.taken_out.by_tenant)}:
                 <span className="italic"> “{open.status.taken_out.reason}”</span>
               </div>
             )}
@@ -402,11 +417,11 @@ export default function GlossaryPage() {
                 Your change was sent back by {who(r.declined_by, r.declined_by_tenant)}: <span className="italic">“{r.reason}”</span>
               </div>
             ))}
-            {takeOutSteps(open).map(step => (
-              <div key={step} className="mt-3 rounded-md border border-gray-200 p-3 text-xs">
-                <p className="text-gray-600">Your approver group approves {STEP_LABEL[step]} for this term.</p>
-                <Decide yes="" no={`Take out of ${STEP_LABEL[step]}`} onYes={() => undefined}
-                  onNo={reason => act(glossaryApi.takeOut(open.object_id, step, reason))} />
+            {!open.status.in_root && takenOutOf(open, me?.desks ?? []).map(p => (
+              <div key={nameOfPlace(p, groupNamed)} className="mt-3 rounded-md border border-gray-200 p-3 text-xs">
+                <p className="text-gray-600">Your approver group approves {nameOfPlace(p, groupNamed)} for this term.</p>
+                <Decide yes="" no={`Take out of ${nameOfPlace(p, groupNamed)}`} onYes={() => undefined}
+                  onNo={reason => act(glossaryApi.takeOut(open.object_id, p, reason))} />
               </div>
             ))}
             {showHistory && (
@@ -417,7 +432,7 @@ export default function GlossaryPage() {
               </ol>
             )}
             {showPerms && (termPerms && termPerms.object_id === open.object_id
-              ? <PermissionsPanel p={termPerms} />
+              ? <PermissionsPanel p={termPerms} nameOf={groupNamed} />
               : <p className="mt-4 border-t pt-3 text-xs text-gray-400">Reading the term's permissions…</p>)}
           </article>
         )}
@@ -427,20 +442,21 @@ export default function GlossaryPage() {
           <section className="rounded-lg border border-amber-200 bg-amber-50 p-4">
             <h3 className="font-medium">For your approver groups to decide</h3>
             {me.desks.length > 0 && <p className="text-xs text-gray-600">
-              You approve {me.desks.map(d => `${STEP_LABEL[d.tributary]} for ${d.scope === '*' ? 'every tenant' : d.scope}, as ${groupName(d.group)}`).join('; ')}.
+              You approve {me.desks.map(d => `${d.tributary === 'tenant-groups' ? groupNamed(d.scope)
+                : `${STEP_LABEL[d.tributary]} for ${d.scope === '*' ? 'every tenant' : d.scope}`}, as ${groupName(d.group)}`).join('; ')}.
             </p>}
             {me.owns_root && <p className="text-xs text-gray-600">
               Your group owns the shared glossary: you edit its terms and decide what readers suggest for them.
             </p>}
             <ul className="mt-2 divide-y divide-amber-100 text-sm">
               {desk.map(e => (
-                <li key={`${e.kind}-${e.term.object_id}-${e.suggestion?.id ?? e.step}`} className="py-3">
+                <li key={`${e.kind}-${e.term.object_id}-${e.suggestion?.id ?? e.step + e.scope}`} className="py-3">
                   <p>
                     <span className="font-medium">{e.term.title}</span>{' '}
                     <span className="text-xs text-gray-500">
                       {e.kind === 'proposal'
-                        ? `proposed to ${DESK_LABEL[e.step]} · owned by ${groupName(e.term.owner_group)}`
-                        : `change by ${who(e.suggestion?.by_user, e.suggestion?.by_tenant)} · read by ${DESK_LABEL[e.step]}`}
+                        ? `proposed to ${placeName(e.step, e.scope, groupNamed)} · owned by ${groupName(e.term.owner_group)}`
+                        : `change by ${who(e.suggestion?.by_user, e.suggestion?.by_tenant)} · read by ${placeName(e.step, e.scope, groupNamed)}`}
                     </span>
                   </p>
                   {e.kind === 'proposal'
@@ -448,10 +464,10 @@ export default function GlossaryPage() {
                     : e.suggestion && <Change before={e.term} after={e.suggestion} />}
                   <Decide yes={e.kind === 'proposal' ? 'Approve' : 'Accept'} no="Send back"
                     onYes={() => act(e.kind === 'proposal'
-                      ? glossaryApi.approve(e.term.object_id, e.step as Step)
+                      ? glossaryApi.approve(e.term.object_id, placeOf(e.step, e.scope))
                       : glossaryApi.accept(e.term.object_id, e.suggestion!.id))}
                     onNo={reason => act(e.kind === 'proposal'
-                      ? glossaryApi.decline(e.term.object_id, e.step as Step, reason)
+                      ? glossaryApi.decline(e.term.object_id, placeOf(e.step, e.scope), reason)
                       : glossaryApi.reject(e.term.object_id, e.suggestion!.id, reason))} />
                 </li>
               ))}
@@ -461,8 +477,8 @@ export default function GlossaryPage() {
         )}
         {me && (
           <p className="text-xs text-gray-500">
-            Who approves each step is set by your tenant admin (the tenant step) or a platform admin (the organisation
-            and everyone steps), under Approver groups.
+            Who approves is set under Approver groups: by your tenant admin for the whole tenant and for each group
+            they made, and by a platform admin for the organisation and everyone.
           </p>
         )}
       </main>

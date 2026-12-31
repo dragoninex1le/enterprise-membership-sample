@@ -1,13 +1,14 @@
 import { sampleApiClient } from './sampleApp'
 import { sharingApiClient } from './shared'
-import { STEPS, type Decided, type Desk, type Step } from './glossary'
+import { STEPS, type Desk, type Place, type Status, type Step, type Where } from './glossary'
 
 // Invoice templates (Porth repositories, root-per-tenant; PORTH-780). The owner group's
 // side is on the sample app's API; readers and the approver groups are on the sharing API.
 // A template belongs to its writer's default group for templates (the whole tenant unless an
 // admin set one; PORTH-789). It is proposed to the whole tenant, the whole organisation, then
-// everyone, and waits at each for that step's approver group (PORTH-790). Once a step shares
-// it, edits are held for the approver group of the widest step.
+// everyone, and waits at each for that step's approver group (PORTH-790); or, at any time, to a
+// group an admin made to share into, and waits for that group's. Once anybody else has it,
+// edits are held for the approver group of the widest step.
 
 export interface TemplateBody {
   name: string
@@ -23,20 +24,10 @@ export interface TemplateEdit extends TemplateBody {
   by_user: string
   by_tenant: string
   at: string
-  step?: Step
+  step?: Where
   /** Made by the person reading it (an owner's own list only). */
   mine?: boolean
   reason?: string
-}
-
-export interface TemplateStatus {
-  shared: Step[]
-  waiting: Step[]
-  widest: Step | null
-  /** The step whose approver group decides edits; null while edits go live. */
-  edits_decided_at: Step | null
-  sent_back?: Decided | null
-  taken_out?: Decided | null
 }
 
 export interface Template extends TemplateBody {
@@ -48,7 +39,7 @@ export interface Template extends TemplateBody {
   conditions: string[]
   take_up_allowed: boolean
   logo_url?: string | null
-  status: TemplateStatus
+  status: Status
   /** The owner group's own list: edits waiting for approval, and those sent back. */
   held?: TemplateEdit[]
   returned?: TemplateEdit[]
@@ -56,7 +47,7 @@ export interface Template extends TemplateBody {
 
 export interface TemplateDeskEntry {
   kind: 'proposal' | 'change'
-  step: Step
+  step: Where
   scope: string
   group: string
   template: Template
@@ -92,14 +83,14 @@ export const templatesApi = {
   create: (body: TemplateBody) => sampleApiClient.post<Template>(own, body).then(r => r.data),
   /** Live until a step shares the template; held (202) after that. */
   edit: (id: string, body: TemplateBody) =>
-    sampleApiClient.put<Template | { held: true; step: Step }>(`${own}/${id}`, body).then(r => r.data),
+    sampleApiClient.put<Template | { held: true; step: Where }>(`${own}/${id}`, body).then(r => r.data),
   setConditions: (id: string, conditions: string[]) =>
     sampleApiClient.put(`${own}/${id}/conditions`, { conditions }),
   allowCopies: (id: string, allowed: boolean) => sampleApiClient.put(`${own}/${id}/take-up`, { allowed }),
   changeOwner: (id: string, groupId: string) => sampleApiClient.put(`${own}/${id}/owner`, { group_id: groupId }),
-  propose: (id: string, group: Step) => sampleApiClient.post(`${own}/${id}/share`, { group }),
-  /** Withdraw a proposal still waiting, or stop sharing from a step on. */
-  unshare: (id: string, group: Step) => sampleApiClient.post(`${own}/${id}/unshare`, { group }),
+  propose: (id: string, to: Place) => sampleApiClient.post(`${own}/${id}/share`, to),
+  /** Withdraw a proposal still waiting, or stop sharing from a step on, or with one group. */
+  unshare: (id: string, from: Place) => sampleApiClient.post(`${own}/${id}/unshare`, from),
   recall: (id: string) => sampleApiClient.post(`${own}/${id}/recall`),
   track: (id: string) => sampleApiClient.get<TrackRow[]>(`${own}/${id}/track`).then(r => r.data),
   remove: (id: string) => sampleApiClient.delete(`${own}/${id}`),
@@ -111,11 +102,11 @@ export const templatesApi = {
 
   // Approver groups.
   desk: () => sharingApiClient.get<TemplateDesk>(`${shared}/desk`).then(r => r.data),
-  approve: (id: string, group: Step) => sharingApiClient.post(`${shared}/${id}/approve`, { group }),
-  decline: (id: string, group: Step, reason: string) =>
-    sharingApiClient.post(`${shared}/${id}/decline`, { group, reason }),
-  takeOut: (id: string, group: Step, reason: string) =>
-    sharingApiClient.post(`${shared}/${id}/take-out`, { group, reason }),
+  approve: (id: string, at: Place) => sharingApiClient.post(`${shared}/${id}/approve`, at),
+  decline: (id: string, at: Place, reason: string) =>
+    sharingApiClient.post(`${shared}/${id}/decline`, { ...at, reason }),
+  takeOut: (id: string, from: Place, reason: string) =>
+    sharingApiClient.post(`${shared}/${id}/take-out`, { ...from, reason }),
   accept: (id: string, edit: string) => sharingApiClient.post(`${shared}/${id}/suggestions/${edit}/accept`),
   reject: (id: string, edit: string, reason: string) =>
     sharingApiClient.post(`${shared}/${id}/suggestions/${edit}/reject`, { reason }),

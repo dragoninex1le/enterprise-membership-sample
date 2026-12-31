@@ -1,5 +1,5 @@
 // Every group is in one list whose kind says whether it is implied, filled by the app or
-// made here (created, to own items, or approver), and only one made here can be deleted.
+// made here (created, to own items or have them shared with it, or approver), and only one made here can be deleted.
 // Invoice templates and the glossary each have groups of their own, those made here included,
 // and a person has a default group for each. On the approvers page a person picks a group and
 // then its approver; only that feature's approver groups are offered (PORTH-789). Porth is mocked.
@@ -29,9 +29,10 @@ const wholeTenant = (tenant: string) => [group(`${tenant}:tenant`, 'Whole tenant
 const GROUPS = [...wholeTenant('platform'), group('graveyard', 'Graveyard', 'graveyard'), ...KEPT, REVIEWERS, EDITORS, SALES]
 
 const step = (repository: string, name: string, object_type: string, tributary: string) => ({
-  into: tributary === 'tenant' ? '' : `${repository === 'glossary' ? 'glossary' : 'templates'}-${tributary}`,
+  into: ['tenant', 'tenant-groups'].includes(tributary) ? '' : `${repository === 'glossary' ? 'glossary' : 'templates'}-${tributary}`,
   repository_id: `sample-app:${repository}`, repository_name: name, object_type, tributary, scope: '',
-  after: tributary === 'everyone' ? 'organisation' : tributary === 'organisation' ? 'tenant' : null, scope_kind: tributary, approver_permission: `${repository}.appoint.${tributary}` })
+  after: tributary === 'everyone' ? 'organisation' : tributary === 'organisation' ? 'tenant' : null, scope_kind: tributary === 'tenant-groups' ? 'group' : tributary,
+  approver_permission: `${repository}.appoint.${tributary === 'tenant-groups' ? 'tenant' : tributary}` })
 const STEPS = [['invoice-templates', 'Invoice templates', 'template'], ['glossary', 'Glossary', 'term']]
   .flatMap(([r, n, t]) => [step(r, n, t, 'organisation'), step(r, n, t, 'everyone')])
 
@@ -359,7 +360,7 @@ test('any group is picked from one list, and then its approver', async ({ page }
   const set = page.getByRole('button', { name: 'Set', exact: true })
   await expect(group.getByRole('option')).toHaveText(['Choose a group…', ...KEPT.map(g => g.name)])
   await expect(templates).toHaveCount(0)
-  // A created group is not one to pick, since nothing is shared into it, and the page says so.
+  // This person may not set a created group's approver, and the page says so.
   await expect(page.getByText(/^Not in the list: Sales team\./)).toBeVisible()
 
   // A group receives one feature's items, so it has one approver, and only that feature's
@@ -404,11 +405,16 @@ test('an approver that is not in the lists is still shown', async ({ page }) => 
   await expect(page.getByRole('row', { name: /org-gone/ })).toContainText('Template reviewers')
 })
 
-test('a tenant admin picks who approves for each feature\'s whole tenant', async ({ page }) => {
+test('a tenant admin picks who approves for each feature\'s whole tenant and each created group', async ({ page }) => {
   const LEGAL = group('acme:approver:legal', 'Legal', 'approver', FOR_GLOSSARY)
-  const steps = [step('invoice-templates', 'Invoice templates', 'template', 'tenant'), step('glossary', 'Glossary', 'term', 'tenant')]
-  const sent = await mockPorth(page, { tenant: 'acme', groups: [...wholeTenant('acme'), LEGAL, group('acme:sharing', 'Sharing tenant', 'created', FOR_GLOSSARY)].map(g => ({ ...g, tenant_id: 'acme' })),
-    approvers: [], tributaries: steps.map(s => ({ ...s, scope: 'acme' })) })
+  const steps = [['invoice-templates', 'Invoice templates', 'template'], ['glossary', 'Glossary', 'term']]
+    .flatMap(([r, n, t]) => [{ ...step(r, n, t, 'tenant'), scope: 'acme' }, step(r, n, t, 'tenant-groups')])
+  const [SHARING, SHOPS] = [group('acme:sharing', 'Sharing tenant', 'created', FOR_GLOSSARY), group('acme:shops', 'Shops', 'created', FOR_GLOSSARY)]
+  const LAYOUTS = group('acme:layouts', 'Layouts', 'created', FOR_TEMPLATES)
+  const SET = { repository_id: 'sample-app:glossary', object_type: 'term', tributary: 'tenant-groups', scope: SHOPS.id, receiving_group: SHOPS.id,
+    tenant_id: 'acme', group_id: LEGAL.id, set_by: 'e2e', set_at: '2026-12-30T00:00:00Z' }
+  const sent = await mockPorth(page, { tenant: 'acme', groups: [...wholeTenant('acme'), LEGAL, SHARING, SHOPS, LAYOUTS, group('acme:old', 'From before', 'created')].map(g => ({ ...g, tenant_id: 'acme' })),
+    approvers: [SET], tributaries: steps })
   // The Groups page says who approves for each.
   await page.goto('/admin/tenant/groups')
   for (const name of ['Glossary', 'Invoice templates']) {
@@ -417,11 +423,16 @@ test('a tenant admin picks who approves for each feature\'s whole tenant', async
     await expect(page.getByRole('term').filter({ hasText: /^(Invoice templates|Glossary)$/ })).toHaveText([name])
     await expect(page.getByText('nobody yet')).toBeVisible()
   }
+  await page.getByRole('cell', { name: 'Shops', exact: true }).click()
+  await expect(page.getByRole('definition').getByRole('button', { name: 'Legal' })).toBeVisible()
 
   await page.goto('/admin/tenant/approver-groups')
   const group_ = page.getByLabel('Group', { exact: true })
-  await expect(group_.getByRole('option')).toHaveText(['Choose a group…', 'Glossary: whole tenant', 'Invoice templates: whole tenant'])
-  await expect(page.getByText(/^Not in the list: Sharing tenant\./)).toBeVisible()
+  await expect(group_.getByRole('option')).toHaveText(
+    ['Choose a group…', 'Glossary: whole tenant', 'Invoice templates: whole tenant', 'Sharing tenant', 'Shops', 'Layouts'])
+  // One with no feature can have no approver until it is given one, and the page says so.
+  await expect(page.getByText(/^Not offered until you choose which feature they are for, under Groups: From before\.$/)).toBeVisible()
+  await expect(page.getByText(/^Not in the list/)).toHaveCount(0)
   // Nobody can approve templates yet: the one approver group is for the glossary.
   await group_.selectOption('Invoice templates: whole tenant')
   await expect(page.getByLabel('Invoice templates approver').getByRole('option')).toHaveText(['Nobody: items wait'])
@@ -431,4 +442,18 @@ test('a tenant admin picks who approves for each feature\'s whole tenant', async
   await page.getByLabel('Glossary approver').selectOption('Legal')
   await page.getByRole('button', { name: 'Set' }).click()
   await expect.poll(() => sent).toEqual([['sample-app:glossary/term/tenant', { tenant_id: 'acme', group_id: LEGAL.id }]])
+
+  // Each created group has an approver of its own, for its own feature.
+  await group_.selectOption('Layouts')
+  await expect(page.getByLabel('Glossary approver')).toHaveCount(0)
+  await expect(page.getByLabel('Invoice templates approver')).toBeVisible()
+  await group_.selectOption('Sharing tenant')
+  await page.getByLabel('Glossary approver').selectOption('Legal')
+  await page.getByRole('button', { name: 'Set' }).click()
+  await expect.poll(() => sent[1]).toEqual(['sample-app:glossary/term/tenant-groups', { tenant_id: 'acme', group_id: LEGAL.id, scope: SHARING.id }])
+  await group_.selectOption('Shops')
+  await expect(page.getByLabel('Glossary approver')).toHaveValue(LEGAL.id)
+  await page.getByLabel('Glossary approver').selectOption('Nobody: items wait')
+  await page.getByRole('button', { name: 'Set' }).click()
+  await expect.poll(() => sent[2]).toEqual(['sample-app:glossary/term/tenant-groups', `?scope=${SHOPS.id}`])
 })

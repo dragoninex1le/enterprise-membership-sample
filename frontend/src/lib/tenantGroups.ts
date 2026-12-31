@@ -17,6 +17,7 @@ export const FEATURES = [
   { id: `${APPLICATION}:invoice-templates`, key: 'templates', name: 'Invoice templates', items: 'templates' },
 ] as const
 export type Feature = (typeof FEATURES)[number]
+export const [GLOSSARY, TEMPLATES] = FEATURES
 
 /** The feature a group is for; undefined for the graveyard, and for a group made before
  * groups had one, until an admin chooses it. */

@@ -101,11 +101,11 @@
     },
     {
       "key": "templates.appoint.tenant",
-      "display_name": "Set a tenant's invoice template approver group",
+      "display_name": "Set a tenant's invoice template approver groups",
       "category": "Invoice templates",
       "admin_role": "tenant-admin",
       "sort_order": 49,
-      "description": "Choose which of your tenant's groups approves invoice templates proposed to the whole tenant."
+      "description": "Choose which of your tenant's groups approves invoice templates proposed to the whole tenant, and to each group you created."
     },
     {
       "key": "templates.appoint.organisation",
@@ -133,11 +133,11 @@
     },
     {
       "key": "glossary.appoint.tenant",
-      "display_name": "Set a tenant's glossary approver group",
+      "display_name": "Set a tenant's glossary approver groups",
       "category": "Glossary",
       "admin_role": "tenant-admin",
       "sort_order": 40,
-      "description": "Choose which of your tenant's groups approves terms proposed to the whole tenant."
+      "description": "Choose which of your tenant's groups approves terms proposed to the whole tenant, and to each group you created."
     },
     {
       "key": "glossary.appoint.organisation",
@@ -303,6 +303,15 @@
               "approver_permission": "templates.appoint.tenant"
             },
             {
+              "group": "tenant-groups",
+              "rights": [
+                "view",
+                "take-up"
+              ],
+              "requires_approval": true,
+              "approver_permission": "templates.appoint.tenant"
+            },
+            {
               "group": "organisation",
               "into": "templates-organisation",
               "after": "tenant",
@@ -345,6 +354,15 @@
           "tributaries": [
             {
               "group": "tenant",
+              "rights": [
+                "view",
+                "suggest"
+              ],
+              "requires_approval": true,
+              "approver_permission": "glossary.appoint.tenant"
+            },
+            {
+              "group": "tenant-groups",
               "rights": [
                 "view",
                 "suggest"

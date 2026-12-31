@@ -2,13 +2,15 @@
 // /approver-groups routes. An approver group is a tenant plus one of its groups;
 // its members approve from their own tenant. Nobody is appointed as a person.
 //
-// A tenant step is set by that tenant's admin, from inside it. An organisation or
+// A tenant step, and the approver of each group a tenant's admin made to share into, is set
+// by that tenant's admin, from inside it. An organisation or
 // everyone step is set by a platform admin. Either way the caller also needs the
 // step's approver permission (glossary.appoint.*).
 import { apiClient } from './client'
 import type { Group } from './types'
 
-export type ScopeKind = 'tenant' | 'organisation' | 'everyone'
+/** `group`: each group an admin of the tenant made has an approver of its own. */
+export type ScopeKind = 'tenant' | 'group' | 'organisation' | 'everyone'
 
 /** A step that needs approval, whose approver group the caller may set. */
 export interface ApprovalStep {
@@ -18,7 +20,7 @@ export interface ApprovalStep {
   tributary: string
   after: string | null
   scope_kind: ScopeKind
-  /** The caller's tenant for a tenant step; empty where the caller picks it (an
+  /** The caller's tenant for a tenant step; empty where the caller picks it (a group, an
    * organisation) or there is none (everyone). */
   scope: string
   /** The group of the app's that it leads to, as that group's `step`; empty inside a tenant. */
@@ -28,7 +30,8 @@ export interface ApprovalStep {
 
 /** Whether *step* is how items come into *group*. */
 export const leadsTo = (step: ApprovalStep, group: Group): boolean =>
-  step.tributary === 'tenant' ? group.kind === 'tenant' && group.repository_id === step.repository_id
+  step.scope_kind === 'tenant' ? group.kind === 'tenant' && group.repository_id === step.repository_id
+    : step.scope_kind === 'group' ? group.kind === 'created' && group.repository_id === step.repository_id
     : group.kind === 'application' && group.step === step.into
       && group.kept_by === step.repository_id.split(':')[0]
 
@@ -36,7 +39,7 @@ export interface ApproverGroup {
   repository_id: string
   object_type: string
   tributary: string
-  /** The owner tenant, the organisation, or '*' for everyone. */
+  /** The owner tenant, the group shared into, the organisation, or '*' for everyone. */
   scope: string
   tenant_id: string
   group_id: string
@@ -64,5 +67,5 @@ export const approverGroupsApi = {
   set: (step: ApprovalStep, body: SetApproverGroup) =>
     apiClient.put<Omit<ApproverGroup, 'receiving_group'>>(path(step), body).then(r => r.data),
   clear: (step: ApprovalStep, scope?: string) =>
-    apiClient.delete(path(step), { params: scope && step.scope_kind === 'organisation' ? { scope } : {} }),
+    apiClient.delete(path(step), { params: scope ? { scope } : {} }),
 }

@@ -3,17 +3,18 @@
 //
 // The groups are the ones items are shared into. For a platform admin: the everyone group
 // and each organisation's, of invoice templates and of the glossary separately (PORTH-789).
-// For a tenant admin: each feature's whole tenant group. Porth asks for the step that leads
-// to a group and, for an organisation's, which organisation; the picked group says both, so
-// nobody is asked for them here.
+// For a tenant admin: each feature's whole tenant group, and every created group, which an
+// admin makes to share one feature's items into and which has an approver of its own. Porth
+// asks for the step that leads to a group and, for an organisation's or a created one, which;
+// the picked group says both, so nobody is asked for them here.
 //
 // The approver is an approver group, a kind of its own that an admin makes under Groups and
 // adds people to, in the signed-in admin's own tenant: for a platform admin a platform group,
 // whose members can come from any tenant (PORTH-787). It is for one feature, so it is offered
 // for that feature's items alone; one made before groups had a feature is not offered until it
 // is given one, and goes on approving where it is set. No other kind approves, so none is
-// offered. A created group is not a group to pick first either, while nothing can be shared
-// into one: the page names those rather than leave them out without a word.
+// offered. A created group with no feature can't be picked until it is given one, either: the
+// page names what it leaves out rather than leave it out without a word.
 import { Link } from 'react-router-dom'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { approverGroupsApi, leadsTo, type ApprovalStep, type ApproverGroup, type ApproverGroupsView } from '../api/approverGroups'
@@ -31,31 +32,28 @@ interface Way {
   groupId: string
   groupName: string
   step: ApprovalStep
-  /** The organisation, where the group is one organisation's. */
-  organisation?: string
+  /** Which of the step's groups it is, where Porth is told: an organisation's, a created one. */
+  scope?: string
   approver?: ApproverGroup
 }
 
 const kindOf = (s: Pick<ApprovalStep, 'repository_id' | 'object_type'>) => `${s.repository_id}/${s.object_type}`
 const sameStep = (a: ApproverGroup, s: ApprovalStep) => kindOf(a) === kindOf(s) && a.tributary === s.tributary
 
-/** A tenant's other groups are one place to Porth: any of them, with the same approver. */
-const OTHER_GROUPS = 'tenant-groups'
+const scopeIn = (step: ApprovalStep, g: Group) =>
+  (step.scope_kind === 'group' ? g.id : g.organization_id ?? undefined)
 
 function waysInto(view: ApproverGroupsView, groups: Group[]): Way[] {
   return view.tributaries.flatMap(step => {
     const held = view.approver_groups.filter(a => sameStep(a, step))
-    if (step.tributary === OTHER_GROUPS) {
-      return [{ groupId: OTHER_GROUPS, groupName: "Your tenant's other groups", step, approver: held[0] }]
-    }
     const ways: Way[] = groups.filter(g => leadsTo(step, g)).map(g => ({
-      groupId: g.id, groupName: g.name, step, organisation: g.organization_id ?? undefined,
+      groupId: g.id, groupName: g.name, step, scope: scopeIn(step, g),
       approver: held.find(a => a.receiving_group === g.id),
     }))
     // An approver set for a group that isn't there (any more) is still shown, to be cleared.
     const rest = held.filter(a => !ways.some(w => w.approver === a)).map(a => ({
       groupId: a.receiving_group || a.scope, groupName: `${groupName(a.receiving_group)} (${a.scope})`, step,
-      organisation: step.scope_kind === 'organisation' ? a.scope : undefined, approver: a,
+      scope: ['organisation', 'group'].includes(step.scope_kind) ? a.scope : undefined, approver: a,
     }))
     return [...ways, ...rest]
   })
@@ -111,7 +109,6 @@ export default function ApproverGroupsPage() {
   useEffect(() => { void load() }, [load])
 
   const approvers = useMemo(() => groups.filter(g => g.kind === 'approver'), [groups])
-  const created = groups.filter(g => g.kind === 'created')
   const ways = useMemo(() => (view ? waysInto(view, groups) : []), [view, groups])
   /** The groups items come into, each once, in the order Porth lists them. */
   const receiving = useMemo(() => {
@@ -121,11 +118,12 @@ export default function ApproverGroupsPage() {
   }, [ways, groups])
   const groupId = receiving.length === 1 ? receiving[0].id : picked
 
-  /** Approver groups made before groups had a feature: offered for none until they have one. */
-  const unplaced = approvers.filter(g => !g.repository_id)
+  /** Made before groups had a feature: offered for none until they have one. */
+  const unplaced = groups.filter(g => ['created', 'approver'].includes(g.kind) && !g.repository_id)
   const offeredFor = (w: Way) => approvers.filter(g => g.repository_id === w.step.repository_id)
 
-  const intoCreated = ways.some(w => w.groupId === OTHER_GROUPS)
+  /** Created groups whose approver this admin may not set. */
+  const notMine = groups.filter(g => g.kind === 'created' && g.repository_id && !ways.some(w => w.groupId === g.id))
 
   const nameOf = (a: Pick<ApproverGroup, 'group_id'>) =>
     groups.find(g => g.id === a.group_id)?.name ?? groupName(a.group_id)
@@ -135,9 +133,9 @@ export default function ApproverGroupsPage() {
     setError(null)
     try {
       if (approverId) {
-        await approverGroupsApi.set(way.step, { tenant_id: tenantId, group_id: approverId, scope: way.organisation })
+        await approverGroupsApi.set(way.step, { tenant_id: tenantId, group_id: approverId, scope: way.scope })
       } else {
-        await approverGroupsApi.clear(way.step, way.organisation)
+        await approverGroupsApi.clear(way.step, way.scope)
       }
       await load()
     } catch (e) {
@@ -185,13 +183,13 @@ export default function ApproverGroupsPage() {
             <p className="text-xs text-gray-500">
               Not offered until you choose which feature they are for, under{' '}
               <Link to="/admin/tenant/groups" className="underline">Groups</Link>: {unplaced.map(g => g.name).join(', ')}.
-              They still approve wherever they are set.
+              {unplaced.some(g => g.kind === 'approver') && ' An approver group still approves wherever it is set.'}
             </p>
           )}
-          {created.length > 0 && !intoCreated && (
+          {notMine.length > 0 && (
             <p className="text-xs text-gray-500">
-              Not in the list: {created.map(g => g.name).join(', ')}. Items can't be shared into a created group yet,
-              so there is nothing to approve.
+              Not in the list: {notMine.map(g => g.name).join(', ')}. Your role doesn't hold the permission to set who
+              approves for a created group. Only items this tenant owns can be shared with one.
             </p>
           )}
         </section>

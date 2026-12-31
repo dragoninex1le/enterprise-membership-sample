@@ -18,7 +18,8 @@
 //                   platform admin sees: for invoice templates and for the glossary, one
 //                   for everyone and one for each organisation. Items are shared into
 //                   those; who approves what comes in is set under Approver groups.
-//   created         made here to own items, and people are added to it here. When one is
+//   created         made here to own items or have them shared with it, and people are added
+//                   to it here. It has an approver group of its own. When one is
 //                   deleted, what it owns goes to the group named to take over.
 //   approver        made here to approve what comes into other groups, and people are added
 //                   to it here. It owns nothing. When one is deleted, another approver group
@@ -60,7 +61,8 @@ const KIND_COLOUR: Record<GroupKind, string> = {
 const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'approver', 'graveyard']
 
 const KIND_MEANS: Record<GroupKind, string> = {
-  created: 'It can own its feature\'s items. Its members are the people added to it here.',
+  created: 'It can own its feature\'s items, and items can be shared with it once its approver '
+    + 'group says yes. Its members are the people added to it here.',
   approver: 'It approves what comes into its feature\'s groups. Its members are the people added to it here.',
   tenant: 'Everyone in this tenant, because they are in the tenant: nobody made it or adds '
     + 'people to it. It owns its feature\'s items that belong to the whole tenant.',
@@ -75,7 +77,7 @@ const FROM_ANY_TENANT = ' They can be from any tenant, and each one acts from th
 
 /** The kinds an admin makes here: what each is for. */
 const MADE_KINDS: { kind: 'created' | 'approver'; means: string }[] = [
-  { kind: 'created', means: 'Owns the items its people write.' },
+  { kind: 'created', means: 'Owns items, or has them shared with it.' },
   { kind: 'approver', means: 'Approves what comes into the feature\'s groups.' },
 ]
 const isMade = (kind: GroupKind) => MADE_KINDS.some(m => m.kind === kind)
@@ -409,7 +411,7 @@ export default function GroupsPage() {
     return <span className="text-gray-700">{n === 1 ? '1 person' : `${n} people`}</span>
   }
 
-  /** Who approves what comes into a group the app keeps through *step*. */
+  /** Who approves what comes into a group through *step*. */
   const approvedBy = (g: Group, step: ApprovalStep) => {
     const found = approvals?.approver_groups.find(a => a.repository_id === step.repository_id
       && a.object_type === step.object_type && a.receiving_group === g.id)
@@ -449,7 +451,7 @@ export default function GroupsPage() {
           <dd>Made by the app, which adds and removes the people.</dd>
         </>}
         <dt className="font-medium text-gray-700">Created</dt>
-        <dd>Made here, to own a feature's items. You add the people, and you can delete it.</dd>
+        <dd>Made here, to own a feature's items or have them shared with it. You add the people, and you can delete it.</dd>
         <dt className="font-medium text-gray-700">Approver</dt>
         <dd>Made here, to approve what comes into a feature's groups. You add the people, and you can delete it.</dd>
       </dl>

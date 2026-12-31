@@ -2,7 +2,7 @@
 // Porth answers them only inside the group's own tenant, for a holder of
 // tenant.groups.manage (platform.groups.manage in the platform tenant).
 import { apiClient } from './client'
-import type { Group, GroupMembers, UserGroups } from './types'
+import type { Group, GroupMembers, ShareableGroup, UserGroups } from './types'
 
 // Group ids carry a colon ({tenant}:{id}); encode them like any path segment.
 const seg = encodeURIComponent
@@ -11,6 +11,10 @@ export const groupsApi = {
   /** The tenant's built-in groups first, then those its administrator made, by name. */
   list: (tenantId: string) =>
     apiClient.get<Group[]>('/groups/', { params: { tenant_id: tenantId } }).then(r => r.data),
+  /** The groups an admin of the caller's tenant made to share one repository's items into, by
+   * name. For whoever shares: it needs no permission, and says nothing of who is in them. */
+  shareable: (repositoryId: string) =>
+    apiClient.get<ShareableGroup[]>('/groups/shareable', { params: { repository_id: repositoryId } }).then(r => r.data),
   /** Neither its kind nor the repository it is for can be changed afterwards. */
   create: (tenantId: string, name: string, kind: 'created' | 'approver', repositoryId: string) =>
     apiClient.post<Group>('/groups/', { tenant_id: tenantId, name, kind, repository_id: repositoryId }).then(r => r.data),

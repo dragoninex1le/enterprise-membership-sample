@@ -4,21 +4,31 @@ import { sharingApiClient } from './shared'
 // A term is written as a private addition owned by its writer's default group, then
 // proposed step by step: the whole tenant, the whole organisation, everyone. Each step
 // waits for that step's approver group, set in Porth's administration (Approver groups).
+// At any time it can also be proposed to a group an admin made to share into, and waits for
+// that group's own approver group.
 // Once a term is shared through a step, edits to it are held for the approver group of
 // the widest step, and readers keep the approved text.
 
 export type Step = 'tenant' | 'organisation' | 'everyone'
 export const STEPS: Step[] = ['tenant', 'organisation', 'everyone']
-export const STEP_LABEL: Record<Step, string> = {
+/** Sharing with groups an admin made: not one step but one for each group, which `to_group`
+ * names wherever one is meant. */
+export const IN_GROUPS = 'tenant-groups'
+export type Where = Step | typeof IN_GROUPS
+export const STEP_LABEL: Record<Where, string> = {
   tenant: 'the whole tenant',
   organisation: 'the whole organisation',
   everyone: 'everyone',
+  [IN_GROUPS]: 'a group it is shared with',
 }
+/** What an item is shared through, as the API is told it. */
+export type Place = { group: Step } | { group: typeof IN_GROUPS; to_group: string }
+export const inGroup = (id: string): Place => ({ group: IN_GROUPS, to_group: id })
 
 /** The root's desk (PORTH-770): readers' suggestions for terms already in the shared
  * glossary, decided by the root's owner group. */
 export const ROOT_DESK = 'root'
-export type DeskStep = Step | typeof ROOT_DESK
+export type DeskStep = Where | typeof ROOT_DESK
 export const DESK_LABEL: Record<DeskStep, string> = { ...STEP_LABEL, root: 'everyone (the shared glossary)' }
 
 export interface Revision { title: string; body: string; edited_by?: string; at?: string }
@@ -39,16 +49,25 @@ export interface Suggestion {
 }
 
 /** A decline or a taking-out, with its reason for the owner group. */
-export interface Decided { step: Step; reason: string; by_user: string; by_tenant: string; at: string }
+export interface Decided {
+  step: Where; to_group?: string | null; reason: string; by_user: string; by_tenant: string; at: string
+}
 
-export interface TermStatus {
+/** Where an item stands on its way to the people who read it. */
+export interface Status {
   shared: Step[]
   waiting: Step[]
   widest: Step | null
+  /** The groups an admin made that it is shared with, or proposed to. Somebody outside its
+   * owner group is told only of those they are in or approve for. */
+  groups: { group_id: string; waiting: boolean }[]
   /** The step whose approver group decides edits; null while edits go live. */
-  edits_decided_at: Step | null
+  edits_decided_at: Where | null
   sent_back?: Decided | null
   taken_out?: Decided | null
+}
+
+export interface TermStatus extends Status {
   /** Part of the shared glossary: approved at the last step, so its root's owner group
    * looks after it (PORTH-770). */
   in_root: boolean
@@ -75,7 +94,19 @@ export interface Term {
 }
 
 /** One approver desk: a step, at one scope, that one of the caller's groups approves on. */
-export interface Desk { repository_id: string; object_type: string; tributary: Step; scope: string; group: string }
+export interface Desk { repository_id: string; object_type: string; tributary: Where; scope: string; group: string }
+
+/** Where one of these desks' approver groups may take an item of their own back out of. */
+export function takenOutOf(item: { owner_tenant_id: string | null; owner_organization_id?: string | null; status: Status }, desks: Desk[]): Place[] {
+  return desks.flatMap((d): Place[] => {
+    if (d.tributary === IN_GROUPS) {
+      return item.status.groups.some(g => g.group_id === d.scope && !g.waiting) ? [inGroup(d.scope)] : []
+    }
+    const scope = d.tributary === 'tenant' ? item.owner_tenant_id
+      : d.tributary === 'organisation' ? item.owner_organization_id : '*'
+    return d.scope === scope && item.status.shared.includes(d.tributary) ? [{ group: d.tributary }] : []
+  })
+}
 
 export interface DeskEntry {
   kind: 'proposal' | 'change'
@@ -108,7 +139,7 @@ export interface GlossaryMe {
 export interface TermBody { title: string; body: string; see_also: string[] }
 
 /** An edit held for an approver group, not yet live. */
-export interface Held { held: true; step: Step; suggestion: Suggestion }
+export interface Held { held: true; step: Where; suggestion: Suggestion }
 
 /** What one term carries, how far it reaches, and what Porth's check decides for the
  * reader on every act (GET /shared/glossary/{id}/permissions). */
@@ -126,7 +157,7 @@ export interface TermPermissions {
   you: {
     groups: string[]
     reach: { group: string; rights: string[] }[]
-    actions: { action: string; step: Step | null; allowed: boolean; reason: string; detail: string; group: string | null }[]
+    actions: { action: string; step: Where | null; to_group: string | null; allowed: boolean; reason: string; detail: string; group: string | null }[]
   }
 }
 
@@ -155,11 +186,12 @@ export const glossaryApi = {
   /** Live before any step needing approval; held (202) after one. */
   edit: (id: string, body: TermBody) =>
     sharingApiClient.put<Term | Held>(`/shared/glossary/${id}`, body).then(r => r.data),
-  propose: (id: string, step: Step) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/share`, { group: step }).then(r => r.data),
-  /** Withdraw a proposal still waiting, or remove access from a step and every step after. */
-  unshare: (id: string, step: Step) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/unshare`, { group: step }).then(r => r.data),
+  propose: (id: string, to: Place) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/share`, to).then(r => r.data),
+  /** Withdraw a proposal still waiting, or remove access from a step and every step after, or
+   * from one group. */
+  unshare: (id: string, from: Place) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/unshare`, from).then(r => r.data),
   changeOwner: (id: string, groupId: string) =>
     sharingApiClient.put<Term>(`/shared/glossary/${id}/owner`, { group_id: groupId }).then(r => r.data),
   remove: (id: string) => sharingApiClient.delete(`/shared/glossary/${id}`),
@@ -169,12 +201,12 @@ export const glossaryApi = {
     sharingApiClient.post<Suggestion>(`/shared/glossary/${id}/suggestions`, body).then(r => r.data),
 
   // Approver groups.
-  approve: (id: string, step: Step) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/approve`, { group: step }).then(r => r.data),
-  decline: (id: string, step: Step, reason: string) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/decline`, { group: step, reason }).then(r => r.data),
-  takeOut: (id: string, step: Step, reason: string) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/take-out`, { group: step, reason }).then(r => r.data),
+  approve: (id: string, at: Place) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/approve`, at).then(r => r.data),
+  decline: (id: string, at: Place, reason: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/decline`, { ...at, reason }).then(r => r.data),
+  takeOut: (id: string, from: Place, reason: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/take-out`, { ...from, reason }).then(r => r.data),
   accept: (id: string, sid: string) =>
     sharingApiClient.post<Term>(`/shared/glossary/${id}/suggestions/${sid}/accept`).then(r => r.data),
   reject: (id: string, sid: string, reason: string) =>

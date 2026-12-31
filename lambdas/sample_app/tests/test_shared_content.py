@@ -19,6 +19,7 @@ from porth_common.auth.sharing_marker import SHARING_CONTEXT_KEY
 from porth_common.models import group as groups_model
 from porth_common.models.approver_group import approver_token, approves_entry
 from porth_common.shared_content import conformance, layout
+from porth_common.shared_content.moves import GroupShare
 
 from sample_app import shared_content as sc
 
@@ -86,15 +87,17 @@ class Target:
         self.store.inner.put(repository, object_type, {
             "object_id": real, "owner_tenant_id": owner_tenant_id,
             "owner_organization_id": owner_organization_id, "owner_group": owner_group,
-            "access_number": access_number},
+            "access_number": access_number, "group_shares": sc.shares_of(before or {})},
             expect=None if before is None else int(before["access_number"]))
 
     def put_group_row(self, repository, object_type, object_id, group_id, rights, pending=False):
-        from porth_common.shared_content.moves import GroupShare
+        _share_with(self.store.inner, repository, object_type, self.store.ids[object_id],
+                    GroupShare(group_id, rights, pending))
 
-        real = self.store.ids[object_id]
-        self.store.inner.put_group_row(repository, object_type, real,
-                                       GroupShare(group_id, rights, pending))
+
+def _share_with(store, repository, object_type, object_id, share):
+    item = store.get(repository, object_type, object_id)
+    return store.put(repository, object_type, item, expect=int(item["access_number"]), share=share)
 
 
 class _Mapped:
@@ -114,30 +117,36 @@ def test_ems_store_passes_porths_conformance_pack(case, table, monkeypatch):
     case.run(Target(table))
 
 
-def test_an_object_and_its_rows_come_back_from_one_partition_read(table):
+def test_an_object_and_its_group_shares_come_back_from_one_read(table):
     store = sc.SharedContentStore(table, "e-test")
-    from porth_common.shared_content.moves import GroupShare
-
     oid = "acme:t1"
     store.put("glossary", "term", {"object_id": oid, "owner_tenant_id": "acme",
                                    "owner_organization_id": "org-1", "owner_group": "acme:finance",
                                    "access_number": layout.build(object_access=layout.ALL_FLAGS)},
               expect=None)
-    store.put_group_row("glossary", "term", oid, GroupShare("acme:legal", layout.flags("view")))
-    store.put_group_row("glossary", "term", oid, GroupShare("acme:audit", layout.flags("view"), pending=True))
+    _share_with(store, "glossary", "term", oid, GroupShare("acme:legal", layout.flags("view")))
+    _share_with(store, "glossary", "term", oid, GroupShare("acme:audit", layout.flags("view"), pending=True))
     queries = []
     real = table.query
     table.query = lambda **kw: queries.append(kw) or real(**kw)
     facts = store.facts("glossary", "term", oid)
-    assert len(queries) == 1 and "IndexName" not in queries[0]
+    assert queries == []  # one GetItem
     assert facts.owner_group == "acme:finance"
     assert facts.group_rows == {"acme:legal": layout.flags("view")}
     assert facts.pending_rows == frozenset({"acme:audit"})
     # Everything a group owns, and what waits on a desk, from an index, not a scan.
-    queries.clear()
     assert [i["object_id"] for i in store.owned_by("glossary", "term", "acme", "acme:finance")] == [oid]
-    assert [r["sk"] for r in store.waiting("glossary", "term", "tenant-groups", "acme")] == ["GROUP#acme:audit"]
-    assert [q["IndexName"] for q in queries] == [sc.GROUP_INDEX, sc.PENDING_INDEX]
+    assert [r["sk"] for r in store.waiting("glossary", "term", "tenant-groups", "acme:audit")] == ["GROUP#acme:audit"]
+    assert store.waiting("glossary", "term", "tenant-groups", "acme:legal") == []
+    assert store.shared_with_group("glossary", "term", "acme", "acme:legal") == [oid]
+    assert {q["IndexName"] for q in queries} == {sc.GROUP_INDEX, sc.PENDING_INDEX}
+    # No longer shared, it is found from neither group, and its row is gone with the share.
+    for group in ("acme:legal", "acme:audit"):
+        item = store.get("glossary", "term", oid)
+        store.put("glossary", "term", item, expect=int(item["access_number"]), unshare=group)
+    assert store.shared_with_group("glossary", "term", "acme", "acme:legal") == []
+    assert store.waiting("glossary", "term", "tenant-groups", "acme:audit") == []
+    assert [r["sk"] for r in table.scan()["Items"]] == [sc.OBJECT]
 
 
 def test_a_write_decided_on_an_old_number_is_refused(table):
@@ -152,6 +161,14 @@ def test_a_write_decided_on_an_old_number_is_refused(table):
     store.put("glossary", "term", {**item, "access_number": moved}, expect=number)
     with pytest.raises(sc.Changed):
         store.put("glossary", "term", item, expect=number)  # someone moved it first
+    # So is one decided on the groups it was shared with then, and it writes nothing.
+    read = store.get("glossary", "term", "acme:t1")
+    share = GroupShare("acme:legal", layout.flags("view"))
+    store.put("glossary", "term", read, expect=moved, share=share)
+    for late in ({}, {"share": GroupShare("acme:audit", layout.flags("view"))}, {"unshare": "acme:legal"}):
+        with pytest.raises(sc.Changed):
+            store.put("glossary", "term", read, expect=moved, **late)
+    assert sorted(sc.shares_of(store.get("glossary", "term", "acme:t1"))) == ["acme:legal"]
 
 
 # ---- the two APIs, end to end ----------------------------------------------------------
@@ -1040,6 +1057,290 @@ def test_every_204_route_answers_with_an_empty_response():
     assert not wrong, f"204 routes without response_model=None, response_class=Response: {wrong}"
 
 
+# ---- groups an administrator made to share into, each with its own approver (PORTH-789) ------
+#
+# Richard, 30 December 2026: "I create a group to share items into, and then the approver is
+# the people in the approve group. The group is the people who approve the sharing into that
+# group of those objects."
+
+INTO_SHOPS, INTO_AUDIT = ({"group": "tenant-groups", "to_group": f"acme:{g}"} for g in ("shops", "audit"))
+
+
+class Feature:
+    """One feature, called the same way whichever API and permissions it has."""
+
+    def __init__(self, apis, name):
+        self.apis, self.name, self.is_terms = apis, name, name == "glossary"
+        self.own, self.shared = (("/shared/glossary",) * 2 if self.is_terms
+                                 else ("/sample/templates", "/shared/templates"))
+        self.noun = "term" if self.is_terms else "template"
+        self.repository, self.type = f"sample-app:{name}", self.noun
+
+    def person(self, user, *groups, tenant="acme", org="org-1", into=(), **kw):
+        """Somebody in *groups*. *into*: (created group, their approver group for it)."""
+        approving = tuple(approves_entry(approver_token(self.repository, self.type, "tenant-groups", into_), g)
+                          for into_, g in into)
+        groups = (*groups, *(g for _, g in into))
+        make = lambda sharing: self.apis(  # noqa: E731
+            tenant, user, org=org, sharing=sharing, groups=groups, approving=approving,
+            perms=TEMPLATES | {"glossary.write"}, **kw)
+        return make(self.is_terms), make(True)  # as an owner, and as everybody else
+
+    def write(self, who, text="First"):
+        body = {"title": "Accrual", "body": text} if self.is_terms else {"name": "Accrual", "header": text}
+        made = who[0].post(self.own, json=body)
+        assert made.status_code == 201, made.text
+        return made.json()["object_id"]
+
+    def edit(self, who, oid, text):
+        body = {"title": "Accrual", "body": text} if self.is_terms else {"name": "Accrual", "header": text}
+        return who[0].put(f"{self.own}/{oid}", json=body)
+
+    def owner_act(self, who, oid, act, body):
+        return who[0].post(f"{self.own}/{oid}/{act}", json=body)
+
+    def act(self, who, oid, act, body=None):
+        return who[1].post(f"{self.shared}/{oid}/{act}", json=body or {})
+
+    def text(self, who, oid):
+        read = who[1].get(f"{self.shared}/{oid}")
+        return read.json()["body" if self.is_terms else "header"] if read.status_code == 200 else read.status_code
+
+    def listed(self, who):
+        return [i["object_id"] for i in who[1].get(self.shared).json()]
+
+    def desk(self, who):
+        found = who[1].get(f"{self.shared}/desk").json()
+        return [(e["kind"], e["scope"], e.get("suggestion", {}).get("id"))
+                for e in (found if self.is_terms else found["waiting"])]
+
+
+@pytest.fixture(params=["glossary", "invoice-templates"])
+def feature(apis, request):
+    return Feature(apis, request.param)
+
+
+def test_an_item_is_shared_into_a_created_group_once_its_own_approver_says_so(feature):
+    f = feature
+    owner = f.person("u1")
+    shopkeeper, auditor, colleague = f.person("u2", "acme:shops"), f.person("u3", "acme:audit"), f.person("u4")
+    for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
+    for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")])
+    everyone = (shopkeeper, auditor, colleague, for_shops, for_audit)
+    oid = f.write(owner)
+
+    shown = f.owner_act(owner, oid, "share", INTO_SHOPS)
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["status"]["groups"] == [{"group_id": "acme:shops", "waiting": True}]
+    # It waits for the people who approve what comes into that group, and for nobody else.
+    assert [f.desk(w) for w in everyone] == [[], [], [], [("proposal", "acme:shops", None)], []]
+    assert f.act(for_audit, oid, "approve", INTO_SHOPS).status_code in (403, 404)
+    assert f.act(shopkeeper, oid, "approve", INTO_SHOPS).status_code in (403, 404)
+
+    approved = f.act(for_shops, oid, "approve", INTO_SHOPS)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"]["groups"] == [{"group_id": "acme:shops", "waiting": False}]
+    assert f.desk(for_shops) == []
+    # Another group is another decision, by its own approver.
+    assert f.owner_act(owner, oid, "share", INTO_AUDIT).status_code == 200
+    assert f.desk(for_shops) == [] and f.desk(for_audit) == [("proposal", "acme:audit", None)]
+    back = f.act(for_audit, oid, "decline", {**INTO_AUDIT, "reason": "not for audit"})
+    assert back.status_code == 200, back.text
+    status = back.json()["status"]
+    assert status["groups"] == [{"group_id": "acme:shops", "waiting": False}]
+    assert (status["sent_back"]["to_group"], status["sent_back"]["reason"]) == ("acme:audit", "not for audit")
+
+    # Only the approver of the group it is in may take it out.
+    refused = f.act(for_audit, oid, "take-out", {**INTO_SHOPS, "reason": "x"})
+    assert refused.status_code in (403, 404)
+    out = f.act(for_shops, oid, "take-out", {**INTO_SHOPS, "reason": "old"})
+    assert out.status_code == 200 and out.json()["status"]["groups"] == []
+    assert out.json()["status"]["taken_out"]["to_group"] == "acme:shops"
+
+
+def test_the_people_in_the_group_have_it_and_nobody_else(feature):
+    """The owner here is a group, so the item is private to it until it is shared."""
+    f = feature
+    mine = {"defaults": {f.name: "acme:makers"}, "group_for": {"acme:makers": f.name}}
+    owner = f.person("u1", "acme:makers", **mine)
+    shopkeeper, colleague = f.person("u2", "acme:shops"), f.person("u4")
+    for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
+    oid = f.write(owner)
+    f.owner_act(owner, oid, "share", INTO_SHOPS)
+    assert [f.listed(w) for w in (shopkeeper, colleague)] == [[], []]
+    assert f.text(shopkeeper, oid) == 404  # waiting is not shared
+    assert f.text(for_shops, oid) == "First"  # its approver reads what they decide
+
+    assert f.act(for_shops, oid, "approve", INTO_SHOPS).status_code == 200
+    assert f.listed(shopkeeper) == [oid] and f.text(shopkeeper, oid) == "First"
+    assert f.listed(colleague) == [] and f.text(colleague, oid) == 404
+
+    # The whole tenant is another step with another approver, and says nothing of who else has it.
+    whole = approves_entry(approver_token(f.repository, f.type, "tenant", "acme"), "acme:approver:all")
+    for_all = f.apis("acme", "a9", sharing=True, groups=("acme:approver:all",), approving=(whole,))
+    assert f.owner_act(owner, oid, "share", {"group": "tenant"}).status_code == 200
+    assert for_all.post(f"{f.shared}/{oid}/approve", json={"group": "tenant"}).status_code == 200
+    seen = lambda who: next(i for i in who[1].get(f.shared).json() if i["object_id"] == oid)["status"]  # noqa: E731
+    assert seen(colleague)["groups"] == [] and seen(colleague)["shared"] == ["tenant"]
+    assert seen(shopkeeper)["groups"] == [{"group_id": "acme:shops", "waiting": False}]
+    # Stopping that leaves the group.
+    f.owner_act(owner, oid, "unshare", {"group": "tenant"})
+    assert f.listed(colleague) == [] and f.listed(shopkeeper) == [oid]
+    f.owner_act(owner, oid, "unshare", INTO_SHOPS)
+    assert f.listed(shopkeeper) == [] and f.text(shopkeeper, oid) == 404
+
+
+def test_an_edit_waits_for_the_approver_of_any_group_that_has_the_item(feature):
+    f = feature
+    owner, shopkeeper = f.person("u1"), f.person("u2", "acme:shops", tenant="acme")
+    for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
+    for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")])
+    both = f.person("a3", into=[("acme:shops", "acme:approver:sales"), ("acme:audit", "acme:approver:legal")])
+    oid = f.write(owner)
+    assert f.edit(owner, oid, "Second").status_code == 200  # nobody else has it: live
+    f.owner_act(owner, oid, "share", INTO_SHOPS)
+    f.act(for_shops, oid, "approve", INTO_SHOPS)
+
+    held = f.edit(owner, oid, "Third")
+    assert held.status_code == 202 and held.json()["step"] == "tenant-groups"
+    sid = held.json()["suggestion"]["id"]
+    assert f.desk(for_shops) == [("change", "acme:shops", sid)] and f.desk(for_audit) == []
+    assert f.text(shopkeeper, oid) == "Second"
+    # A second group has it too: its approver may decide the edit as well, and sees it once.
+    f.owner_act(owner, oid, "share", INTO_AUDIT)
+    assert f.act(for_audit, oid, "approve", INTO_AUDIT).status_code == 200
+    assert f.desk(for_audit) == [("change", "acme:audit", sid)] and len(f.desk(both)) == 1
+    # Out of the first, it is no longer the first one's to decide.
+    f.owner_act(owner, oid, "unshare", INTO_SHOPS)
+    assert f.desk(for_shops) == [] and f.desk(for_audit) == [("change", "acme:audit", sid)]
+    f.owner_act(owner, oid, "share", INTO_SHOPS), f.act(for_shops, oid, "approve", INTO_SHOPS)
+    # The first to decide settles it, on every desk.
+    assert f.act(for_shops, oid, f"suggestions/{sid}/accept").status_code == 200
+    assert f.desk(for_shops) == f.desk(for_audit) == [] and f.text(shopkeeper, oid) == "Third"
+    # Shared with nobody any more, an edit nobody can decide goes back to who made it.
+    sid = f.edit(owner, oid, "Fourth").json()["suggestion"]["id"]
+    f.owner_act(owner, oid, "unshare", INTO_SHOPS), f.owner_act(owner, oid, "unshare", INTO_AUDIT)
+    assert f.desk(for_shops) == f.desk(for_audit) == []
+    assert f.edit(owner, oid, "Fifth").status_code == 200
+
+
+def test_nobody_approves_into_a_group_what_they_had_a_hand_in(feature):
+    """An approval settles whose hands were in it only once nothing else of it waits."""
+    f = feature
+    both = [("acme:shops", "acme:approver:sales"), ("acme:audit", "acme:approver:sales")]
+    writer, other, third = f.person("u1", into=both), f.person("a2", into=both), f.person("a3", into=both)
+    oid = f.write(f.person("u0"))
+    f.owner_act(writer, oid, "share", INTO_SHOPS), f.owner_act(writer, oid, "share", INTO_AUDIT)
+    assert f.desk(writer) == []
+    own = f.act(writer, oid, "approve", INTO_SHOPS)
+    assert own.status_code == 403 and own.json()["detail"]["reason"] == sc.HAD_A_HAND
+    assert f.act(other, oid, "approve", INTO_SHOPS).status_code == 200
+    assert f.act(writer, oid, "approve", INTO_AUDIT).json()["detail"]["reason"] == sc.HAD_A_HAND
+    assert f.act(third, oid, "approve", INTO_AUDIT).status_code == 200
+
+
+def test_which_groups_an_item_can_be_shared_into(feature):
+    f = feature
+    elsewhere = "invoice-templates" if f.is_terms else "glossary"
+    owner = f.person("u1", "acme:brand", "acme:makers", defaults={f.name: "acme:makers"},
+                     group_for={"acme:brand": elsewhere, "acme:makers": f.name})
+    oid = f.write(owner)
+    into = lambda g: {"group": "tenant-groups", "to_group": g}  # noqa: E731
+
+    def refused(group, act="share"):
+        r = f.owner_act(owner, oid, act, into(group))
+        return r.status_code, r.json()["detail"]["reason"]
+
+    assert refused("globex:shops") == (409, "group_outside_tenant")
+    assert refused("acme:approver:sales") == (409, "group_outside_tenant")
+    assert refused("acme:tenant") == (409, "group_outside_tenant")
+    assert refused("platform:app:sample-app:glossary-everyone") == (409, "group_outside_tenant")
+    assert refused("acme:makers") == (409, "already_owner")
+    assert refused("acme:brand") == (409, "group_of_another_repository")
+    assert refused("acme:shops", "unshare") == (409, "not_shared")
+    assert f.owner_act(owner, oid, "share", INTO_SHOPS).status_code == 200
+    assert refused("acme:shops") == (409, "already_shared")
+    # The group is named for this step, and for no other.
+    for body in ({"group": "tenant-groups"}, {"group": "tenant", "to_group": "acme:shops"}, {"group": "shops"}):
+        assert f.owner_act(owner, oid, "share", body).status_code == 422
+    # Only its owner shares it, and handing it to a group that has it ends that share.
+    assert f.owner_act(f.person("u2", "acme:shops"), oid, "share", INTO_AUDIT).status_code in (403, 404)
+    owned = owner[0].put(f"{f.own}/{oid}/owner", json={"group_id": "acme:shops"})
+    assert owned.status_code == 200 and owned.json()["status"]["groups"] == []
+
+
+def test_a_platform_group_gives_people_of_any_tenant_what_the_platform_shares(feature):
+    f = feature
+    owner = f.person("p1", tenant="platform", org="")
+    into = {"group": "tenant-groups", "to_group": "platform:partners"}
+    approver = f.person("p2", tenant="platform", org="", into=[("platform:partners", "platform:approver:ops")])
+    partner, stranger = f.person("u2", "platform:partners"), f.person("u3")
+    oid = f.write(owner)
+    assert f.owner_act(owner, oid, "share", into).status_code == 200
+    assert f.act(approver, oid, "approve", into).status_code == 200
+    assert f.listed(partner) == [oid] and f.text(partner, oid) == "First"
+    assert f.listed(stranger) == [] and f.text(stranger, oid) == 404
+
+
+def test_a_person_in_the_group_takes_a_copy_of_a_template(apis):
+    f = Feature(apis, "invoice-templates")
+    owner = f.person("u1", "acme:makers", defaults={f.name: "acme:makers"}, group_for={"acme:makers": f.name})
+    oid = f.write(owner)
+    f.owner_act(owner, oid, "share", INTO_SHOPS)
+    f.act(f.person("a1", into=[("acme:shops", "acme:approver:sales")]), oid, "approve", INTO_SHOPS)
+    owner[0].put(f"/sample/templates/{oid}/take-up", json={"allowed": True})
+    assert f.act(f.person("u4"), oid, "take-up").status_code == 404
+    copy = f.act(f.person("u2", "acme:shops"), oid, "take-up")
+    assert copy.status_code == 201 and copy.json()["owner_group"] == ACME_TEMPLATES
+
+
+def test_a_term_in_a_group_that_everyone_gets_leaves_the_group(apis, table):
+    """Approved for everyone it becomes the shared glossary's (PORTH-770): nobody keeps the
+    tenant's old copy, no group is still asked about it, and its held edit moves once."""
+    f = Feature(apis, "glossary")
+    owner = f.person("u1", org="")
+    shopkeeper = f.person("u2", "acme:shops", org="")
+    for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")], org="")
+    for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")], org="")
+    steps = tuple(approves_entry(approver_token(f.repository, f.type, step, scope), "acme:approver:all")
+                  for step, scope in (("tenant", "acme"), ("everyone", "*")))
+    for_all = apis("acme", "a9", org="", sharing=True, groups=("acme:approver:all",), approving=steps)
+    oid = f.write(owner)
+    f.owner_act(owner, oid, "share", INTO_SHOPS), f.act(for_shops, oid, "approve", INTO_SHOPS)
+    f.owner_act(owner, oid, "share", INTO_AUDIT)
+    assert f.edit(owner, oid, "Second").status_code == 202
+    for step in ("tenant", "everyone"):
+        assert f.owner_act(owner, oid, "share", {"group": step}).status_code == 200
+        approved = for_all.post(f"{f.shared}/{oid}/approve", json={"group": step})
+        assert approved.status_code == 200, approved.text
+    root = approved.json()["object_id"]
+    assert root != oid and approved.json()["status"]["groups"] == []
+    assert f.listed(shopkeeper) == [root] and f.text(shopkeeper, oid) == "First"  # an old link resolves
+    assert f.desk(for_shops) == f.desk(for_audit) == []
+    left = [r for r in table.scan()["Items"] if oid in r["pk"] and "TRACK" not in r["pk"]]
+    assert [r["sk"] for r in left] == [sc.MOVED]  # only where it went
+    steward = apis("platform", "s1", org="", sharing=True, owns_roots=(f.repository,), groups=("platform:stewards",))
+    assert [e["kind"] for e in steward.get(f"{f.shared}/desk").json()] == ["change"]
+
+
+def test_a_terms_permissions_say_which_groups_have_it(apis):
+    f = Feature(apis, "glossary")
+    owner = f.person("u1", "acme:makers", defaults={"glossary": "acme:makers"}, group_for={"acme:makers": "glossary"})
+    approver = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
+    oid = f.write(owner)
+    f.owner_act(owner, oid, "share", INTO_SHOPS), f.owner_act(owner, oid, "share", INTO_AUDIT)
+    shown = approver[1].get(f"/shared/glossary/{oid}/permissions").json()
+    # Only the group they approve for; the owner is told of both.
+    assert shown["group_rows"] == [{"group_id": "acme:shops", "pending": True,
+                                    "rights": layout.flags("view", "suggest")}]
+    decided = {(a["action"], a["step"], a["to_group"]): a["allowed"] for a in shown["you"]["actions"]}
+    assert decided[("approve", "tenant-groups", "acme:shops")] is True
+    assert [s["group"] for s in shown["steps"]] == ["tenant", "organisation", "everyone"]
+    whose = owner[1].get(f"/shared/glossary/{oid}/permissions").json()
+    assert [r["group_id"] for r in whose["group_rows"]] == ["acme:audit", "acme:shops"]
+    assert owner[1].delete(f"/shared/glossary/{oid}").json()["detail"]["reason"] == "still_shared"
+
+
 # ---- Porth's group and tenant events (PORTH-773, PORTH-774) -------------------------------
 
 
@@ -1076,8 +1377,6 @@ def test_a_deleted_groups_items_never_go_to_another_features_group(table, apis):
 
 
 def test_a_deleted_groups_terms_and_rows_move_to_its_successor(people, apis, table):
-    from porth_common.shared_content.moves import GroupShare
-
     p = people
     store = sc.SharedContentStore(table, "e-test")
     owned = _write(p, "Dunning")
@@ -1085,22 +1384,36 @@ def test_a_deleted_groups_terms_and_rows_move_to_its_successor(people, apis, tab
                  default="acme:legal")
     shared = legal.post("/shared/glossary", json={"title": "Accrual"}).json()["object_id"]
     waiting = legal.post("/shared/glossary", json={"title": "Write-off"}).json()["object_id"]
-    store.put_group_row("glossary", "term", shared, GroupShare("acme:finance", layout.flags("view"), False))
-    store.put_group_row("glossary", "term", shared, GroupShare("acme:ledger", layout.flags("suggest"), False))
-    store.put_group_row("glossary", "term", waiting, GroupShare("acme:finance", layout.flags("view"), True))
+    both = legal.post("/shared/glossary", json={"title": "Aged debt"}).json()["object_id"]
+    share = lambda oid, group, pending=False: _share_with(  # noqa: E731
+        store, "glossary", "term", oid, GroupShare(group, layout.flags("view", "suggest"), pending))
+    share(shared, "acme:finance"), share(waiting, "acme:finance", True)
+    share(both, "acme:finance"), share(both, "acme:ledger")
+    share(owned, "acme:ledger")
+    p["teammate"].post(f"/shared/glossary/{shared}/suggestions", json={"title": "Accrual", "body": "New"})
 
     done = _replaced(table, "acme:finance", "acme:ledger")
 
-    assert done == {"applied": True, "objects": 1, "rows_moved": 2, "rows_dropped": 0}
+    assert done == {"applied": True, "objects": 1, "rows_moved": 2, "rows_dropped": 1}
     ledger = apis("acme", "u9", sharing=True, groups=("acme:ledger",))
     assert ledger.put(f"/shared/glossary/{owned}", json={"title": "Dunning", "body": "x"}).status_code == 200
     # A session still carrying the deleted group reaches nothing through it.
     assert p["teammate"].put(f"/shared/glossary/{owned}", json={"title": "y"}).status_code in (403, 404)
-    _, rows, _ = store.read("glossary", "term", shared)
-    assert [(r["group_id"], r["rights"], r["pending"]) for r in rows] == [
-        ("acme:ledger", layout.flags("view", "suggest"), False)]
-    _, rows, _ = store.read("glossary", "term", waiting)
-    assert [(r["group_id"], r["pending"]) for r in rows] == [("acme:ledger", True)]
+    # What was shared with it waits for its successor's own approver group, which hasn't seen
+    # it, unless the successor had it already. What the successor owns now is shared with it
+    # no more.
+    now = {oid: {g: s["pending"] for g, s in sc.shares_of(store.get("glossary", "term", oid)).items()}
+           for oid in (shared, waiting, both, owned)}
+    assert now == {shared: {"acme:ledger": True}, waiting: {"acme:ledger": True},
+                   both: {"acme:ledger": False}, owned: {}}
+    assert _titles(ledger) == ["Aged debt"]
+    reviewer = apis("acme", "u7", sharing=True, groups=("acme:approver:reviewers",),
+                    approving=(approves("tenant-groups", "acme:ledger", "acme:approver:reviewers"),))
+    assert _desk(reviewer) == [("proposal", "tenant-groups", "Accrual"),
+                               ("proposal", "tenant-groups", "Write-off")]
+    # Nobody decides edits to the one shared with nobody now: its held edit went back.
+    item, held = store.read("glossary", "term", shared)
+    assert held == [] and [r["reason"] for r in item["returned"]] == ["group acme:finance deleted"]
     acts = [(e.act, e.rule, e.to_group) for e in store.where_used(sc.ref("glossary", "term", owned))]
     assert ("change-owner", "group_replaced", "acme:ledger") in acts
     # Delivered again: nothing left to move.
@@ -1110,21 +1423,19 @@ def test_a_deleted_groups_terms_and_rows_move_to_its_successor(people, apis, tab
 def test_rows_are_dropped_when_the_successor_is_the_whole_tenant(people, apis, table):
     """A share with the whole tenant goes through the tenant step's approver group, so a
     row never gives it; the deleted group's rows go, and its objects are the tenant's."""
-    from porth_common.shared_content.moves import GroupShare
-
     p = people
     store = sc.SharedContentStore(table, "e-test")
     owned = _write(p, "Dunning")
     legal = apis("acme", "u6", sharing=True, perms={"glossary.write"}, groups=("acme:legal",),
                  default="acme:legal")
     shared = legal.post("/shared/glossary", json={"title": "Accrual"}).json()["object_id"]
-    store.put_group_row("glossary", "term", shared, GroupShare("acme:finance", layout.flags("view"), False))
+    _share_with(store, "glossary", "term", shared, GroupShare("acme:finance", layout.flags("view")))
 
     done = _replaced(table, "acme:finance", "acme:tenant")
 
     assert done == {"applied": True, "objects": 1, "rows_moved": 0, "rows_dropped": 1}
     assert store.get("glossary", "term", owned)["owner_group"] == ACME_GLOSSARY
-    assert store.read("glossary", "term", shared)[1] == []
+    assert sc.shares_of(store.get("glossary", "term", shared)) == {}
     assert p["colleague"].put(f"/shared/glossary/{owned}", json={"title": "Dunning", "body": "x"}).status_code == 200
 
 

@@ -1,6 +1,9 @@
 // What the glossary and the invoice templates share on screen about approver groups
 // (PORTH-779, PORTH-790).
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { DESK_LABEL, inGroup, IN_GROUPS, STEP_LABEL, type DeskStep, type Place, type Status } from '../api/glossary'
+import { groupsApi } from '../api/groups'
+import type { ShareableGroup } from '../api/types'
 import { tenantGroupLabel } from '../lib/tenantGroups'
 
 export const btn = 'rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-40'
@@ -14,6 +17,67 @@ export function groupName(id: string | null | undefined): string {
   // An approver group's id has its kind before its own part: {tenant}:approver:{id}.
   const [tenant, local] = id.replace(':approver:', ':').split(':')
   return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
+}
+
+/** The groups an admin of this tenant made to share one feature's items into, and what to call
+ * a group. One with no feature chosen is not among them: nobody can be set to approve for it. */
+export function useGroupsToShareInto(feature: string, ready: boolean, onError: (e: unknown) => void) {
+  const [groups, setGroups] = useState<ShareableGroup[]>([])
+  useEffect(() => {
+    if (ready) groupsApi.shareable(feature).then(gs => setGroups(gs.filter(g => g.repository_id === feature))).catch(onError)
+  }, [feature, ready])
+  return { groups, nameOf: (id: string) => groups.find(g => g.id === id)?.name ?? groupName(id) }
+}
+
+type NameOf = (groupId: string) => string
+
+/** What an item is shared through, in words: a step, or the group it names. */
+export const placeName = (step: DeskStep, group: string | null | undefined, nameOf: NameOf): string =>
+  step === IN_GROUPS && group ? nameOf(group) : DESK_LABEL[step]
+export const nameOfPlace = (p: Place, nameOf: NameOf): string =>
+  placeName(p.group, 'to_group' in p ? p.to_group : null, nameOf)
+
+/** A desk entry's or a desk's place: its scope is the group, where it is one's. */
+export const placeOf = (step: DeskStep, scope: string): Place =>
+  step === IN_GROUPS ? inGroup(scope) : { group: step } as Place
+
+/** Who reads an item beside its owner group, and who may once an approver says so. */
+export function reach(s: Status, nameOf: NameOf): { read: string[]; waiting: string[] } {
+  const named = (waiting: boolean) => s.groups.filter(g => g.waiting === waiting).map(g => nameOf(g.group_id))
+  return {
+    read: [...(s.widest ? [STEP_LABEL[s.widest]] : []), ...named(false)],
+    waiting: [...s.waiting.map(w => STEP_LABEL[w]), ...named(true)],
+  }
+}
+
+/** The groups an item is in or waits for, each to be stopped, and another to propose it to. */
+export function ShareWithGroups({ status, owner, groups, nameOf, onPropose, onStop }: {
+  status: Status; owner: string; groups: ShareableGroup[]; nameOf: NameOf
+  onPropose: (to: Place) => void; onStop: (from: Place) => void
+}) {
+  const [to, setTo] = useState('')
+  const others = groups.filter(g => g.id !== owner && !status.groups.some(s => s.group_id === g.id))
+  return (
+    <div className="mt-3 space-y-1 text-xs">
+      {status.groups.map(g => (
+        <p key={g.group_id} className="flex items-center gap-2">
+          <span className="text-gray-700">{nameOf(g.group_id)}{g.waiting ? ': waiting for its approver' : ' has it'}</span>
+          <button className={btn} onClick={() => onStop(inGroup(g.group_id))}>
+            {g.waiting ? 'Withdraw from' : 'Stop sharing with'} {nameOf(g.group_id)}</button>
+        </p>
+      ))}
+      {others.length > 0 && (
+        <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); onPropose(inGroup(to)); setTo('') }}>
+          <span className="text-gray-500">Share with a group</span>
+          <select aria-label="Share with a group" value={to} onChange={e => setTo(e.target.value)} className="rounded-md border-gray-300 text-xs">
+            <option value="">Choose a group…</option>
+            {others.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+          </select>
+          <button type="submit" className={btn} disabled={!to}>Propose</button>
+        </form>
+      )}
+    </div>
+  )
 }
 
 /** Hand an item to another of your groups that may own one of its kind. */

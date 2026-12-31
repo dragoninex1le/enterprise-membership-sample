@@ -19,6 +19,9 @@ tenant reads. Every route is here, on the sharing API.
    From then on edits are held, the owner group's own included, for the approver group of the widest step the term is shared through; readers keep the
    approved text. That approver group may also take the term back out of its step, and
    every step after it.
+   **A group the tenant's administrator created** is the fourth place a term can go, at any
+   time and in no order: proposed to one, it waits for that group's own approver group, and
+   approved, the people in that group may view it and suggest a change.
 4. **Approved at the last step (everyone), the term joins the shared root** (PORTH-770).
    A new root object takes its text and history, owned by the root's owner group (set
    in Porth's administration; Porth's marker ``root:{repository}`` stands for it, so a
@@ -44,14 +47,13 @@ from porth_common.models import group as groups
 from porth_common.shared_content import check, layout, moves
 from porth_common.shared_content import track as tr
 from porth_common.shared_content.check import Caller
+from porth_common.shared_content.declarations import TENANT_GROUPS
 
 from .. import shared_content as sc
-from ..approvals import Approvals
+from ..approvals import Approvals, ReasonedStepBody, StepBody
 from .session import context
 
 REPO, TYPE = "glossary", "term"
-#: The steps, narrowest first.
-STEPS = ("tenant", "organisation", "everyone")
 
 router = APIRouter(prefix="/shared/glossary", tags=["shared glossary"])
 
@@ -61,14 +63,6 @@ class TermBody(BaseModel):
     #: Markdown. ``[[Other term]]`` links to another term by title.
     body: str = Field("", max_length=20000)
     see_also: list[str] = Field(default_factory=list, max_length=20)
-
-
-class StepBody(BaseModel):
-    group: str
-
-
-class ReasonedStepBody(StepBody):
-    reason: str = Field("", max_length=2000)
 
 
 class ReasonBody(BaseModel):
@@ -85,13 +79,6 @@ def _repo():
 
 def _type():
     return _repo().object_type(TYPE)
-
-
-def _step(key: str) -> str:
-    if key not in STEPS:
-        raise HTTPException(status_code=422, detail={"reason": "no_such_step",
-                                                     "detail": f"no such step: {key!r}"})
-    return key
 
 
 def slug(title: str) -> str:
@@ -133,9 +120,11 @@ def _mine(s: dict, caller: Caller) -> bool:
     return s.get("by_user") == caller.user_id and s.get("by_tenant") == caller.tenant_id
 
 
-def _term(item: dict, held: list[dict], caller: Caller) -> dict:
+def _term(store, item: dict, held: list[dict], caller: Caller) -> dict:
     """A term as one caller has it: only their own held edits, and their own sent back."""
     out = describe(item)
+    if not store.owns(caller, item):
+        out = APPROVALS.to_reader(out, caller)
     out.pop("returned", None)
     out["my_suggestions"] = [s for s in held if _mine(s, caller)]
     out["my_returned"] = [s for s in item.get("returned") or [] if _mine(s, caller)]
@@ -152,14 +141,14 @@ def _as_reader(caller: Caller) -> Caller:
 
 @router.get("")
 def read_glossary(ctx=Depends(context)) -> list[dict]:
-    """Every term shared with a group the reader is in: their tenant, their
+    """Every term shared with a group the reader is in: a created one, their tenant's, their
     organisation's, everyone's. Each checked as a reader (an approver's view of a term
     waiting at their step is the desk, not the glossary)."""
     store, caller, _ = ctx
     reader = _as_reader(caller)
-    found = [i for i in store.audience(REPO, TYPE, caller)
+    found = [i for i in store.shared_with_caller(REPO, TYPE, caller)
              if check.check(reader, _repo(), TYPE, "view", sc.facts_of(i))]
-    return sorted((_term(i, [], caller) for i in found), key=lambda t: t.get("title", "").lower())
+    return sorted((_term(store, i, [], caller) for i in found), key=lambda t: t.get("title", "").lower())
 
 
 @router.get("/mine")
@@ -185,7 +174,7 @@ def me(ctx=Depends(context)) -> dict:
         "desks": [asdict(d) for d in check.desks(caller, _repo())],
         "owns_root": _repo().id in caller.owns_roots,
         "steps": [{"group": t.group, "after": t.after, "rights": t.rights,
-                   "requires_approval": t.requires_approval} for t in _type().tributaries],
+                   "requires_approval": t.requires_approval} for t in _type().steps()],
     }
 
 
@@ -219,8 +208,8 @@ def read_term(object_id: str, ctx=Depends(context)) -> dict:
     store, caller, _ = ctx
     object_id = _resolved(store, object_id)
     sc.require(store, caller, REPO, TYPE, "view", object_id)
-    item, _, held = store.read(REPO, TYPE, object_id)
-    return _term(item, held, caller)
+    item, held = store.read(REPO, TYPE, object_id)
+    return _term(store, item, held, caller)
 
 
 @router.get("/{object_id}/permissions")
@@ -229,25 +218,25 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
     reader on every act, with the group that decides it. Whoever may view the term may
     see this. Nothing here grants anything."""
     store, caller, _ = ctx
-    sc.require(store, caller, REPO, TYPE, "view", object_id)
-    item, group_rows, _ = store.read(REPO, TYPE, object_id)
-    facts = sc.facts_of(item, group_rows)
+    item, _ = sc.require(store, caller, REPO, TYPE, "view", object_id)
+    facts = sc.facts_of(item)
     number = facts.access_number
     enabled = layout.read(number, layout.OBJECT_ACCESS.name)
     where = moves.shared_with(number, _type())
-    acts: list[tuple[str, str | None]] = [(f, None) for f in layout.OBJECT_FLAGS]
-    acts += [(a, None) for a in check.OWNER_ACTS]
-    for t in _type().tributaries:
-        if t.requires_approval:
-            acts += [(a, t.group) for a in ("approve", "decline", "take-out")]
-    acts.append(("decide-edit", None))
+    groups_shown = [g["group_id"] for g in _term(store, item, [], caller)["status"]["groups"]]
+    decided_at = [(t.group, None) for t in _type().steps() if t.requires_approval]
+    decided_at += [(TENANT_GROUPS, g) for g in groups_shown]
+    acts: list[tuple[str, str | None, str | None]] = [
+        *((a, None, None) for a in (*layout.OBJECT_FLAGS, *check.OWNER_ACTS)),
+        *((a, *at) for at in decided_at for a in ("approve", "decline", "take-out")),
+        ("decide-edit", None, None)]
     decisions = []
     own = sc.had_a_hand(item, caller)
-    for action, step in acts:
-        prepared = check.prepare(caller, _repo(), TYPE, action, step)
+    for action, step, to_group in acts:
+        prepared = check.prepare(caller, _repo(), TYPE, action, step, to_group)
         d = prepared if isinstance(prepared, check.Decision) else prepared.evaluate(facts)
-        entry = {"action": action, "step": step, "allowed": d.allowed, "reason": d.reason,
-                 "detail": d.detail, "group": d.group}
+        entry = {"action": action, "step": step, "to_group": to_group, "allowed": d.allowed,
+                 "reason": d.reason, "detail": d.detail, "group": d.group}
         if d.allowed and own and action in ("approve", "decline"):
             # Porth's check allows the group; EMS's own rule refuses the person.
             entry.update(allowed=False, reason=sc.HAD_A_HAND,
@@ -271,8 +260,8 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
                    "shared": t.group in where["shared"], "waiting": t.group in where["pending"],
                    "scope": sc.scope_at(_type(), t.group, facts.owner_tenant_id,
                                         facts.owner_organization_id)}
-                  for t in _type().tributaries],
-        "group_rows": group_rows,
+                  for t in _type().steps()],
+        "group_rows": [{"group_id": g, **sc.shares_of(item)[g]} for g in groups_shown],
         "you": {
             "groups": sorted(check.groups_held(caller, _repo())),
             "reach": [{"group": r.group,
@@ -323,17 +312,18 @@ def edit_term(object_id: str, body: TermBody, response: Response, ctx=Depends(co
 def propose(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     """The owner group proposes the term at the next step. It waits there for that
     step's approver group. Out of order is refused; a tenant in no organisation skips
-    the organisation step."""
+    the organisation step. Or, at any time, to a group the tenant's administrator created,
+    where it waits for that group's approver group."""
     store, caller, _ = ctx
-    return APPROVALS.propose(store, caller, object_id, _step(body.group))
+    return APPROVALS.propose(store, caller, object_id, body)
 
 
 @router.post("/{object_id}/unshare")
 def remove_access(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     """The owner group withdraws a proposal still waiting, or removes access from a step
-    and every step after it."""
+    and every step after it, or from one created group."""
     store, caller, _ = ctx
-    return APPROVALS.unshare(store, caller, object_id, _step(body.group))
+    return APPROVALS.unshare(store, caller, object_id, body)
 
 
 @router.put("/{object_id}/owner")
@@ -354,10 +344,12 @@ def delete_term(object_id: str, ctx=Depends(context)) -> None:
     store, caller, _ = ctx
     item, decision = sc.require(store, caller, REPO, TYPE, "delete", object_id)
     where = moves.shared_with(int(item["access_number"]), _type())
-    if not in_root(item) and (where["shared"] or where["pending"]):
+    shared = [*where["shared"], *sc.groups_with(item)]
+    waiting = [*where["pending"], *sc.groups_with(item, waiting=True)]
+    if not in_root(item) and (shared or waiting):
         raise HTTPException(status_code=409, detail={
             "reason": "still_shared",
-            "detail": f"shared with {where['shared']}, waiting at {where['pending']}; remove access first"})
+            "detail": f"shared with {shared}, waiting at {waiting}; remove access first"})
     store.append(tr.record("delete", sc.ref(REPO, TYPE, object_id), caller, rule="allowed",
                            number=int(item["access_number"]), group=decision.group))
     store.delete(REPO, TYPE, object_id)
@@ -371,11 +363,10 @@ def approve(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
     """The step's approver group approves the term waiting there: it now reaches that
     step's group."""
     store, caller, _ = ctx
-    step = _step(body.group)
-    item, decision = APPROVALS.proposal(store, caller, object_id, "approve", step)
-    if moves.promotes(_repo(), _type(), step):
-        return _promote(store, caller, item, decision, step)
-    return APPROVALS.approve(store, caller, item, decision, step)
+    item, decision = APPROVALS.proposal(store, caller, object_id, "approve", body)
+    if moves.promotes(_repo(), _type(), body.group):
+        return _promote(store, caller, item, decision, body.group)
+    return APPROVALS.approve(store, caller, item, decision, body)
 
 
 #: What a root term takes from the addition it was promoted from.
@@ -397,7 +388,7 @@ def _promote(store, caller: Caller, item: dict, decision, step: str) -> dict:
         raise sc.refused(exc) from exc
     root_id = sc.new_id(None)
     APPROVALS.write(store, {**item, "access_number": moves.moved(was), "promoted_to": root_id}, was=was)
-    _, _, held = store.read(REPO, TYPE, item["object_id"])
+    _, held = store.read(REPO, TYPE, item["object_id"])
     root = {
         **{k: item[k] for k in _CONTENT if k in item},
         "object_id": root_id, "owner_tenant_id": None, "owner_organization_id": None,
@@ -425,7 +416,7 @@ def decline(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dic
     """The step's approver group sends the term back, with a reason its owner group
     reads. It stops waiting there and keeps the reach it had."""
     store, caller, _ = ctx
-    return APPROVALS.decline(store, caller, object_id, _step(body.group), body.reason)
+    return APPROVALS.decline(store, caller, object_id, body)
 
 
 @router.post("/{object_id}/take-out")
@@ -433,7 +424,7 @@ def take_out(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> di
     """The step's approver group takes an approved term back out of its step, and every
     step after it. Its owner tenant is told."""
     store, caller, _ = ctx
-    return APPROVALS.take_out(store, caller, object_id, _step(body.group), body.reason)
+    return APPROVALS.take_out(store, caller, object_id, body)
 
 
 @router.post("/{object_id}/suggestions", status_code=201)

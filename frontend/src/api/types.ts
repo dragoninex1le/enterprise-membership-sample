@@ -290,6 +290,8 @@ export interface Group {
    * until an admin chooses it. EMS calls a repository a feature (lib/tenantGroups.ts). */
   repository_id?: string | null
 }
+/** A group items can be shared into, as somebody sharing one sees it. */
+export interface ShareableGroup { id: string; name: string; repository_id: string | null }
 /** Stored members only: the whole tenant is implied. `member_tenants` gives each member's
  * own tenant by user id: a platform group's members can be any tenant's (PORTH-787).
  * `tenants` are the tenants in an application's group, whose people are all in it (PORTH-789). */
