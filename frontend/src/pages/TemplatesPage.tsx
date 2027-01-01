@@ -14,9 +14,9 @@ import { TEMPLATES } from '../lib/tenantGroups'
 
 // Invoice templates (Porth repositories, root-per-tenant; PORTH-780). A template is owned by
 // a group: its writer's default group for templates, which is the whole tenant unless an
-// admin set another (PORTH-789). "Yours" is what your groups own. This page's buttons follow
-// the role's permissions, and Porth's check decides on the object, so a button the check
-// would refuse still answers with the reason. A template is proposed to the whole tenant,
+// admin set another (PORTH-789). "Yours" is what your groups own, and anyone may propose one of
+// those. This page's other buttons follow the role's permissions, and Porth's check decides on
+// the object, so a button the check would refuse still answers with the reason. A template is proposed to the whole tenant,
 // the whole organisation, then everyone, and waits at each for that step's approver group
 // (PORTH-790); readers there may take up a copy when allowed. It can also be proposed at any
 // time to a group an admin made to share into, and waits for that group's own approver group.
@@ -127,7 +127,7 @@ export default function TemplatesPage() {
       <>
         {canWrite && <button className={btn} onClick={() => { setEditing(t.object_id); setForm({ name: t.name, header: t.header, footer: t.footer, payment_terms: t.payment_terms, accent_colour: t.accent_colour }) }}>
           {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>}
-        {canShare && !t.source && <ProposeTo next={nextTemplateStep(t)} status={s} owner={t.owner_group} groups={groups}
+        {!t.source && <ProposeTo next={nextTemplateStep(t)} status={s} owner={t.owner_group} groups={groups}
           onPropose={to => act(templatesApi.propose(t.object_id, to))} />}
         {canShare && s.waiting.length > 0 && <button className={btn} onClick={() => act(templatesApi.unshare(t.object_id, { group: s.waiting[0] }))}>Withdraw proposal</button>}
         {canShare && s.widest && <button className={btn} onClick={() => act(templatesApi.unshare(t.object_id, { group: s.widest! }))}>Stop sharing with {STEP_LABEL[s.widest]}</button>}

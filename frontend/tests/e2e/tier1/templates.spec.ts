@@ -15,9 +15,9 @@ const template = (id: string, name: string, owner_group: string, shared: string[
   owner_organization_id: 'org-1', owner_group, conditions: [], take_up_allowed: false, held: [], returned: [],
   status: { shared, groups, waiting: [], widest: shared[shared.length - 1] ?? null, edits_decided_at: shared[shared.length - 1] ?? null } })
 
-async function mockTemplates(page: Page, templates: unknown[], owner_groups: string[], default_group: string) {
+async function mockTemplates(page: Page, templates: unknown[], owner_groups: string[], default_group: string, permissions = PERMISSIONS) {
   const sent: unknown[] = []
-  await mockBootstrap(page, { tenant_id: 'acme' }, [{ ...DEFAULT_PLATFORM_ADMIN_ROLE, id: 'role-controller', name: 'controller' }], PERMISSIONS)
+  await mockBootstrap(page, { tenant_id: 'acme' }, [{ ...DEFAULT_PLATFORM_ADMIN_ROLE, id: 'role-controller', name: 'controller' }], permissions)
   await page.route(/\/sample\/templates/, route => {
     const what = decodeURIComponent(new URL(route.request().url()).pathname.split('/sample/templates')[1])
     if (what === '/me') return json(route, { owner_groups, default_group })
@@ -84,6 +84,14 @@ test('while the next step waits, a template can still go to a group', async ({ p
   await expect(page.getByRole('button', { name: /^Propose to/ })).toHaveText(['Propose to Shops', 'Propose to Audit'])
   await page.getByRole('button', { name: 'Propose to Audit' }).click()
   await expect.poll(() => sent).toEqual([['/acme:t1/share', { group: 'tenant-groups', to_group: 'acme:audit' }]])
+})
+
+test('a viewer may propose what their groups own, and nothing else', async ({ page }) => {
+  const sent = await mockTemplates(page, [template('t1', 'Everybody', WHOLE)], [WHOLE], WHOLE, ['templates.read'])
+  await expect(page.getByRole('row').filter({ hasText: 'Everybody' }).getByRole('button')).toHaveText(
+    ['Propose to the whole tenant', 'Propose to Designers', 'Propose to Shops', 'Propose to Audit'])
+  await page.getByRole('button', { name: 'Propose to the whole tenant' }).click()
+  await expect.poll(() => sent).toEqual([['/acme:t1/share', { group: 'tenant' }]])
 })
 
 test('somebody in no group for templates is not asked to hand one over', async ({ page }) => {

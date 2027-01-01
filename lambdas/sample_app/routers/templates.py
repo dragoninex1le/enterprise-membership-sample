@@ -3,10 +3,11 @@
 A template is owned by a group of its tenant (PORTH-789): its creator's default group for
 templates, or the whole tenant, which every user is in, when they have none. So a creator
 leaving changes nothing. Everyone may be in the owner group, so these routes carry a
-permission (``templates.write`` to create, edit and delete, ``templates.share`` to share,
-remove access and hand over, ``templates.read`` to list and view); that is also where the
-surface applies. Porth's repository check comes after it and consults no permission: the
-caller's groups, then the template's own flags.
+permission (``templates.write`` to create, edit and delete, ``templates.share`` to allow
+copies, remove access, recall and hand over, ``templates.read`` to list and view); that is
+also where the surface applies. Proposing carries none, as in the glossary: whoever is in the
+owner group may propose, and an approver group decides. Porth's repository check comes after
+it and consults no permission: the caller's groups, then the template's own flags.
 
 A template may be proposed to the whole tenant, then to the whole organisation and then to
 everyone. The first is the tenant's whole-tenant group for templates; the others are groups
@@ -158,9 +159,10 @@ def set_take_up(object_id: str, body: TakeUpBody,
     return _moved(store, caller, item, decision, number, "allow-take-up")
 
 
-@router.post("/{object_id}/share", dependencies=[Depends(require_permission("templates.share"))])
+@router.post("/{object_id}/share")
 def share(object_id: str, body: StepBody, director: SampleAppDirector = Depends(porth)) -> dict:
     """Propose the template to the whole tenant, then the whole organisation, then everyone.
+    Anyone in its owner group may, whatever their role.
     It waits at each for that step's approver group. A tenant in no organisation goes from the
     whole tenant to everyone. Or, at any time, to a group the tenant's administrator created,
     where it waits for that group's approver group."""

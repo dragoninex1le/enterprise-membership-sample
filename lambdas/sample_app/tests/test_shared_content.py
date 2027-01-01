@@ -521,6 +521,11 @@ def test_a_template_belongs_to_the_whole_tenant_unless_its_writer_has_a_default_
     refused = viewer.put(f"/sample/templates/{tid}", json={"name": "No"})
     assert refused.status_code == 403 and "templates.write" in refused.text
     assert viewer.get(f"/sample/templates/{tid}").json()["name"] == "Renamed"
+    # Proposing takes no permission, only being in the group that owns it. Taking it back does.
+    proposed = viewer.post(f"/sample/templates/{tid}/share", json={"group": "tenant"})
+    assert proposed.status_code == 200 and proposed.json()["status"]["waiting"] == ["tenant"]
+    withdrawn = viewer.post(f"/sample/templates/{tid}/unshare", json={"group": "tenant"})
+    assert withdrawn.status_code == 403 and "templates.share" in withdrawn.text
     # Another tenant's user never reaches it on the owner routes.
     assert apis("globex", "u9", perms=TEMPLATES).get(f"/sample/templates/{tid}").status_code == 404
 
@@ -544,6 +549,7 @@ def test_a_groups_template_is_its_own_until_the_whole_tenant_approves_it(apis, d
     # The rest of the tenant neither lists nor opens it, whatever their role allows.
     assert colleague.get("/sample/templates").json() == [] == reading.get("/shared/templates").json()
     assert colleague.get(f"/sample/templates/{tid}").status_code == 404
+    assert colleague.post(f"/sample/templates/{tid}/share", json={"group": "tenant"}).status_code == 404
 
     designer.post(f"/sample/templates/{tid}/share", json={"group": "tenant"})
     assert _waiting(desks["tenant"]) == [("proposal", "tenant", "Standard")]
@@ -555,6 +561,8 @@ def test_a_groups_template_is_its_own_until_the_whole_tenant_approves_it(apis, d
     assert "held" not in colleague.get(f"/sample/templates/{tid}").json()
     assert "held" in designer.get(f"/sample/templates/{tid}").json()
     assert colleague.put(f"/sample/templates/{tid}", json={"name": "No"}).status_code == 403
+    # Reading it is not being in the group that owns it: only its owners propose it further.
+    assert colleague.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).status_code == 403
     assert apis("globex", "u3", sharing=True).get("/shared/templates").json() == []
     # Its next edit waits for the whole tenant's approver group.
     assert designer.put(f"/sample/templates/{tid}", json={"name": "Later"}).status_code == 202
