@@ -50,33 +50,16 @@ export function reach(s: Status, nameOf: NameOf): { read: string[]; waiting: str
   }
 }
 
-/** Propose an item, in one choice: to its next step, which is chosen to begin with, or to a
- * group an admin made to share into. A plain button where the next step is all there is. */
+/** Where an item can be proposed to now, a button each: its next step, then every group an
+ * admin made to share into that it is not in and does not wait for. */
 export function ProposeTo({ next, status, owner, groups, onPropose }: {
   next: Step | null; status: Status; owner: string; groups: ShareableGroup[]; onPropose: (to: Place) => void
 }) {
-  const [chosen, setChosen] = useState('')
   const others = groups.filter(g => g.id !== owner && !status.groups.some(s => s.group_id === g.id))
-  if (others.length === 0) {
-    return next && <button className={btn} onClick={() => onPropose({ group: next })}>Propose to {STEP_LABEL[next]}</button>
-  }
-  // What was chosen is no longer there once it has been proposed to.
-  const to = others.some(g => g.id === chosen) ? chosen : ''
-  return (
-    <form className="inline-flex items-center gap-1 text-xs" onSubmit={e => {
-      e.preventDefault()
-      if (to) onPropose(inGroup(to))
-      else if (next) onPropose({ group: next })
-      setChosen('')
-    }}>
-      <span className="text-gray-500">Propose to</span>
-      <select aria-label="Propose to" value={to} onChange={e => setChosen(e.target.value)} className="rounded-md border-gray-300 py-1 text-xs">
-        <option value="">{next ? STEP_LABEL[next] : 'Choose a group…'}</option>
-        {others.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-      </select>
-      <button type="submit" className={btn} disabled={!to && !next}>Propose</button>
-    </form>
-  )
+  return <>
+    {next && <button className={btn} onClick={() => onPropose({ group: next })}>Propose to {STEP_LABEL[next]}</button>}
+    {others.map(g => <button key={g.id} className={btn} onClick={() => onPropose(inGroup(g.id))}>Propose to {g.name}</button>)}
+  </>
 }
 
 /** The groups an item is in or waits for, each to be stopped. */
@@ -107,7 +90,7 @@ export function HandOver({ owner, groups, onHandOver }: {
   return (
     <form className="mt-3 flex items-center gap-2 text-xs" onSubmit={e => { e.preventDefault(); onHandOver(to); setTo('') }}>
       <span className="text-gray-500">Change owner group</span>
-      <select aria-label="Owner group" value={to} onChange={e => setTo(e.target.value)} className="rounded-md border-gray-300 text-xs">
+      <select aria-label="Owner group" value={to} onChange={e => setTo(e.target.value)} className="rounded-md border border-gray-300 px-2 py-1 text-xs">
         <option value="">Choose a group…</option>
         {others.map(g => <option key={g} value={g}>{groupName(g)}</option>)}
       </select>

@@ -304,7 +304,7 @@ export default function GlossaryPage() {
     } else if (owner) {
       out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>
         {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
-      out.push(<ProposeTo key={`propose-${t.object_id}`} next={nextStep(t)} status={s} owner={t.owner_group} groups={groups}
+      out.push(<ProposeTo key="propose" next={nextStep(t)} status={s} owner={t.owner_group} groups={groups}
         onPropose={to => act(glossaryApi.propose(t.object_id, to))} />)
       if (s.waiting.length) out.push(<button key="withdraw" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.waiting[0] }))}>
         Withdraw proposal</button>)
