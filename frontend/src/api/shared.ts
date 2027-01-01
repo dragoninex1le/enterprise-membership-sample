@@ -1,5 +1,6 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { applyCookieAuth } from './client'
+import { inTurn } from './inTurn'
 import { onAuthError } from '../lib/sessionExpiry'
 import { apiOrigin } from '../lib/apiHost'
 
@@ -11,6 +12,7 @@ export const sharingAvailable = (): boolean => apiOrigin() !== null
 
 export const sharingApiClient = axios.create({
   baseURL: apiOrigin() ?? '',
+  adapter: inTurn,
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 })

@@ -1,5 +1,6 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { applyCookieAuth } from './client'
+import { inTurn } from './inTurn'
 import { onAuthError } from '../lib/sessionExpiry'
 import { sampleApiBaseUrl } from '../lib/apiHost'
 
@@ -9,6 +10,7 @@ import { sampleApiBaseUrl } from '../lib/apiHost'
 export const sampleApiClient = axios.create({
   // PORTH-656: the API host's root on a tenant-API-host slot (lib/apiHost.ts).
   baseURL: sampleApiBaseUrl(),
+  adapter: inTurn,
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 })

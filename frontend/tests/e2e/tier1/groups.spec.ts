@@ -353,6 +353,25 @@ test('a call that fails is not shown as a count of nobody', async ({ page }) => 
   await expect(page.getByRole('row', { name: /Invoice templates: everyone in Acme Corp/ })).toContainText('not known')
 })
 
+test('the page reads its groups a few at a time, so none is refused', async ({ page }) => {
+  await mockPorth(page)
+  // AWS runs only so many calls at once, and the gateway drops the rest without a reason.
+  let [running, most, calls] = [0, 0, 0]
+  await page.route(/\/(groups|users|organizations|approver-groups)\//, async route => {
+    calls += 1
+    most = Math.max(most, running += 1)
+    const refused = running > 4
+    await new Promise(done => setTimeout(done, 100))
+    running -= 1
+    return refused ? route.abort() : route.fallback()
+  })
+  await page.goto('/admin/tenant/groups')
+  await expect(page.getByRole('row', { name: /Invoice templates: everyone in Acme Corp/ })).toContainText('everyone in 1 tenant')
+  await expect(page.getByText('Network Error')).toHaveCount(0)
+  expect(calls).toBeGreaterThan(8)
+  expect(most).toBe(4)
+})
+
 test('any group is picked from one list, and then its approver', async ({ page }) => {
   const sent = await mockPorth(page)
   await page.goto('/admin/tenant/approver-groups')
