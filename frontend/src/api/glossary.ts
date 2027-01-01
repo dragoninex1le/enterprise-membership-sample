@@ -1,11 +1,10 @@
 import { sharingApiClient } from './shared'
 
 // The glossary (Porth repositories, shared root, PORTH-779), all on the sharing API.
-// A term is written as a private addition owned by its writer's default group, then
-// proposed step by step: the whole tenant, the whole organisation, everyone. Each step
-// waits for that step's approver group, set in Porth's administration (Approver groups).
-// At any time it can also be proposed to a group an admin made to share into, and waits for
-// that group's own approver group.
+// A term is written as a private addition owned by its writer's default group. Anybody in a
+// group who can read it may propose it to that group, in any order: the whole tenant, the
+// whole organisation, everyone, or a group an admin made to share into. It waits there for
+// that place's approver group, set in Porth's administration (Approver groups).
 // Once a term is shared through a step, edits to it are held for the approver group of
 // the widest step, and readers keep the approved text.
 
@@ -53,6 +52,16 @@ export interface Decided {
   step: Where; to_group?: string | null; reason: string; by_user: string; by_tenant: string; at: string
 }
 
+/** What the Propose buttons need to know of an item. `propose_to`: the steps and groups the
+ * reader is in, so may propose it to. */
+export interface Proposable {
+  owner_group: string
+  owner_tenant_id: string | null
+  owner_organization_id?: string | null
+  propose_to?: string[]
+  status: Status
+}
+
 /** Where an item stands on its way to the people who read it. */
 export interface Status {
   shared: Step[]
@@ -84,6 +93,7 @@ export interface Term {
   owner_tenant_id: string | null
   owner_organization_id?: string | null
   owner_group: string
+  propose_to?: string[]
   created_by?: string
   edited_by?: string
   history?: Revision[]
@@ -161,17 +171,6 @@ export interface TermPermissions {
   }
 }
 
-/** The next step the owner group may propose the term to, if any. A tenant in no
- * organisation skips the organisation step. */
-export function nextStep(t: Term): Step | null {
-  if (t.status.waiting.length) return null
-  for (const s of STEPS) {
-    if (s === 'organisation' && !t.owner_organization_id) continue
-    if (!t.status.shared.includes(s)) return s
-  }
-  return null
-}
-
 export const glossaryApi = {
   read: () => sharingApiClient.get<Term[]>('/shared/glossary').then(r => r.data),
   mine: () => sharingApiClient.get<Term[]>('/shared/glossary/mine').then(r => r.data),
@@ -188,8 +187,7 @@ export const glossaryApi = {
     sharingApiClient.put<Term | Held>(`/shared/glossary/${id}`, body).then(r => r.data),
   propose: (id: string, to: Place) =>
     sharingApiClient.post<Term>(`/shared/glossary/${id}/share`, to).then(r => r.data),
-  /** Withdraw a proposal still waiting, or remove access from a step and every step after, or
-   * from one group. */
+  /** Withdraw a proposal still waiting, or remove access from a step or a group. */
   unshare: (id: string, from: Place) =>
     sharingApiClient.post<Term>(`/shared/glossary/${id}/unshare`, from).then(r => r.data),
   changeOwner: (id: string, groupId: string) =>

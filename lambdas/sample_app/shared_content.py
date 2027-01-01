@@ -38,6 +38,9 @@ pk                                                                 sk
                                                                    tenant created among it;
                                                                    ``GROUP#{group}``: one such
                                                                    share, for the indexes;
+                                                                   ``WAITING#{step}``: a step
+                                                                   it waits at, on that step's
+                                                                   desk;
                                                                    ``SUGGESTION#{at}#{id}``:
                                                                    a held edit;
                                                                    ``…@{group}``: the same, on
@@ -64,7 +67,8 @@ Four indexes:
   that way is checked again before it is returned.
 * ``by-pending`` (``ppk``/``psk``): ``ENV#{env}#PENDING#{repo}#{type}#{tributary}#{scope}``
   on whatever waits for that step's approver group at that scope: an object waiting at a
-  wide step, a share waiting for a created group (``#tenant-groups#{group}``), a held edit. An approver's
+  wide step (a row for each, since it can wait at several at once), a share waiting for a
+  created group (``#tenant-groups#{group}``), a held edit. An approver's
   desk is one query per desk. Read only through the sharing API. A shared root's desk
   (``#root#*``) holds what readers suggest for a root object; its root owner group
   decides it (PORTH-770).
@@ -230,12 +234,6 @@ def scope_at(object_type: ObjectTypeDefinition, step: str, owner_tenant_id: str 
                           owner_organization_id)
 
 
-def waiting_step(number: int, object_type: ObjectTypeDefinition) -> str | None:
-    """The step the object waits at. Steps follow one another (each declares the one
-    before it as ``after``), so at most one waits at a time; the narrowest is named."""
-    return next(iter(moves.shared_with(number, object_type)["pending"]), None)
-
-
 class SharedContentStore:
     """One environment's repository content, reached with whatever credentials *table* was
     built from: the tenant role on the owner routes, the sharing role behind the sharing
@@ -369,16 +367,23 @@ class SharedContentStore:
                                      item.get("owner_organization_id"))
         if audience:
             row["apk"], row["ask"] = audience, object_id
-        steps = declared(repo, object_type)
-        step = waiting_step(number, steps)
-        scope = scope_at(steps, step, owner, item.get("owner_organization_id")) if step else None
-        if step and scope:
-            row["ppk"], row["psk"] = self.pending_key(repo, object_type, step, scope), object_id
         condition = Attr("pk").not_exists() if expect is None else (
             Attr("access_number").eq(int(expect))
             & (Attr("group_shares").eq(before) if before else Attr("group_shares").not_exists()))
         written = {k: v for k, v in row.items() if v is not None}
         writes = [{"Put": {"Item": written, "ConditionExpression": condition}}]
+        steps = declared(repo, object_type)
+        waits = moves.shared_with(number, steps)["pending"]
+        waited = moves.shared_with(int(expect), steps)["pending"] if expect is not None else []
+        for step in waits:
+            scope = scope_at(steps, step, owner, item.get("owner_organization_id"))
+            if scope:
+                writes.append({"Put": {"Item": {
+                    "pk": row["pk"], "sk": f"WAITING#{step}", "object_id": object_id,
+                    "repository": repo, "object_type": object_type, "at": row["updated_at"],
+                    "ppk": self.pending_key(repo, object_type, step, scope), "psk": object_id}}})
+        writes += [{"Delete": {"Key": {"pk": row["pk"], "sk": f"WAITING#{step}"}}}
+                   for step in waited if step not in waits]
         if share:
             writes.append({"Put": {"Item": self._group_row(repo, object_type, object_id, share)}})
         if unshare in before:

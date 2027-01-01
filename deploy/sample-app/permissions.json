@@ -88,7 +88,7 @@
     {
       "key": "templates.share",
       "display_name": "Share invoice templates",
-      "description": "Allow copies of a template, stop sharing it, recall copies, see its history and hand it to another group. Proposing one takes no permission, only being in the group that owns it.",
+      "description": "Allow copies of a template, stop sharing it, recall copies, see its history and hand it to another group. Proposing one takes no permission, only being in the group it is proposed to.",
       "category": "Invoice templates",
       "admin_role": "tenant-admin",
       "sort_order": 30
@@ -315,7 +315,6 @@
             {
               "group": "organisation",
               "into": "templates-organisation",
-              "after": "tenant",
               "rights": [
                 "view",
                 "take-up"
@@ -326,7 +325,6 @@
             {
               "group": "everyone",
               "into": "templates-everyone",
-              "after": "organisation",
               "rights": [
                 "view",
                 "take-up"
@@ -374,7 +372,6 @@
             {
               "group": "organisation",
               "into": "glossary-organisation",
-              "after": "tenant",
               "rights": [
                 "view",
                 "suggest"
@@ -385,7 +382,6 @@
             {
               "group": "everyone",
               "into": "glossary-everyone",
-              "after": "organisation",
               "rights": [
                 "view",
                 "suggest"

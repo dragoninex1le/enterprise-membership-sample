@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import { errorText, sharingAvailable } from '../api/shared'
 import { STEP_LABEL, takenOutOf, type Where } from '../api/glossary'
 import {
-  nextTemplateStep, templatesApi,
+  templatesApi,
   type Template, type TemplateBody, type TemplateDesk, type TemplateDeskEntry, type TemplatesMe, type TrackRow,
 } from '../api/templates'
 import {
-  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
+  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
 } from '../components/Approval'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
@@ -14,12 +14,12 @@ import { TEMPLATES } from '../lib/tenantGroups'
 
 // Invoice templates (Porth repositories, root-per-tenant; PORTH-780). A template is owned by
 // a group: its writer's default group for templates, which is the whole tenant unless an
-// admin set another (PORTH-789). "Yours" is what your groups own, and anyone may propose one of
-// those. This page's other buttons follow the role's permissions, and Porth's check decides on
-// the object, so a button the check would refuse still answers with the reason. A template is proposed to the whole tenant,
-// the whole organisation, then everyone, and waits at each for that step's approver group
-// (PORTH-790); readers there may take up a copy when allowed. It can also be proposed at any
-// time to a group an admin made to share into, and waits for that group's own approver group.
+// admin set another (PORTH-789). "Yours" is what your groups own. Anybody in a group who can
+// read a template may propose it to that group, in any order: the whole tenant, the whole
+// organisation, everyone, or a group an admin made to share into. It waits there for that
+// place's approver group (PORTH-790); readers there may take up a copy when allowed. This
+// page's other buttons follow the role's permissions, and Porth's check decides on the object,
+// so a button the check would refuse still answers with the reason.
 
 // What EMS says a template's condition bits mean; every copy taken keeps them.
 const CONDITIONS = ['attribution', 'share-alike', 'no-derivatives', 'non-commercial'] as const
@@ -127,10 +127,8 @@ export default function TemplatesPage() {
       <>
         {canWrite && <button className={btn} onClick={() => { setEditing(t.object_id); setForm({ name: t.name, header: t.header, footer: t.footer, payment_terms: t.payment_terms, accent_colour: t.accent_colour }) }}>
           {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>}
-        {!t.source && <ProposeTo next={nextTemplateStep(t)} status={s} owner={t.owner_group} groups={groups}
-          onPropose={to => act(templatesApi.propose(t.object_id, to))} />}
-        {canShare && s.waiting.length > 0 && <button className={btn} onClick={() => act(templatesApi.unshare(t.object_id, { group: s.waiting[0] }))}>Withdraw proposal</button>}
-        {canShare && s.widest && <button className={btn} onClick={() => act(templatesApi.unshare(t.object_id, { group: s.widest! }))}>Stop sharing with {STEP_LABEL[s.widest]}</button>}
+        {!t.source && <ProposeTo item={t} groups={groups} onPropose={to => act(templatesApi.propose(t.object_id, to))} />}
+        {canShare && <OutOfSteps status={s} onStop={from => act(templatesApi.unshare(t.object_id, from))} />}
         {canShare && <button className={btn} onClick={() => showTrack(t.object_id)}>History</button>}
         {canShare && <button className={btn} onClick={() => act(templatesApi.recall(t.object_id))}>Recall copies</button>}
         {canWrite && <button className={btn} onClick={() => act(templatesApi.remove(t.object_id))}>Delete</button>}
@@ -166,9 +164,9 @@ export default function TemplatesPage() {
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">Invoice templates</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Your groups' templates, and the ones shared with you. Propose one to your whole tenant first,
-          then to your organisation, then to everyone; or, at any time, to a group your admin made. Each
-          waits for the approver group set for it. Tick
+          Your groups' templates, and the ones shared with you. Propose one to any group you are in: your
+          whole tenant, your organisation, everyone, or a group your admin made. It waits for the
+          approver group set for that group. Tick
           "Copies" to let readers take up a copy of their own.
         </p>
       </div>
@@ -240,8 +238,8 @@ export default function TemplatesPage() {
                   <input type="checkbox" disabled={!canShare || !!t.source} checked={t.take_up_allowed}
                     onChange={e => act(templatesApi.allowCopies(t.object_id, e.target.checked))} />
                 </td>
-                <td className="space-x-1 whitespace-nowrap text-right">
-                  {ownerActions(t)}
+                <td className="py-2">
+                  <div className="flex flex-wrap justify-end gap-1">{ownerActions(t)}</div>
                   {canShare && !t.source && (
                     <div className="flex justify-end">
                       <InGroups status={t.status} nameOf={nameOf}
@@ -278,8 +276,9 @@ export default function TemplatesPage() {
           {shared.map(t => (
             <li key={t.object_id} className="flex items-start justify-between py-2">
               <span><span className="mr-2 inline-block h-3 w-3 rounded-full" style={{ background: t.accent_colour }} />{t.name} <span className="text-xs text-gray-400">from {t.owner_tenant_id}</span></span>
-              <span className="space-x-1">
+              <span className="flex flex-wrap justify-end gap-1">
                 <button className={btn} onClick={() => openShared(t.object_id)}>View</button>
+                <ProposeTo item={t} groups={groups} onPropose={to => act(templatesApi.proposeShared(t.object_id, to))} />
                 {canAdopt && <button className={btn} disabled={!t.take_up_allowed} title={t.take_up_allowed ? '' : 'The owner has not allowed copies'}
                   onClick={() => act(templatesApi.copy(t.object_id))}>Copy to mine</button>}
                 {takenOutOf(t, desk.desks).map(p => (

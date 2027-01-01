@@ -1,23 +1,23 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { errorText, sharingAvailable } from '../api/shared'
 import {
-  glossaryApi, nextStep, STEP_LABEL, STEPS, takenOutOf,
+  glossaryApi, STEP_LABEL, STEPS, takenOutOf,
   type DeskEntry, type GlossaryMe, type Held, type Term, type TermBody,
   type TermPermissions,
 } from '../api/glossary'
 import { usersApi } from '../api/users'
 import {
-  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
+  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
 } from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
 import { GLOSSARY } from '../lib/tenantGroups'
 
 // The glossary (Porth repositories, shared root, PORTH-779). A small wiki every tenant
-// reads. A term starts as a private addition owned by its writer's group, and is proposed
-// step by step: the whole tenant, the whole organisation, everyone. Each step waits for
-// that step's approver group. At any time it can also be proposed to a group an admin made to
-// share into, and waits for that group's own approver group. Once others read a term, edits to
+// reads. A term starts as a private addition owned by its writer's group. Anybody in a group
+// who can read it may propose it to that group, in any order: the whole tenant, the whole
+// organisation, everyone, or a group an admin made to share into. It waits there for that
+// place's approver group. Once others read a term, edits to
 // it (its owner group's too) are held for the approver group of the widest step it is shared
 // through.
 //
@@ -135,6 +135,7 @@ function refusal(a: TermPermissions['you']['actions'][number]): string {
     case 'not_approver': return 'Refused: none of your groups approves this step'
     case 'nothing_to_decide': return `Refused: ${a.detail}`
     case 'action_undeclared': return 'Refused: not declared for this step'
+    case 'not_in_group': return 'Refused by EMS: you are not in this group'
     case 'had_a_hand': return 'Refused by EMS: you created, proposed or edited this since it was last approved; another member of the group decides'
     default: return `Refused: ${a.reason}`
   }
@@ -202,14 +203,14 @@ function PermissionsPanel({ p, nameOf }: { p: TermPermissions; nameOf: NameOf })
               <tr key={`${a.action}-${a.step ?? ''}-${a.to_group ?? ''}`} className="border-t border-gray-100">
                 <td className="py-1 pr-3 font-mono">{a.action}{a.step ? ` (${a.to_group ? nameOf(a.to_group) : a.step})` : ''}</td>
                 <td className={`py-1 ${a.allowed ? 'text-green-700' : 'text-gray-500'}`}>
-                  {a.allowed ? `Allowed, through ${groupName(a.group)}` : refusal(a)}</td>
+                  {!a.allowed ? refusal(a) : a.group ? `Allowed, through ${groupName(a.group)}` : 'Allowed: you are in this group'}</td>
               </tr>
             ))}
           </tbody>
         </table>
         <p className="mt-2 text-gray-500">
-          This is Porth's check alone. The order of the steps is checked again when you act: a term is
-          not proposed to everyone before the organisation approves it.
+          Proposing is EMS's rule: anybody in a group who can read a term may propose it to that group.
+          The rest is Porth's check.
         </p>
       </div>
     </section>
@@ -312,18 +313,15 @@ export default function GlossaryPage() {
     } else if (owner) {
       out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>
         {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
-      out.push(<ProposeTo key="propose" next={nextStep(t)} status={s} owner={t.owner_group} groups={groups}
-        onPropose={to => act(glossaryApi.propose(t.object_id, to))} />)
-      if (s.waiting.length) out.push(<button key="withdraw" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.waiting[0] }))}>
-        Withdraw proposal</button>)
-      if (s.widest) out.push(<button key="unshare" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.widest! }))}>
-        Stop sharing with {STEP_LABEL[s.widest]}</button>)
+      out.push(<OutOfSteps key="out" status={s} onStop={from => act(glossaryApi.unshare(t.object_id, from))} />)
       if (!s.shared.length && !s.waiting.length && !s.groups.length) {
         out.push(<button key="del" className={btn} onClick={() => act(glossaryApi.remove(t.object_id), () => setOpenId(null))}>Delete</button>)
       }
     } else if (s.edits_decided_at && reading.some(r => r.object_id === t.object_id)) {
       out.push(<button key="suggest" className={btn} onClick={() => setMode('suggest')}>Suggest a change</button>)
     }
+    if (!s.in_root) out.push(<ProposeTo key="propose" item={t} groups={groups}
+      onPropose={to => act(glossaryApi.propose(t.object_id, to))} />)
     out.push(<button key="hist" className={btn} onClick={() => setShowHistory(!showHistory)}>History ({t.history?.length ?? 0})</button>)
     out.push(<button key="perms" className={btn} onClick={() => setShowPerms(!showPerms)}>Permissions</button>)
     return out

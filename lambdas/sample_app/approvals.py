@@ -1,35 +1,41 @@
 """Approval by approver groups, the same for every EMS repository that needs it: the
 glossary (PORTH-779) and invoice templates (PORTH-790).
 
-Which steps need approval is declared in deploy/sample-app/permissions.json. An owner
-group proposes an object at a step; it waits there for that step's approver group, set in
-Porth's administration, which approves it or sends it back with a reason. It can propose it
-to a group its tenant created just the same (the step ``tenant-groups``, naming the group):
-that group has an approver group of its own, which decides what comes into it. Once a step
+The places an object can go are declared in deploy/sample-app/permissions.json: the whole
+tenant, the whole organisation, everyone, and each group its tenant created (the step
+``tenant-groups``, naming the group). They have no order, and it can wait at several at once.
+Anybody in a group may propose an object they can read to that group, whatever their role and
+whichever group owns it. It waits there for that place's approver group, set in Porth's
+administration, which approves it or sends it back with a reason. Once a step
 that needs approval shares an object, edits to it are held for the approver group of the
 widest such step, and readers keep the approved version. An approver group may also take the
-object back out of its step, and out of every step after it, or out of its created group.
+object back out of its step, or out of its created group.
 
-Porth's check decides which groups may do each of these. EMS adds one rule about people
-(PORTH-786): nobody decides what they had a hand in.
+Porth's check decides which groups may do each of these, except proposing, which is EMS's own
+rule (:meth:`Approvals.may_propose_to`). EMS adds one rule about people (PORTH-786): nobody
+decides what they had a hand in.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from porth_common.models import group as groups
-from porth_common.shared_content import check, moves
+from porth_common.shared_content import check, layout, moves
 from porth_common.shared_content import track as tr
 from porth_common.shared_content.check import Caller
 from porth_common.shared_content.declarations import TENANT_GROUPS
 
 from . import shared_content as sc
+
+
+#: Why EMS refuses a proposal to a group the proposer is not in.
+NOT_IN_GROUP = "not_in_group"
 
 
 class StepBody(BaseModel):
@@ -145,7 +151,20 @@ class Approvals:
                                number=number, group=decision.group, scope=decision.scope, **track))
         return self.describe(saved)
 
-    # ---- the owner group ------------------------------------------------------------------
+    # ---- proposing ------------------------------------------------------------------------
+
+    def may_propose_to(self, caller: Caller, item: dict) -> list[str]:
+        """Where the caller may propose the object, once they can read it: the steps that lead
+        to a group they are in, and the groups its tenant created that they are in."""
+        repository, declared, tenant = self.repository(), self.declared(), item.get("owner_tenant_id")
+        mine = check.receiving_groups(caller, repository, declared)
+        return [
+            *(s.group for s in declared.steps()
+              if sc.scope_at(declared, s.group, tenant, item.get("owner_organization_id"))
+              in mine.get(s.group, {})),
+            *(g for g in sorted(check.groups_held(caller, repository))
+              if tenant and groups.kind_of(g, tenant) == "created"),
+        ]
 
     def _moved(self, item: dict, at: StepBody, move: Callable[..., int]) -> dict:
         """The object's access number after *move* at a step, and, for a created group, the
@@ -175,11 +194,13 @@ class Approvals:
             repository=self.repository(), for_repository=caller.repository_of(group_id))
 
     def propose(self, store, caller: Caller, object_id: str, at: StepBody) -> dict:
-        """The owner group proposes the object at the next step, or to a group its tenant
-        created. A step out of order is refused; a tenant in no organisation skips the
-        organisation step. A created group has no order: it can be at any time."""
-        item, decision = self.require(store, caller, "share", object_id)
+        """Anybody in a group proposes to it an object they can read. A copy is not shared
+        on, and a tenant in no organisation has none to propose to."""
+        item, decision = self.require(store, caller, "view", object_id)
         number, share = int(item["access_number"]), None
+        if not layout.has(layout.read(number, layout.OBJECT_ACCESS.name), layout.FLAG_SHARE):
+            raise HTTPException(status_code=403, detail={
+                "reason": check.ACTION_DISABLED_ON_OBJECT, "detail": "a copy is not shared on"})
         try:
             if at.group == TENANT_GROUPS:
                 share = self._proposed(item, caller, at.to_group)
@@ -188,13 +209,18 @@ class Approvals:
                                      owner_has_organisation=bool(item.get("owner_organization_id")))
         except moves.MoveRefused as exc:
             raise sc.refused(exc) from exc
-        return self.move(store, caller, item, decision, number, "share", at=at, share=share,
-                         sent_back=None, proposed_at=sc.now(),
+        if (at.to_group or at.group) not in self.may_propose_to(caller, item):
+            raise HTTPException(status_code=403, detail={
+                "reason": NOT_IN_GROUP, "detail": "only somebody in a group may propose to it"})
+        return self.move(store, caller, item, replace(decision, scope=None), number, "share",
+                         at=at, share=share, sent_back=None, proposed_at=sc.now(),
                          hands=sc.hands(item, "share", sc.hand_of(caller)))
+
+    # ---- the owner group ------------------------------------------------------------------
 
     def unshare(self, store, caller: Caller, object_id: str, at: StepBody) -> dict:
         """The owner group withdraws a proposal still waiting, or removes access from a step
-        and every step after it, or from one created group."""
+        or a created group. Everywhere else the object is stays as it was."""
         item, decision = self.require(store, caller, "unshare", object_id)
         return self.move(store, caller, item, decision, act="unshare", at=at,
                          **self._moved(item, at, moves.unshare))
@@ -260,9 +286,9 @@ class Approvals:
         for d in check.desks(caller, repository):
             for row in store.waiting(self.repo, d.object_type, d.tributary, d.scope):
                 kind = row.pop("sk")
-                if kind == sc.OBJECT:
+                if kind == sc.OBJECT:  # proposed before each step had a row of its own
                     proposal(row, d)
-                elif kind.startswith("GROUP#"):
+                elif kind.startswith(("WAITING#", "GROUP#")):
                     proposal(store.get(self.repo, self.object_type, row["object_id"]), d)
                 elif kind.startswith("SUGGESTION#"):
                     change(row, d.tributary, d.scope, d.group)
@@ -300,8 +326,7 @@ class Approvals:
                          **self._moved(item, at, moves.decline))
 
     def take_out(self, store, caller: Caller, object_id: str, at: ReasonedStepBody) -> dict:
-        """Out of its step, and every step after it, or out of that created group. Its owner
-        tenant is told."""
+        """Out of its step, or out of that created group. Its owner tenant is told."""
         item, decision = self.require(store, caller, "take-out", object_id, at)
         out = self.move(store, caller, item, decision, act="take-out", at=at,
                         reason=at.reason or None, taken_out=self._said(caller, at),

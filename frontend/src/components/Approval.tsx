@@ -1,7 +1,7 @@
 // What the glossary and the invoice templates share on screen about approver groups
 // (PORTH-779, PORTH-790).
 import { useEffect, useState } from 'react'
-import { DESK_LABEL, inGroup, IN_GROUPS, STEP_LABEL, type DeskStep, type Place, type Status, type Step } from '../api/glossary'
+import { DESK_LABEL, inGroup, IN_GROUPS, STEP_LABEL, STEPS, type DeskStep, type Place, type Proposable, type Status } from '../api/glossary'
 import { groupsApi } from '../api/groups'
 import type { ShareableGroup } from '../api/types'
 import { tenantGroupLabel } from '../lib/tenantGroups'
@@ -50,15 +50,31 @@ export function reach(s: Status, nameOf: NameOf): { read: string[]; waiting: str
   }
 }
 
-/** Where an item can be proposed to now, a button each: its next step, then every group an
- * admin made to share into that it is not in and does not wait for. */
-export function ProposeTo({ next, status, owner, groups, onPropose }: {
-  next: Step | null; status: Status; owner: string; groups: ShareableGroup[]; onPropose: (to: Place) => void
+/** A button for every place an item is not in and does not wait for: the whole tenant, the
+ * whole organisation, everyone, and each group an admin of its tenant made to share into.
+ * Disabled where the reader is not in that group. */
+export function ProposeTo({ item, groups, onPropose }: {
+  item: Proposable; groups: ShareableGroup[]; onPropose: (to: Place) => void
 }) {
-  const others = groups.filter(g => g.id !== owner && !status.groups.some(s => s.group_id === g.id))
+  const s = item.status
+  const places: { key: string; name: string; to: Place }[] = [
+    ...STEPS.filter(p => !s.shared.includes(p) && !s.waiting.includes(p) && (p !== 'organisation' || item.owner_organization_id))
+      .map(p => ({ key: p, name: STEP_LABEL[p], to: { group: p } })),
+    ...groups.filter(g => g.id.startsWith(`${item.owner_tenant_id}:`) && g.id !== item.owner_group && !s.groups.some(x => x.group_id === g.id))
+      .map(g => ({ key: g.id, name: g.name, to: inGroup(g.id) })),
+  ]
+  return <>{places.map(({ key, name, to }) => {
+    const member = item.propose_to?.includes(key) ?? false
+    return <button key={key} className={btn} disabled={!member} title={member ? undefined : 'You are not in this group'}
+      onClick={() => onPropose(to)}>Propose to {name}</button>
+  })}</>
+}
+
+/** Out of each step an item waits at, or is shared through. */
+export function OutOfSteps({ status, onStop }: { status: Status; onStop: (from: Place) => void }) {
   return <>
-    {next && <button className={btn} onClick={() => onPropose({ group: next })}>Propose to {STEP_LABEL[next]}</button>}
-    {others.map(g => <button key={g.id} className={btn} onClick={() => onPropose(inGroup(g.id))}>Propose to {g.name}</button>)}
+    {status.waiting.map(w => <button key={w} className={btn} onClick={() => onStop({ group: w })}>Withdraw from {STEP_LABEL[w]}</button>)}
+    {status.shared.map(w => <button key={w} className={btn} onClick={() => onStop({ group: w })}>Stop sharing with {STEP_LABEL[w]}</button>)}
   </>
 }
 

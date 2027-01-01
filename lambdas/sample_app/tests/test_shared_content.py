@@ -241,7 +241,7 @@ def apis(table, monkeypatch):
     return as_
 
 
-# ---- invoice templates (PORTH-780), approved step by step (PORTH-790) --------------------
+# ---- invoice templates (PORTH-780), approved at each step (PORTH-790) ---------------------
 
 
 @pytest.fixture
@@ -279,10 +279,6 @@ def _waiting(client):
 def test_a_template_shared_with_the_organisation(apis, desks):
     acme = apis("acme", "u1", perms=TEMPLATES)
     tid = _template(acme, payment_terms="30 days")
-    # The organisation before the whole tenant is out of order, and so is everyone before it.
-    for early in ("organisation", "everyone"):
-        out = acme.post(f"/sample/templates/{tid}/share", json={"group": early})
-        assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
     _share(acme, desks, tid, "tenant")
     proposed = acme.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).json()
     assert proposed["status"]["waiting"] == ["organisation"] and proposed["shared"] == ["tenant"]
@@ -456,10 +452,14 @@ def test_an_approver_group_takes_a_template_back_out(apis, desks):
     _share(acme, desks, tid, "tenant", "organisation", "everyone")
     out = desks["organisation"].post(f"/shared/templates/{tid}/take-out",
                                      json={"group": "organisation", "reason": "out of date"})
-    assert out.status_code == 200 and out.json()["shared"] == ["tenant"]
+    # Everywhere else it is was another approver's decision, and stays.
+    assert out.status_code == 200 and out.json()["shared"] == ["tenant", "everyone"]
     status = acme.get(f"/sample/templates/{tid}").json()["status"]
     assert status["taken_out"]["step"] == "organisation" and status["taken_out"]["reason"] == "out of date"
-    assert apis("initech", "u3", org="org-2", sharing=True).get("/shared/templates").json() == []
+    reader = apis("initech", "u3", org="org-2", sharing=True)
+    assert [t["object_id"] for t in reader.get("/shared/templates").json()] == [tid]
+    desks["everyone"].post(f"/shared/templates/{tid}/take-out", json={"group": "everyone"})
+    assert reader.get("/shared/templates").json() == []
 
 
 def test_nobody_decides_a_template_they_had_a_hand_in(apis, desks):
@@ -561,8 +561,8 @@ def test_a_groups_template_is_its_own_until_the_whole_tenant_approves_it(apis, d
     assert "held" not in colleague.get(f"/sample/templates/{tid}").json()
     assert "held" in designer.get(f"/sample/templates/{tid}").json()
     assert colleague.put(f"/sample/templates/{tid}", json={"name": "No"}).status_code == 403
-    # Reading it is not being in the group that owns it: only its owners propose it further.
-    assert colleague.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).status_code == 403
+    # Whoever reads it may propose it to a group they are in, its owner or not.
+    assert colleague.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).status_code == 200
     assert apis("globex", "u3", sharing=True).get("/shared/templates").json() == []
     # Its next edit waits for the whole tenant's approver group.
     assert designer.put(f"/sample/templates/{tid}", json={"name": "Later"}).status_code == 202
@@ -716,15 +716,12 @@ def test_a_term_travels_from_a_private_addition_to_every_tenant(people):
     assert w.post(f"/shared/glossary/{oid}/share", json={"group": "tenant"}).json()["status"]["waiting"] == ["tenant"]
     assert _desk(p["a1"]) == [("proposal", "tenant", "Remittance advice")]
     assert _desk(p["o1"]) == [] and _titles(p["colleague"]) == []
-    # Readers have no share right: only the owner group proposes.
-    assert p["a1"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"}).status_code == 403
+    # Nobody proposes what they can't read.
+    assert p["colleague"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"}).status_code == 404
     # Approved: every user of the tenant reads it, nobody outside.
     assert p["a1"].post(f"/shared/glossary/{oid}/approve", json={"group": "tenant"}).status_code == 200
     assert _titles(p["colleague"]) == ["Remittance advice"]
     assert _titles(p["globex"]) == [] and _titles(p["initech"]) == []
-    # Out of order is refused.
-    out = w.post(f"/shared/glossary/{oid}/share", json={"group": "everyone"})
-    assert out.status_code == 409 and out.json()["detail"]["reason"] == "out_of_order"
     # The organisation: globex's editors approve for org-1; initech's curators do not.
     assert w.post(f"/shared/glossary/{oid}/share", json={"group": "organisation"}).status_code == 200
     assert _desk(p["o1"]) == [("proposal", "organisation", "Remittance advice")]
@@ -991,10 +988,12 @@ def test_an_approver_group_takes_a_term_back_out(people):
     for step, who in (("tenant", "a1"), ("organisation", "o1")):
         p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": step})
         p[who].post(f"/shared/glossary/{oid}/approve", json={"group": step})
-    # The tenant's approver group takes it out of the tenant step, and every step after.
-    out = p["a1"].post(f"/shared/glossary/{oid}/take-out", json={"group": "tenant", "reason": "Wrong"}).json()
-    assert out["status"]["shared"] == [] and out["status"]["taken_out"]["reason"] == "Wrong"
-    assert _titles(p["colleague"]) == [] and _titles(p["globex"]) == []
+    # Each step's approver group takes it out of that step; the other's readers keep it.
+    out = p["o1"].post(f"/shared/glossary/{oid}/take-out", json={"group": "organisation", "reason": "Wrong"}).json()
+    assert out["status"]["shared"] == ["tenant"] and out["status"]["taken_out"]["reason"] == "Wrong"
+    assert _titles(p["colleague"]) == ["Remittance advice"] and _titles(p["globex"]) == []
+    p["a1"].post(f"/shared/glossary/{oid}/take-out", json={"group": "tenant"})
+    assert _titles(p["colleague"]) == []
     # An approver group never edits or deletes.
     assert p["a1"].put(f"/shared/glossary/{oid}", json={"title": "x"}).status_code in (403, 404)
 
@@ -1074,6 +1073,11 @@ def test_every_204_route_answers_with_an_empty_response():
 INTO_SHOPS, INTO_AUDIT = ({"group": "tenant-groups", "to_group": f"acme:{g}"} for g in ("shops", "audit"))
 
 
+SHARED_INTO = ("acme:shops", "acme:audit", "platform:partners")
+#: The two of acme's, for somebody who proposes to both.
+BOTH = SHARED_INTO[:2]
+
+
 class Feature:
     """One feature, called the same way whichever API and permissions it has."""
 
@@ -1089,6 +1093,7 @@ class Feature:
         approving = tuple(approves_entry(approver_token(self.repository, self.type, "tenant-groups", into_), g)
                           for into_, g in into)
         groups = (*groups, *(g for _, g in into))
+        kw["group_for"] = {**{g: self.name for g in SHARED_INTO if g in groups}, **kw.get("group_for", {})}
         make = lambda sharing: self.apis(  # noqa: E731
             tenant, user, org=org, sharing=sharing, groups=groups, approving=approving,
             perms=TEMPLATES | {"glossary.write"}, **kw)
@@ -1130,7 +1135,7 @@ def feature(apis, request):
 
 def test_an_item_is_shared_into_a_created_group_once_its_own_approver_says_so(feature):
     f = feature
-    owner = f.person("u1")
+    owner = f.person("u1", *BOTH)
     shopkeeper, auditor, colleague = f.person("u2", "acme:shops"), f.person("u3", "acme:audit"), f.person("u4")
     for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
     for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")])
@@ -1170,7 +1175,7 @@ def test_the_people_in_the_group_have_it_and_nobody_else(feature):
     """The owner here is a group, so the item is private to it until it is shared."""
     f = feature
     mine = {"defaults": {f.name: "acme:makers"}, "group_for": {"acme:makers": f.name}}
-    owner = f.person("u1", "acme:makers", **mine)
+    owner = f.person("u1", "acme:makers", "acme:shops", **mine)
     shopkeeper, colleague = f.person("u2", "acme:shops"), f.person("u4")
     for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
     oid = f.write(owner)
@@ -1200,7 +1205,7 @@ def test_the_people_in_the_group_have_it_and_nobody_else(feature):
 
 def test_an_edit_waits_for_the_approver_of_any_group_that_has_the_item(feature):
     f = feature
-    owner, shopkeeper = f.person("u1"), f.person("u2", "acme:shops", tenant="acme")
+    owner, shopkeeper = f.person("u1", *BOTH), f.person("u2", "acme:shops", tenant="acme")
     for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
     for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")])
     both = f.person("a3", into=[("acme:shops", "acme:approver:sales"), ("acme:audit", "acme:approver:legal")])
@@ -1232,11 +1237,100 @@ def test_an_edit_waits_for_the_approver_of_any_group_that_has_the_item(feature):
     assert f.edit(owner, oid, "Fifth").status_code == 200
 
 
+def test_an_item_waits_for_every_group_it_is_proposed_to_in_any_order(feature, table):
+    """Richard, 31 December 2026: "Anybody in the group should be able to propose promoting it
+    to that group." Each place's approvers have it until they decide, whatever the others do."""
+    f = feature
+    owner = f.person("u1", "acme:makers", "acme:shops", defaults={f.name: "acme:makers"},
+                     group_for={"acme:makers": f.name})
+    for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
+
+    def deciding(tenant, org, step, scope):
+        group = f"{tenant}:approver:{step}"
+        entry = approves_entry(approver_token(f.repository, f.type, step, scope), group)
+        return (None, f.apis(tenant, f"x-{step}", org=org, sharing=True, groups=(group,), approving=(entry,)))
+
+    for_step = {"everyone": deciding("initech", "org-2", "everyone", "*"),
+                "organisation": deciding("globex", "org-1", "organisation", "org-1"),
+                "tenant": deciding("acme", "org-1", "tenant", "acme")}
+    oid = f.write(owner)
+    for step in for_step:  # widest first
+        proposed = f.owner_act(owner, oid, "share", {"group": step})
+        assert proposed.status_code == 200, proposed.text
+    f.owner_act(owner, oid, "share", INTO_SHOPS)
+    status = f.owner_act(owner, oid, "unshare", {"group": "organisation"}).json()["status"]
+    assert status["waiting"] == ["tenant", "everyone"]  # only what was withdrawn
+    f.owner_act(owner, oid, "share", {"group": "organisation"})
+    for step, who in for_step.items():
+        assert f.desk(who) == [("proposal", {"everyone": "*", "organisation": "org-1", "tenant": "acme"}[step], None)]
+
+    # One approves and another sends it back: the rest still have it to decide.
+    assert f.act(for_step["organisation"], oid, "approve", {"group": "organisation"}).status_code == 200
+    assert f.act(for_step["tenant"], oid, "decline", {"group": "tenant", "reason": "no"}).status_code == 200
+    assert f.desk(for_step["organisation"]) == [] == f.desk(for_step["tenant"])
+    assert [len(f.desk(w)) for w in (for_step["everyone"], for_shops)] == [1, 1]
+    # Shared with the organisation alone, everybody in it reads it, its own tenant included.
+    for reader in (f.person("u7", tenant="globex"), f.person("u8")):
+        assert f.listed(reader) == [oid] and f.text(reader, oid) == "First"
+    assert f.listed(f.person("u9", tenant="initech", org="org-2")) == []
+    assert f.act(for_step["everyone"], oid, "approve", {"group": "everyone"}).status_code == 200
+    assert len(f.listed(f.person("u9", tenant="initech", org="org-2"))) == 1
+    assert not [r for r in table.scan()["Items"] if r["sk"].startswith("WAITING#")]
+
+
+def test_whoever_reads_an_item_may_propose_it_to_a_group_they_are_in(feature):
+    f = feature
+    owner = f.person("u1", "acme:makers", defaults={f.name: "acme:makers"}, group_for={"acme:makers": f.name})
+    oid = f.write(owner)
+    entry = lambda step, scope: approves_entry(  # noqa: E731
+        approver_token(f.repository, f.type, step, scope), "globex:approver:all")
+    both = (entry("organisation", "org-1"), entry("everyone", "*"))
+    approver = f.person("x1", tenant="globex")[1], f.apis(
+        "globex", "x1", sharing=True, groups=("globex:approver:all",), approving=both)
+    other = None, f.apis("globex", "x2", sharing=True, groups=("globex:approver:all",), approving=both)
+    f.owner_act(owner, oid, "share", {"group": "organisation"})
+    f.act(approver, oid, "approve", {"group": "organisation"})
+
+    # Somebody in another tenant who reads it: in everyone's group, not in the owner tenant's.
+    reader, stranger = f.person("u7", tenant="globex"), f.person("u9", tenant="initech", org="org-2")
+    read = reader[1].get(f"{f.shared}/{oid}").json()
+    assert read["propose_to"] == ["organisation", "everyone"]
+    for place in ({"group": "tenant"}, INTO_SHOPS):
+        refused = f.act(reader, oid, "share", place)
+        assert (refused.status_code, refused.json()["detail"]["reason"]) == (403, "not_in_group")
+    assert f.act(stranger, oid, "share", {"group": "everyone"}).status_code == 404
+    proposed = f.act(approver, oid, "share", {"group": "everyone"})
+    assert proposed.status_code == 200 and proposed.json()["status"]["waiting"] == ["everyone"]
+    assert "returned" not in proposed.json()
+    # Proposing is a hand in it, for an approver too.
+    own = f.act(approver, oid, "approve", {"group": "everyone"})
+    assert own.status_code == 403 and own.json()["detail"]["reason"] == sc.HAD_A_HAND
+    assert f.act(other, oid, "approve", {"group": "everyone"}).status_code == 200
+
+
+def test_what_waited_before_each_step_had_a_row_is_still_decided(people, table):
+    """An object proposed by the version before this carries its one desk on its own row."""
+    p = people
+    oid = _write(p)
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "tenant"})
+    (waiting,) = [r for r in table.scan()["Items"] if r["sk"] == "WAITING#tenant"]
+    row = table.get_item(Key={"pk": waiting["pk"], "sk": sc.OBJECT})["Item"]
+    table.put_item(Item={**row, "ppk": waiting["ppk"], "psk": waiting["psk"]})
+    table.delete_item(Key={"pk": waiting["pk"], "sk": waiting["sk"]})
+    assert _desk(p["a1"]) == [("proposal", "tenant", "Remittance advice")]
+    # Proposed somewhere else as well, both are found, once each.
+    p["writer"].post(f"/shared/glossary/{oid}/share", json={"group": "organisation"})
+    for who, step in (("a1", "tenant"), ("o1", "organisation")):
+        assert _desk(p[who]) == [("proposal", step, "Remittance advice")]
+        assert p[who].post(f"/shared/glossary/{oid}/approve", json={"group": step}).status_code == 200
+        assert _desk(p[who]) == []
+
+
 def test_nobody_approves_into_a_group_what_they_had_a_hand_in(feature):
     """An approval settles whose hands were in it only once nothing else of it waits."""
     f = feature
     both = [("acme:shops", "acme:approver:sales"), ("acme:audit", "acme:approver:sales")]
-    writer, other, third = f.person("u1", into=both), f.person("a2", into=both), f.person("a3", into=both)
+    writer, other, third = f.person("u1", *BOTH, into=both), f.person("a2", into=both), f.person("a3", into=both)
     oid = f.write(f.person("u0"))
     f.owner_act(writer, oid, "share", INTO_SHOPS), f.owner_act(writer, oid, "share", INTO_AUDIT)
     assert f.desk(writer) == []
@@ -1250,7 +1344,7 @@ def test_nobody_approves_into_a_group_what_they_had_a_hand_in(feature):
 def test_which_groups_an_item_can_be_shared_into(feature):
     f = feature
     elsewhere = "invoice-templates" if f.is_terms else "glossary"
-    owner = f.person("u1", "acme:brand", "acme:makers", defaults={f.name: "acme:makers"},
+    owner = f.person("u1", "acme:brand", "acme:makers", "acme:shops", defaults={f.name: "acme:makers"},
                      group_for={"acme:brand": elsewhere, "acme:makers": f.name})
     oid = f.write(owner)
     into = lambda g: {"group": "tenant-groups", "to_group": g}  # noqa: E731
@@ -1271,15 +1365,17 @@ def test_which_groups_an_item_can_be_shared_into(feature):
     # The group is named for this step, and for no other.
     for body in ({"group": "tenant-groups"}, {"group": "tenant", "to_group": "acme:shops"}, {"group": "shops"}):
         assert f.owner_act(owner, oid, "share", body).status_code == 422
-    # Only its owner shares it, and handing it to a group that has it ends that share.
-    assert f.owner_act(f.person("u2", "acme:shops"), oid, "share", INTO_AUDIT).status_code in (403, 404)
+    # Only somebody in a group proposes to it, and only what they can read.
+    assert refused("acme:audit") == (403, "not_in_group")
+    assert f.owner_act(f.person("u2", "acme:audit"), oid, "share", INTO_AUDIT).status_code == 404
+    # Handing it to a group that has it ends that share.
     owned = owner[0].put(f"{f.own}/{oid}/owner", json={"group_id": "acme:shops"})
     assert owned.status_code == 200 and owned.json()["status"]["groups"] == []
 
 
 def test_a_platform_group_gives_people_of_any_tenant_what_the_platform_shares(feature):
     f = feature
-    owner = f.person("p1", tenant="platform", org="")
+    owner = f.person("p1", "platform:partners", tenant="platform", org="")
     into = {"group": "tenant-groups", "to_group": "platform:partners"}
     approver = f.person("p2", tenant="platform", org="", into=[("platform:partners", "platform:approver:ops")])
     partner, stranger = f.person("u2", "platform:partners"), f.person("u3")
@@ -1292,7 +1388,7 @@ def test_a_platform_group_gives_people_of_any_tenant_what_the_platform_shares(fe
 
 def test_a_person_in_the_group_takes_a_copy_of_a_template(apis):
     f = Feature(apis, "invoice-templates")
-    owner = f.person("u1", "acme:makers", defaults={f.name: "acme:makers"}, group_for={"acme:makers": f.name})
+    owner = f.person("u1", "acme:makers", "acme:shops", defaults={f.name: "acme:makers"}, group_for={"acme:makers": f.name})
     oid = f.write(owner)
     f.owner_act(owner, oid, "share", INTO_SHOPS)
     f.act(f.person("a1", into=[("acme:shops", "acme:approver:sales")]), oid, "approve", INTO_SHOPS)
@@ -1306,7 +1402,7 @@ def test_a_term_in_a_group_that_everyone_gets_leaves_the_group(apis, table):
     """Approved for everyone it becomes the shared glossary's (PORTH-770): nobody keeps the
     tenant's old copy, no group is still asked about it, and its held edit moves once."""
     f = Feature(apis, "glossary")
-    owner = f.person("u1", org="")
+    owner = f.person("u1", *BOTH, org="")
     shopkeeper = f.person("u2", "acme:shops", org="")
     for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")], org="")
     for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")], org="")
@@ -1333,7 +1429,7 @@ def test_a_term_in_a_group_that_everyone_gets_leaves_the_group(apis, table):
 
 def test_a_terms_permissions_say_which_groups_have_it(apis):
     f = Feature(apis, "glossary")
-    owner = f.person("u1", "acme:makers", defaults={"glossary": "acme:makers"}, group_for={"acme:makers": "glossary"})
+    owner = f.person("u1", "acme:makers", *BOTH, defaults={"glossary": "acme:makers"}, group_for={"acme:makers": "glossary"})
     approver = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
     oid = f.write(owner)
     f.owner_act(owner, oid, "share", INTO_SHOPS), f.owner_act(owner, oid, "share", INTO_AUDIT)
@@ -1343,6 +1439,9 @@ def test_a_terms_permissions_say_which_groups_have_it(apis):
                                     "rights": layout.flags("view", "suggest")}]
     decided = {(a["action"], a["step"], a["to_group"]): a["allowed"] for a in shown["you"]["actions"]}
     assert decided[("approve", "tenant-groups", "acme:shops")] is True
+    # Who approves for a group is not in it for that; everybody is in everyone's.
+    assert decided[("propose", "tenant-groups", "acme:shops")] is False
+    assert decided[("propose", "everyone", None)] is True
     assert [s["group"] for s in shown["steps"]] == ["tenant", "organisation", "everyone"]
     whose = owner[1].get(f"/shared/glossary/{oid}/permissions").json()
     assert [r["group_id"] for r in whose["group_rows"]] == ["acme:audit", "acme:shops"]

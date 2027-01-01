@@ -61,8 +61,8 @@ def shared_templates(ctx=Depends(context)) -> list[dict]:
             and check.check(reader, repository, T_TYPE, "view", sc.facts_of(item))]
 
 
-# ---- what a template's approver groups do (PORTH-790). None of these reads a permission:
-# ---- being in the step's approver group is what allows it. "/desk" comes before
+# ---- proposing a template, and what its approver groups do (PORTH-790). None of these reads
+# ---- a permission: being in the group is what allows it. "/desk" comes before
 # ---- "/{object_id}", which would take it for a template's id.
 
 
@@ -74,6 +74,14 @@ def template_desk(ctx=Depends(context)) -> dict:
     return {"desks": [asdict(d) for d in check.desks(caller, sc.repository(T_REPO))],
             "waiting": sorted(APPROVALS.desk(store, caller),
                               key=lambda e: e["template"].get("name", "").lower())}
+
+
+@templates.post("/{object_id}/share")
+def propose_template(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
+    """Propose a template shared with the reader to another group they are in."""
+    store, caller, _ = ctx
+    APPROVALS.propose(store, caller, object_id, body)
+    return for_reader(store.get(T_REPO, T_TYPE, object_id), caller)
 
 
 @templates.post("/{object_id}/approve")

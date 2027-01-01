@@ -1,14 +1,14 @@
 import { sampleApiClient } from './sampleApp'
 import { sharingApiClient } from './shared'
-import { STEPS, type Desk, type Place, type Status, type Step, type Where } from './glossary'
+import type { Desk, Place, Status, Where } from './glossary'
 
 // Invoice templates (Porth repositories, root-per-tenant; PORTH-780). The owner group's
 // side is on the sample app's API; readers and the approver groups are on the sharing API.
 // A template belongs to its writer's default group for templates (the whole tenant unless an
-// admin set one; PORTH-789). It is proposed to the whole tenant, the whole organisation, then
-// everyone, and waits at each for that step's approver group (PORTH-790); or, at any time, to a
-// group an admin made to share into, and waits for that group's. Once anybody else has it,
-// edits are held for the approver group of the widest step.
+// admin set one; PORTH-789). Anybody in a group who can read it may propose it to that group,
+// in any order: the whole tenant, the whole organisation, everyone, or a group an admin made
+// to share into. It waits there for that place's approver group (PORTH-790). Once anybody else
+// has it, edits are held for the approver group of the widest step.
 
 export interface TemplateBody {
   name: string
@@ -35,6 +35,7 @@ export interface Template extends TemplateBody {
   owner_tenant_id: string
   owner_organization_id?: string | null
   owner_group: string
+  propose_to?: string[]
   source?: string
   conditions: string[]
   take_up_allowed: boolean
@@ -63,16 +64,6 @@ export interface TemplatesMe { owner_groups: string[]; default_group: string }
 
 export interface TrackRow { act: string; actor_tenant_id: string; actor_user_id: string; at: string; tributary?: string }
 
-/** The next step the owner may propose the template to, if any: the one after the widest it
- * is shared through, since a template shared before there was a step for the whole tenant
- * passed over that one. A tenant in no organisation skips the organisation step; a copy is
- * never shared on. */
-export function nextTemplateStep(t: Template): Step | null {
-  if (t.source || t.status.waiting.length) return null
-  const after = t.status.widest ? STEPS.indexOf(t.status.widest) + 1 : 0
-  return STEPS.slice(after).find(s => s !== 'organisation' || t.owner_organization_id) ?? null
-}
-
 const own = '/sample/templates'
 const shared = '/shared/templates'
 
@@ -89,7 +80,7 @@ export const templatesApi = {
   allowCopies: (id: string, allowed: boolean) => sampleApiClient.put(`${own}/${id}/take-up`, { allowed }),
   changeOwner: (id: string, groupId: string) => sampleApiClient.put(`${own}/${id}/owner`, { group_id: groupId }),
   propose: (id: string, to: Place) => sampleApiClient.post(`${own}/${id}/share`, to),
-  /** Withdraw a proposal still waiting, or stop sharing from a step on, or with one group. */
+  /** Withdraw a proposal still waiting, or stop sharing with a step or a group. */
   unshare: (id: string, from: Place) => sampleApiClient.post(`${own}/${id}/unshare`, from),
   recall: (id: string) => sampleApiClient.post(`${own}/${id}/recall`),
   track: (id: string) => sampleApiClient.get<TrackRow[]>(`${own}/${id}/track`).then(r => r.data),
@@ -98,6 +89,7 @@ export const templatesApi = {
   // Readers.
   shared: () => sharingApiClient.get<Template[]>(shared).then(r => r.data),
   open: (id: string) => sharingApiClient.get<Template>(`${shared}/${id}`).then(r => r.data),
+  proposeShared: (id: string, to: Place) => sharingApiClient.post(`${shared}/${id}/share`, to),
   copy: (id: string) => sharingApiClient.post(`${shared}/${id}/take-up`),
 
   // Approver groups.

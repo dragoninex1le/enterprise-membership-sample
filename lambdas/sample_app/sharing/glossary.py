@@ -8,21 +8,19 @@ tenant reads. Every route is here, on the sharing API.
    the glossary has. The term is owned by the writer's default group for the glossary (the
    tenant's whole-tenant group when they have none); that group sees it and may edit,
    delete and share it.
-2. **Proposed to the whole tenant**, then **the whole organisation**, then **everyone**.
-   Each step waits for that step's approver group (set in Porth's administration,
-   PORTH-766: the tenant's for the tenant step, the organisation's, then everyone's),
-   which approves or declines. A decline clears that step's waiting flag; the term keeps
-   the reach it had. A tenant in no organisation skips the organisation step.
+2. **Proposed to a group**: the whole tenant, the whole organisation, everyone, or one the
+   tenant's administrator created. There is no order, and it can wait for several at once.
+   Anybody in a group who can read the term may propose it to that group. It waits there for
+   that place's approver group (set in Porth's administration, PORTH-766), which approves or
+   declines. Declined, the term keeps the reach it had. A tenant in no organisation has none
+   to propose to.
 3. **Approved at a step**, the term reaches that step's group, whose users may view it
    and suggest a change. The organisation's group and everyone's are EMS's own, kept for
    the glossary alone (tenant_groups.py): who reads the term is who is in them (PORTH-789).
    From then on edits are held, the owner group's own included, for the approver group of the widest step the term is shared through; readers keep the
-   approved text. That approver group may also take the term back out of its step, and
-   every step after it.
-   **A group the tenant's administrator created** is the fourth place a term can go, at any
-   time and in no order: proposed to one, it waits for that group's own approver group, and
-   approved, the people in that group may view it and suggest a change.
-4. **Approved at the last step (everyone), the term joins the shared root** (PORTH-770).
+   approved text. That approver group may also take the term back out of its step. Approved
+   for a group the administrator created, the people in it may do the same.
+4. **Approved for everyone, the term joins the shared root** (PORTH-770).
    A new root object takes its text and history, owned by the root's owner group (set
    in Porth's administration; Porth's marker ``root:{repository}`` stands for it, so a
    new owner group acts with nothing rewritten). The addition is closed: its identifier
@@ -30,7 +28,8 @@ tenant reads. Every route is here, on the sharing API.
    On a root term the owner group's edits go live, readers' suggestions wait on the
    root's desk for the owner group, and nothing is approved, declined or taken out.
 
-Who may do what is Porth's check, on every request: the caller's groups (their own, the
+Who may propose is EMS's rule (:meth:`sample_app.approvals.Approvals.may_propose_to`). Who
+may do anything else is Porth's check, on every request: the caller's groups (their own, the
 whole tenant, EMS's own groups, and the approver groups the session carries),
 then the term's own flags. No route here reads a permission except writing a new term.
 """
@@ -50,7 +49,7 @@ from porth_common.shared_content.check import Caller
 from porth_common.shared_content.declarations import TENANT_GROUPS
 
 from .. import shared_content as sc
-from ..approvals import Approvals, ReasonedStepBody, StepBody
+from ..approvals import NOT_IN_GROUP, Approvals, ReasonedStepBody, StepBody
 from .session import context
 
 REPO, TYPE = "glossary", "term"
@@ -126,6 +125,7 @@ def _term(store, item: dict, held: list[dict], caller: Caller) -> dict:
     if not store.owns(caller, item):
         out = APPROVALS.to_reader(out, caller)
     out.pop("returned", None)
+    out["propose_to"] = APPROVALS.may_propose_to(caller, item)
     out["my_suggestions"] = [s for s in held if _mine(s, caller)]
     out["my_returned"] = [s for s in item.get("returned") or [] if _mine(s, caller)]
     return out
@@ -227,7 +227,7 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
     decided_at = [(t.group, None) for t in _type().steps() if t.requires_approval]
     decided_at += [(TENANT_GROUPS, g) for g in groups_shown]
     acts: list[tuple[str, str | None, str | None]] = [
-        *((a, None, None) for a in (*layout.OBJECT_FLAGS, *check.OWNER_ACTS)),
+        *((a, None, None) for a in (*layout.OBJECT_FLAGS, *check.OWNER_ACTS) if a != "share"),
         *((a, *at) for at in decided_at for a in ("approve", "decline", "take-out")),
         ("decide-edit", None, None)]
     decisions = []
@@ -243,6 +243,13 @@ def term_permissions(object_id: str, ctx=Depends(context)) -> dict:
                          detail="EMS's rule: you created, proposed or edited this since it "
                                 "was last approved")
         decisions.append(entry)
+    # Proposing is EMS's rule, not the check's: whoever reads the term, to a group they are in.
+    may = APPROVALS.may_propose_to(caller, item)
+    for step, to_group in decided_at:
+        allowed = (to_group or step) in may
+        decisions.append({"action": "propose", "step": step, "to_group": to_group,
+                          "allowed": allowed, "reason": "allowed" if allowed else NOT_IN_GROUP,
+                          "detail": "", "group": None})
     spec = check.prepare(caller, _repo(), TYPE, "view")
     reach = spec.reach(facts) if isinstance(spec, check.CheckSpec) else []
     return {
@@ -310,18 +317,18 @@ def edit_term(object_id: str, body: TermBody, response: Response, ctx=Depends(co
 
 @router.post("/{object_id}/share")
 def propose(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
-    """The owner group proposes the term at the next step. It waits there for that
-    step's approver group. Out of order is refused; a tenant in no organisation skips
-    the organisation step. Or, at any time, to a group the tenant's administrator created,
-    where it waits for that group's approver group."""
+    """Propose the term to the whole tenant, the whole organisation, everyone or a group the
+    tenant's administrator created, in any order. Anybody in that group who can read the term
+    may. It waits there for the group's approver group."""
     store, caller, _ = ctx
-    return APPROVALS.propose(store, caller, object_id, body)
+    APPROVALS.propose(store, caller, object_id, body)
+    return _term(store, store.get(REPO, TYPE, object_id), [], caller)
 
 
 @router.post("/{object_id}/unshare")
 def remove_access(object_id: str, body: StepBody, ctx=Depends(context)) -> dict:
-    """The owner group withdraws a proposal still waiting, or removes access from a step
-    and every step after it, or from one created group."""
+    """The owner group withdraws a proposal still waiting, or removes access from a step or a
+    created group."""
     store, caller, _ = ctx
     return APPROVALS.unshare(store, caller, object_id, body)
 
@@ -421,8 +428,8 @@ def decline(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dic
 
 @router.post("/{object_id}/take-out")
 def take_out(object_id: str, body: ReasonedStepBody, ctx=Depends(context)) -> dict:
-    """The step's approver group takes an approved term back out of its step, and every
-    step after it. Its owner tenant is told."""
+    """The step's approver group takes an approved term back out of its step. Its owner
+    tenant is told."""
     store, caller, _ = ctx
     return APPROVALS.take_out(store, caller, object_id, body)
 

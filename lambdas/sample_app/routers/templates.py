@@ -5,18 +5,18 @@ templates, or the whole tenant, which every user is in, when they have none. So 
 leaving changes nothing. Everyone may be in the owner group, so these routes carry a
 permission (``templates.write`` to create, edit and delete, ``templates.share`` to allow
 copies, remove access, recall and hand over, ``templates.read`` to list and view); that is
-also where the surface applies. Proposing carries none, as in the glossary: whoever is in the
-owner group may propose, and an approver group decides. Porth's repository check comes after
-it and consults no permission: the caller's groups, then the template's own flags.
+also where the surface applies. Proposing carries none, as in the glossary: anybody in a
+group who can read a template may propose it to that group, and an approver group decides.
+Porth's repository check comes after it and consults no permission: the caller's groups, then
+the template's own flags.
 
-A template may be proposed to the whole tenant, then to the whole organisation and then to
-everyone. The first is the tenant's whole-tenant group for templates; the others are groups
-EMS keeps (tenant_groups.py). Each step waits for that step's approver group (PORTH-790),
-which decides through the sharing API (``sample_app.sharing``). Readers, in the tenant or
+A template may be proposed, in any order, to the whole tenant, the whole organisation,
+everyone, or a group an administrator of the tenant created. The first is the tenant's
+whole-tenant group for templates; the next two are groups EMS keeps (tenant_groups.py). It
+waits at each for that place's approver group (PORTH-790), which decides through the sharing API (``sample_app.sharing``). Readers, in the tenant or
 another, use the sharing API too, and get what those tributaries declare (view and take up)
 with no role for it. Once a step shares a template, edits to it are held for the approver
-group of the widest step. It may be proposed at any time to a group an administrator of the
-tenant created, too, and waits for that group's own approver group. This router runs on the
+group of the widest step. This router runs on the
 ordinary tenant role, which reaches this tenant's templates and nothing else.
 
 What the owner decides alone, and at once: the template's conditions, whether copies may be
@@ -161,18 +161,19 @@ def set_take_up(object_id: str, body: TakeUpBody,
 
 @router.post("/{object_id}/share")
 def share(object_id: str, body: StepBody, director: SampleAppDirector = Depends(porth)) -> dict:
-    """Propose the template to the whole tenant, then the whole organisation, then everyone.
-    Anyone in its owner group may, whatever their role.
-    It waits at each for that step's approver group. A tenant in no organisation goes from the
-    whole tenant to everyone. Or, at any time, to a group the tenant's administrator created,
-    where it waits for that group's approver group."""
-    return APPROVALS.propose(*_ctx(director), object_id, body)
+    """Propose the template to the whole tenant, the whole organisation, everyone or a group
+    the tenant's administrator created, in any order. Anybody in that group may, whatever their
+    role. It waits there for the group's approver group. One another tenant shared is proposed
+    on the sharing API."""
+    store, caller = _ctx(director)
+    APPROVALS.propose(store, caller, object_id, body)
+    return read_template(object_id, director)
 
 
 @router.post("/{object_id}/unshare", dependencies=[Depends(require_permission("templates.share"))])
 def unshare(object_id: str, body: StepBody, director: SampleAppDirector = Depends(porth)) -> dict:
-    """Withdraw a proposal still waiting, or remove access from that step's group and every
-    step after it, or from one created group. Readers stop reaching it on their next request; copies already taken stay
+    """Withdraw a proposal still waiting, or remove access from that step's group, or from one
+    created group. Readers stop reaching it on their next request; copies already taken stay
     theirs (recall asks for those)."""
     return APPROVALS.unshare(*_ctx(director), object_id, body)
 

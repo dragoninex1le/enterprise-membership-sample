@@ -35,7 +35,8 @@ def for_reader(item: dict, caller: Caller) -> dict:
     """A template as someone it is shared with has it, in its own tenant or another."""
     out = APPROVALS.to_reader(describe(item), caller)
     out["status"] = {**out["status"], "sent_back": None, "taken_out": None}
-    return {k: v for k, v in out.items() if k not in _OWNERS_ONLY}
+    return {**{k: v for k, v in out.items() if k not in _OWNERS_ONLY},
+            "propose_to": APPROVALS.may_propose_to(caller, item)}
 
 
 def for_owner(store: sc.SharedContentStore, item: dict, caller: Caller) -> dict:
@@ -43,7 +44,8 @@ def for_owner(store: sc.SharedContentStore, item: dict, caller: Caller) -> dict:
     template whose edits are held can have any, so only that one is read again."""
     held = (store.read(REPO, TYPE, item["object_id"])[1]
             if APPROVALS.held_at(item) is not None else [])
-    return {**describe(item), "held": [{**s, "mine": author(s) == sc.hand_of(caller)} for s in held]}
+    return {**describe(item), "propose_to": APPROVALS.may_propose_to(caller, item),
+            "held": [{**s, "mine": author(s) == sc.hand_of(caller)} for s in held]}
 
 
 APPROVALS = Approvals(REPO, TYPE, "template", describe, _with_edit)
