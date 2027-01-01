@@ -1,7 +1,7 @@
 // An invoice template belongs to a group, as a glossary term does (PORTH-789): the page says
-// which, hands it to another of the person's groups for templates, and proposes it to the whole
-// tenant before the organisation. It can go to a group an admin made at any time. The sample
-// app and Porth are mocked.
+// which, hands it to another of the person's groups for templates, and proposes it, in one
+// choice, to its next step (the whole tenant before the organisation) or to a group an admin
+// made. The sample app and Porth are mocked.
 import { test, expect, type Page, type Route } from '@playwright/test'
 import { mockBootstrap, DEFAULT_PLATFORM_ADMIN_ROLE } from '../helpers/mocks'
 
@@ -43,10 +43,13 @@ test('a template says whose it is, and goes to the whole tenant first', async ({
   await expect(row('Everybody')).toContainText('Private to the whole of acme')
   await expect(row('From before')).toContainText('Owned by the whole of acme')
 
-  await row('Ours').getByRole('button', { name: 'Propose to the whole tenant' }).click()
-  await expect(row('Everybody').getByRole('button', { name: 'Propose to the whole tenant' })).toBeVisible()
+  // The next step is chosen to begin with: one click proposes to it.
+  const first = (name: string) => row(name).getByLabel('Propose to').locator('option:checked')
+  await expect(first('Ours')).toHaveText('the whole tenant')
+  await row('Ours').getByRole('button', { name: 'Propose', exact: true }).click()
+  await expect(first('Everybody')).toHaveText('the whole tenant')
   // Shared with the organisation before there was a step for the whole tenant: it goes on.
-  await expect(row('From before').getByRole('button', { name: /^Propose to/ })).toHaveText('Propose to everyone')
+  await expect(first('From before')).toHaveText('everyone')
 
   await expect(row('Ours').getByLabel('Owner group').getByRole('option')).toHaveText(['Choose a group…', 'the whole of acme'])
   await row('Ours').getByLabel('Owner group').selectOption('the whole of acme')
@@ -60,19 +63,33 @@ test('a template is shared with a group an admin made, and stopped there', async
   [WHOLE, 'acme:designers'], 'acme:designers')
   const row = (name: string) => page.getByRole('row').filter({ hasText: name })
   // Any group for templates but the one that owns it; never one it is in or waits for already.
-  const to = row('Ours').getByLabel('Share with a group')
-  await expect(to.getByRole('option')).toHaveText(['Choose a group…', 'Shops', 'Audit'])
+  const to = row('Ours').getByLabel('Propose to')
+  await expect(to.getByRole('option')).toHaveText(['the whole tenant', 'Shops', 'Audit'])
   await to.selectOption('Shops')
   await row('Ours').getByRole('button', { name: 'Propose', exact: true }).click()
 
   await expect(row('In shops')).toContainText('Read by Shops; waiting for approval for Audit')
-  await expect(row('In shops').getByLabel('Share with a group')).toHaveCount(0)
+  // No other group is left to propose it to: the next step is a plain button.
+  await expect(row('In shops').getByLabel('Propose to')).toHaveCount(0)
+  await expect(row('In shops').getByRole('button', { name: 'Propose to the whole tenant' })).toBeVisible()
   await row('In shops').getByRole('button', { name: 'Withdraw from Audit' }).click()
   await row('In shops').getByRole('button', { name: 'Stop sharing with Shops' }).click()
   await expect.poll(() => sent).toEqual([
     ['/acme:t1/share', { group: 'tenant-groups', to_group: 'acme:shops' }],
     ['/acme:t2/unshare', { group: 'tenant-groups', to_group: 'acme:audit' }],
     ['/acme:t2/unshare', { group: 'tenant-groups', to_group: 'acme:shops' }]])
+})
+
+test('while the next step waits, a template can still go to a group', async ({ page }) => {
+  const waiting = template('t1', 'Ours', 'acme:designers')
+  waiting.status.waiting = ['tenant'] as never[]
+  const sent = await mockTemplates(page, [waiting], [WHOLE, 'acme:designers'], 'acme:designers')
+  const [to, propose] = [page.getByLabel('Propose to'), page.getByRole('button', { name: 'Propose', exact: true })]
+  await expect(to.getByRole('option')).toHaveText(['Choose a group…', 'Shops', 'Audit'])
+  await expect(propose).toBeDisabled()
+  await to.selectOption('Audit')
+  await propose.click()
+  await expect.poll(() => sent).toEqual([['/acme:t1/share', { group: 'tenant-groups', to_group: 'acme:audit' }]])
 })
 
 test('somebody in no group for templates is not asked to hand one over', async ({ page }) => {

@@ -7,7 +7,7 @@ import {
 } from '../api/glossary'
 import { usersApi } from '../api/users'
 import {
-  btn, Decide, groupName, HandOver, nameOfPlace, placeName, placeOf, reach, ShareWithGroups, useGroupsToShareInto,
+  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
 } from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
@@ -304,9 +304,8 @@ export default function GlossaryPage() {
     } else if (owner) {
       out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>
         {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
-      const next = nextStep(t)
-      if (next) out.push(<button key="propose" className={btn} onClick={() => act(glossaryApi.propose(t.object_id, { group: next }))}>
-        Propose to {STEP_LABEL[next]}</button>)
+      out.push(<ProposeTo key={`propose-${t.object_id}`} next={nextStep(t)} status={s} owner={t.owner_group} groups={groups}
+        onPropose={to => act(glossaryApi.propose(t.object_id, to))} />)
       if (s.waiting.length) out.push(<button key="withdraw" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.waiting[0] }))}>
         Withdraw proposal</button>)
       if (s.widest) out.push(<button key="unshare" className={btn} onClick={() => act(glossaryApi.unshare(t.object_id, { group: s.widest! }))}>
@@ -387,9 +386,7 @@ export default function GlossaryPage() {
               </div>
               <div className="flex flex-wrap justify-end gap-1">{actions(open)}</div>
             </div>
-            {isMine(open) && !open.status.in_root && <ShareWithGroups key={`share-${open.object_id}`} status={open.status}
-              owner={open.owner_group} groups={groups} nameOf={groupNamed}
-              onPropose={to => act(glossaryApi.propose(open.object_id, to))}
+            {isMine(open) && !open.status.in_root && <InGroups status={open.status} nameOf={groupNamed}
               onStop={from => act(glossaryApi.unshare(open.object_id, from))} />}
             {isMine(open) && <HandOver key={open.object_id} owner={open.owner_group} groups={me?.owner_groups ?? []}
               onHandOver={g => act(glossaryApi.changeOwner(open.object_id, g))} />}

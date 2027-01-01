@@ -6,7 +6,7 @@ import {
   type Template, type TemplateBody, type TemplateDesk, type TemplateDeskEntry, type TemplatesMe, type TrackRow,
 } from '../api/templates'
 import {
-  btn, Decide, groupName, HandOver, nameOfPlace, placeName, placeOf, reach, ShareWithGroups, useGroupsToShareInto,
+  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
 } from '../components/Approval'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
@@ -123,12 +123,12 @@ export default function TemplatesPage() {
 
   function ownerActions(t: Template) {
     const s = t.status
-    const next = nextTemplateStep(t)
     return (
       <>
         {canWrite && <button className={btn} onClick={() => { setEditing(t.object_id); setForm({ name: t.name, header: t.header, footer: t.footer, payment_terms: t.payment_terms, accent_colour: t.accent_colour }) }}>
           {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>}
-        {canShare && next && <button className={btn} onClick={() => act(templatesApi.propose(t.object_id, { group: next }))}>Propose to {STEP_LABEL[next]}</button>}
+        {canShare && !t.source && <ProposeTo next={nextTemplateStep(t)} status={s} owner={t.owner_group} groups={groups}
+          onPropose={to => act(templatesApi.propose(t.object_id, to))} />}
         {canShare && s.waiting.length > 0 && <button className={btn} onClick={() => act(templatesApi.unshare(t.object_id, { group: s.waiting[0] }))}>Withdraw proposal</button>}
         {canShare && s.widest && <button className={btn} onClick={() => act(templatesApi.unshare(t.object_id, { group: s.widest! }))}>Stop sharing with {STEP_LABEL[s.widest]}</button>}
         {canShare && <button className={btn} onClick={() => showTrack(t.object_id)}>History</button>}
@@ -244,8 +244,7 @@ export default function TemplatesPage() {
                   {ownerActions(t)}
                   {canShare && !t.source && (
                     <div className="flex justify-end">
-                      <ShareWithGroups status={t.status} owner={t.owner_group} groups={groups} nameOf={nameOf}
-                        onPropose={to => act(templatesApi.propose(t.object_id, to))}
+                      <InGroups status={t.status} nameOf={nameOf}
                         onStop={from => act(templatesApi.unshare(t.object_id, from))} />
                     </div>
                   )}

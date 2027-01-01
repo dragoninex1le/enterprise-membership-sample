@@ -1,7 +1,7 @@
 // What the glossary and the invoice templates share on screen about approver groups
 // (PORTH-779, PORTH-790).
 import { useEffect, useState } from 'react'
-import { DESK_LABEL, inGroup, IN_GROUPS, STEP_LABEL, type DeskStep, type Place, type Status } from '../api/glossary'
+import { DESK_LABEL, inGroup, IN_GROUPS, STEP_LABEL, type DeskStep, type Place, type Status, type Step } from '../api/glossary'
 import { groupsApi } from '../api/groups'
 import type { ShareableGroup } from '../api/types'
 import { tenantGroupLabel } from '../lib/tenantGroups'
@@ -50,13 +50,40 @@ export function reach(s: Status, nameOf: NameOf): { read: string[]; waiting: str
   }
 }
 
-/** The groups an item is in or waits for, each to be stopped, and another to propose it to. */
-export function ShareWithGroups({ status, owner, groups, nameOf, onPropose, onStop }: {
-  status: Status; owner: string; groups: ShareableGroup[]; nameOf: NameOf
-  onPropose: (to: Place) => void; onStop: (from: Place) => void
+/** Propose an item, in one choice: to its next step, which is chosen to begin with, or to a
+ * group an admin made to share into. A plain button where the next step is all there is. */
+export function ProposeTo({ next, status, owner, groups, onPropose }: {
+  next: Step | null; status: Status; owner: string; groups: ShareableGroup[]; onPropose: (to: Place) => void
 }) {
-  const [to, setTo] = useState('')
+  const [chosen, setChosen] = useState('')
   const others = groups.filter(g => g.id !== owner && !status.groups.some(s => s.group_id === g.id))
+  if (others.length === 0) {
+    return next && <button className={btn} onClick={() => onPropose({ group: next })}>Propose to {STEP_LABEL[next]}</button>
+  }
+  // What was chosen is no longer there once it has been proposed to.
+  const to = others.some(g => g.id === chosen) ? chosen : ''
+  return (
+    <form className="inline-flex items-center gap-1 text-xs" onSubmit={e => {
+      e.preventDefault()
+      if (to) onPropose(inGroup(to))
+      else if (next) onPropose({ group: next })
+      setChosen('')
+    }}>
+      <span className="text-gray-500">Propose to</span>
+      <select aria-label="Propose to" value={to} onChange={e => setChosen(e.target.value)} className="rounded-md border-gray-300 py-1 text-xs">
+        <option value="">{next ? STEP_LABEL[next] : 'Choose a group…'}</option>
+        {others.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+      </select>
+      <button type="submit" className={btn} disabled={!to && !next}>Propose</button>
+    </form>
+  )
+}
+
+/** The groups an item is in or waits for, each to be stopped. */
+export function InGroups({ status, nameOf, onStop }: {
+  status: Status; nameOf: NameOf; onStop: (from: Place) => void
+}) {
+  if (status.groups.length === 0) return null
   return (
     <div className="mt-3 space-y-1 text-xs">
       {status.groups.map(g => (
@@ -66,16 +93,6 @@ export function ShareWithGroups({ status, owner, groups, nameOf, onPropose, onSt
             {g.waiting ? 'Withdraw from' : 'Stop sharing with'} {nameOf(g.group_id)}</button>
         </p>
       ))}
-      {others.length > 0 && (
-        <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); onPropose(inGroup(to)); setTo('') }}>
-          <span className="text-gray-500">Share with a group</span>
-          <select aria-label="Share with a group" value={to} onChange={e => setTo(e.target.value)} className="rounded-md border-gray-300 text-xs">
-            <option value="">Choose a group…</option>
-            {others.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-          </select>
-          <button type="submit" className={btn} disabled={!to}>Propose</button>
-        </form>
-      )}
     </div>
   )
 }
