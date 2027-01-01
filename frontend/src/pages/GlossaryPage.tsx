@@ -69,17 +69,25 @@ function tag(t: Term): string {
   return t.status.groups.length ? 'group' : 'private'
 }
 
-/** The three steps, with this term's place on the path. */
-function Path({ t }: { t: Term }) {
+/** Everywhere a term can go: the three steps, then the groups an admin made to share into. */
+function Path({ t, groups, nameOf }: { t: Term; groups: string[]; nameOf: NameOf }) {
+  const inGroups = new Map(t.status.groups.map(g => [g.group_id, g.waiting]))
+  const places = [
+    ...STEPS.map(p => ({
+      key: p as string, label: STEP_LABEL[p],
+      done: t.owner_tenant_id === null || t.status.shared.includes(p), waiting: t.status.waiting.includes(p),
+      skipped: p === 'organisation' && !t.owner_organization_id && t.owner_tenant_id !== null,
+    })),
+    ...[...new Set([...groups.filter(g => g !== t.owner_group), ...inGroups.keys()])].map(g => ({
+      key: g, label: nameOf(g), done: inGroups.get(g) === false, waiting: inGroups.get(g) === true, skipped: false,
+    })),
+  ]
   return (
-    <ol className="mt-2 flex gap-1 text-xs">
-      {STEPS.map(p => {
-        const done = t.owner_tenant_id === null || t.status.shared.includes(p)
-        const waiting = t.status.waiting.includes(p)
-        const skipped = p === 'organisation' && !t.owner_organization_id && t.owner_tenant_id !== null
+    <ol aria-label="Where it can go" className="mt-2 flex flex-wrap gap-1 text-xs">
+      {places.map(({ key, label, done, waiting, skipped }) => {
         const cls = done ? 'bg-green-100 text-green-800' : waiting ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-500'
-        return <li key={p} className={`rounded px-2 py-0.5 ${cls} ${skipped ? 'line-through' : ''}`}>
-          {STEP_LABEL[p]}{done ? ' ✓' : waiting ? ' …' : ''}</li>
+        return <li key={key} className={`rounded px-2 py-0.5 ${cls} ${skipped ? 'line-through' : ''}`}>
+          {label}{done ? ' ✓' : waiting ? ' …' : ''}</li>
       })}
     </ol>
   )
@@ -382,7 +390,7 @@ export default function GlossaryPage() {
                   {open.owner_tenant_id && open.owner_tenant_id !== self?.tenant_id && ` · written in ${open.owner_tenant_id}`}
                   {open.status.promoted_from && ` · proposed by ${groupName(open.status.promoted_from.group)}`}
                 </p>
-                <Path t={open} />
+                <Path t={open} nameOf={groupNamed} groups={open.owner_tenant_id === self?.tenant_id ? groups.map(g => g.id) : []} />
               </div>
               <div className="flex flex-wrap justify-end gap-1">{actions(open)}</div>
             </div>
