@@ -4,8 +4,8 @@ The use case of an object that belongs to one person. Every route is here, on th
 because an expense may be shared with a group of another tenant.
 
 1. **Somebody makes an expense.** It needs ``expenses.write``, the one permission expenses
-   have. It belongs to the group Porth has for that person alone, so only they see it. If they
-   leave, an administrator adds somebody else to that group, who then has every expense of theirs.
+   have. It belongs to them, the user, and to no group, so only they see it. Nobody else is
+   given their place: if they leave, what they shared stays with the groups that have it.
 2. **They share it with a group**: one an administrator of their tenant created for expenses, or
    one another tenant created and opened to others. They need not be in it. It waits there for
    that group's own approver group, and can wait for several at once. While it waits anywhere it
@@ -85,15 +85,14 @@ def for_reader(shown: dict, caller: Caller) -> dict:
 
 
 def for_owner(item: dict, held: list[dict], caller: Caller) -> dict:
-    """An expense as its owner has it, with the edits held for approval. ``yours`` is false on
-    a colleague's, which an administrator gave the caller. They are told why something was sent
-    back and not by whom: who approves for another tenant's group is that tenant's to say."""
+    """An expense as its owner has it, with the edits held for approval. They are told why
+    something was sent back and not by whom: who approves for another tenant's group is that
+    tenant's to say."""
     out = describe(item)
     said = {k: {**v, "by_user": None} for k in ("sent_back", "taken_out") if (v := out["status"][k])}
     shown = {k: v for k, v in out.items() if k not in ("sent_back", "taken_out")}
     return {**shown, "status": {**out["status"], **said},
             "returned": [{**r, "declined_by": None} for r in item.get("returned") or ()],
-            "yours": item.get("owner_group") in check.personal_groups(caller)[:1],
             "held": [{**s, "mine": author(s) == sc.hand_of(caller)} for s in held]}
 
 
@@ -138,8 +137,7 @@ def shared_expenses(ctx=Depends(context)) -> list[dict]:
 
 @router.get("/mine")
 def my_expenses(ctx=Depends(context)) -> list[dict]:
-    """The caller's own expenses, and those of a colleague whose group an administrator added
-    them to."""
+    """The caller's own expenses."""
     store, caller, _ = ctx
     return _newest([_as_has(store, i, caller) for i in store.mine(REPO, TYPE, caller)])
 
@@ -181,8 +179,8 @@ def create_expense(body: ExpenseBody, ctx=Depends(context)) -> dict:
         raise HTTPException(status_code=403, detail={"reason": decision.reason, "detail": decision.detail})
     item = {**body.model_dump(mode="json"), "object_id": sc.new_id(caller.tenant_id),
             "owner_tenant_id": caller.tenant_id, "owner_organization_id": caller.organization_id,
-            "owner_group": decision.group, "created_by": caller.user_id, "created_by_name": _named(d),
-            "created_at": sc.now(),
+            "owner_user_id": decision.user, "created_by": caller.user_id,
+            "created_by_name": _named(d), "created_at": sc.now(),
             "access_number": layout.build(object_access=layout.ALL_FLAGS & ~layout.flags("take-up"))}
     item["hands"] = sc.hands(item, "create", sc.hand_of(caller))
     try:

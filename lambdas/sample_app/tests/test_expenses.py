@@ -52,7 +52,7 @@ def who(apis, opened):  # noqa: F811
         approving = tuple(approves_entry(approver_token(REPOSITORY, "expense", "tenant-groups", g), a)
                           for g, a in into)
         groups = (*groups, *(a for _, a in into))
-        made = {g: "expenses" for g in groups if ":person:" not in g}
+        made = {g: "expenses" for g in groups}
         return apis(tenant, user, org=org, sharing=True, groups=groups, approving=approving,
                     perms=perms, group_for=made, **kw)
 
@@ -89,8 +89,7 @@ def _reason(response):
 def test_an_expense_is_its_makers_alone(who):
     oid = _make(who["ann"])
     mine = who["ann"].get("/shared/expenses/mine").json()
-    assert [(e["object_id"], e["owner_group"], e["yours"], e["amount"]) for e in mine] == [
-        (oid, "acme:person:ann", True, 4250)]
+    assert [(e["object_id"], e["owner_user_id"], e["amount"]) for e in mine] == [(oid, "ann", 4250)]
     # Nobody else in the tenant finds it or opens it, its administrator and Accounting included.
     admin = who["person"]("root", perms=("expenses.write", "expenses.appoint.tenant"))
     for other in (who["bob"], who["clerk"], who["manager"], who["auditor"], admin):
@@ -206,8 +205,8 @@ def test_where_an_expense_cannot_go(who, opened, monkeypatch):
         assert _reason(share(for_terms)) == (409, "group_of_another_repository"), for_terms
     # One deleted while she had the page open, or never there.
     assert _reason(share("acme:gone")) == (409, "no_such_group")
-    for not_a_group_to_share_into in ("acme:tenant", "acme:person:bob", "globex:person:gus", MANAGEMENT,
-                                      PARTNERS, "platform:app:sample-app:glossary-everyone"):
+    for not_a_group_to_share_into in ("acme:tenant", MANAGEMENT, PARTNERS,
+                                      "platform:app:sample-app:glossary-everyone"):
         assert share(not_a_group_to_share_into).status_code == 409, not_a_group_to_share_into
     for step in ("tenant", "organisation", "everyone"):
         assert _act(who["ann"], oid, "share", {"group": step}).status_code in (403, 409)
@@ -270,16 +269,26 @@ def test_people_are_not_named_to_another_tenant(who):
         assert expenses._named(d) == name
 
 
-def test_a_colleague_added_to_somebodys_group_has_what_was_theirs(who):
-    """What happens when somebody leaves: an administrator adds a person to their group."""
+def test_an_expense_has_one_owner_who_is_a_user(who, table):  # noqa: F811
+    """Richard, 1 January 2027: "have an owner, which is the user, but not have to create a
+    group for each owner". It is filed under her, and no group is named on it anywhere."""
     oid = _make(who["ann"])
-    bob = who["person"]("bob", "acme:person:ann")
-    own = _make(bob, title="Taxi")
-    assert {e["object_id"]: e["yours"] for e in bob.get("/shared/expenses/mine").json()} == {oid: False, own: True}
-    assert bob.put(f"/shared/expenses/{oid}", json={**LUNCH, "notes": "Bob"}).status_code == 200
-    _act(bob, oid, "share", INTO_ACCOUNTING)
-    assert _desk(who["manager"]) == [("proposal", ACCOUNTING, "Lunch")]
-    assert _ids(who["ann"], "/mine") == [oid]  # not the other way round
+    [row] = [i for i in table.scan()["Items"] if i["sk"] == sc.OBJECT]
+    assert row["gpk"] == "ENV#e-test#TENANT#acme#USER#ann" and "owner_group" not in row
+    store = sc.SharedContentStore(table, "e-test")
+    item = store.get("expenses", "expense", oid)
+    with pytest.raises(ValueError, match="one owner"):
+        store.put("expenses", "expense", {**item, "owner_group": ACCOUNTING},
+                  expect=int(item["access_number"]))
+
+
+def test_what_somebody_shared_outlasts_them(who):
+    """She has left. Accounting still reads what it has; nobody takes her place on the rest."""
+    shared, kept = _make(who["ann"]), _make(who["ann"], title="Taxi")
+    _act(who["ann"], shared, "share", INTO_ACCOUNTING), _act(who["manager"], shared, "approve", INTO_ACCOUNTING)
+    admin = who["person"]("root", ACCOUNTING, perms=("expenses.write", "expenses.appoint.tenant"))
+    assert _ids(admin) == [shared] and admin.get(f"/shared/expenses/{kept}").status_code == 404
+    assert admin.put(f"/shared/expenses/{shared}", json=LUNCH).status_code == 403
 
 
 def test_nobody_approves_their_own(who):

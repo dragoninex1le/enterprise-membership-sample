@@ -27,9 +27,6 @@
 //   approver        made here to approve what comes into other groups, and people are added
 //                   to it here. It owns nothing. When one is deleted, another approver group
 //                   approves in its place. Only a created or approver group is deleted here.
-//   personal        one for each person, with only them in it, which owns what is theirs
-//                   (PORTH-722). Nobody makes or deletes one. Somebody an admin adds to it has
-//                   everything of theirs, which is how it is looked after once they leave.
 // Opening any group lists the people in it: a created group's members, everyone in the
 // tenant for the whole tenant, and everyone in each of its tenants for an auto-populated one.
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -53,7 +50,6 @@ const KIND_LABEL: Record<GroupKind, string> = {
   tenant: 'Implied',
   graveyard: 'Graveyard',
   application: 'Auto-populated',
-  personal: 'Personal',
 }
 
 const KIND_COLOUR: Record<GroupKind, string> = {
@@ -62,11 +58,10 @@ const KIND_COLOUR: Record<GroupKind, string> = {
   tenant: 'bg-gray-100 text-gray-600',
   graveyard: 'bg-gray-100 text-gray-600',
   application: 'bg-emerald-100 text-emerald-700',
-  personal: 'bg-sky-100 text-sky-700',
 }
 
 /** The list's order: the widest first, then those people are added to. */
-const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'approver', 'graveyard', 'personal']
+const KIND_ORDER: GroupKind[] = ['application', 'tenant', 'created', 'approver', 'graveyard']
 
 const KIND_MEANS: Record<GroupKind, string> = {
   created: 'It can own its feature\'s items, and items can be shared with it once its approver '
@@ -79,9 +74,6 @@ const KIND_MEANS: Record<GroupKind, string> = {
   application: 'The app made it and fills it. Everyone in the tenants below is in it, people '
     + 'who join them later included, and reads what is shared into it. Nobody edits it here. '
     + 'It approves nothing and owns nothing.',
-  personal: 'It owns what belongs to this one person, such as their expenses. Anyone you add has '
-    + 'all of it: they can read it, change it and share it. Add somebody to look after it once '
-    + 'the person has left.',
 }
 /** A group for a feature whose items belong to people owns none of them. */
 const ONLY_SHARED_WITH = 'Its feature\'s items are shared with it, each once its approver group says yes, '
@@ -100,7 +92,7 @@ const isMade = (kind: GroupKind) => MADE_KINDS.some(m => m.kind === kind)
 interface Member { id: string; tenantId: string; user?: User }
 
 /** Only these have members stored; the whole tenant follows from a person's tenant. */
-const hasMembers = (kind: GroupKind) => isMade(kind) || kind === 'graveyard' || kind === 'personal'
+const hasMembers = (kind: GroupKind) => isMade(kind) || kind === 'graveyard'
 
 function nameOf(u: User): string {
   return u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email
@@ -254,8 +246,7 @@ export default function GroupsPage() {
   const byId = useMemo(() => Object.fromEntries(groups.map(g => [g.id, g])), [groups])
   const membersOf = useCallback((groupId: string): Member[] => {
     if (!isPlatform) {
-      // A person is in their own group because it is theirs; only others are added to it.
-      return people.filter(u => u.id === byId[groupId]?.person_id || memberships[u.id]?.groups.includes(groupId))
+      return people.filter(u => memberships[u.id]?.groups.includes(groupId))
         .map(u => ({ id: u.id, tenantId, user: u }))
     }
     const own = Object.fromEntries(people.map(u => [u.id, u]))
@@ -263,7 +254,7 @@ export default function GroupsPage() {
     return Object.entries(rosters[groupId] ?? {})
       .map(([id, home]) => ({ id, tenantId: home, user: own[id] ?? outsiders[id] }))
       .sort((a, b) => label(a).localeCompare(label(b)))
-  }, [isPlatform, people, memberships, rosters, outsiders, tenantId, byId])
+  }, [isPlatform, people, memberships, rosters, outsiders, tenantId])
   // The whole tenant with no feature named: a choice below, not a group of its own. An item
   // given to it goes to its feature's.
   const wholeTenant = groups.find(g => g.kind === 'tenant' && !g.repository_id)
@@ -271,8 +262,6 @@ export default function GroupsPage() {
     () => groups.filter(g => g.kind !== 'tenant' || g.repository_id)
       .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)), [groups])
   const open = openId ? byId[openId] : undefined
-  /** Whether the open group takes people of any tenant: a platform group, but not a person's own. */
-  const fromAnyTenant = isPlatform && open?.kind !== 'personal'
   /** The open auto-populated group's tenants, each with everyone in it. */
   const inTenants = open?.kind !== 'application' ? undefined : holds[open.id]?.map(id => ({
     id,
@@ -384,7 +373,7 @@ export default function GroupsPage() {
 
   const addMember = () => act(async () => {
     if (!open || !pick) return
-    const outsider = fromAnyTenant && from.tenant !== tenantId ? candidates?.find(u => u.id === pick) : undefined
+    const outsider = isPlatform && from.tenant !== tenantId ? candidates?.find(u => u.id === pick) : undefined
     await groupsApi.addMember(tenantId, open.id, pick, outsider?.tenant_id)
     if (outsider) {
       setOutsiders(o => ({ ...o, [outsider.id]: outsider }))
@@ -448,7 +437,7 @@ export default function GroupsPage() {
   /** Who can be added to the open group: the picker's tenant for a platform group. */
   const addable = (g: Group) => {
     const already = new Set(membersOf(g.id).map(m => m.id))
-    return (fromAnyTenant ? candidates ?? [] : people).filter(u => u.status === 'active' && !already.has(u.id))
+    return (isPlatform ? candidates ?? [] : people).filter(u => u.status === 'active' && !already.has(u.id))
   }
 
   if (!self) return null
@@ -477,8 +466,6 @@ export default function GroupsPage() {
         <dd>Made here, to own a feature's items or have them shared with it. You add the people, and you can delete it.</dd>
         <dt className="font-medium text-gray-700">Approver</dt>
         <dd>Made here, to approve what comes into a feature's groups. You add the people, and you can delete it.</dd>
-        <dt className="font-medium text-gray-700">Personal</dt>
-        <dd>One for each person, which owns what is theirs alone, such as their expenses.</dd>
       </dl>
 
       {error && (
@@ -555,7 +542,7 @@ export default function GroupsPage() {
                             {inGroups.map(g => (
                               <button key={g.id} onClick={() => openGroup(g)}
                                 className="px-2 py-0.5 rounded-full text-xs bg-indigo-50 text-indigo-700 hover:bg-indigo-100">
-                                {g.kind === 'personal' ? `${g.name}'s own` : g.name}
+                                {g.name}
                               </button>
                             ))}
                           </div>
@@ -721,22 +708,22 @@ export default function GroupsPage() {
                         <div className="min-w-0">
                           <div className="text-sm text-gray-900 truncate">{m.user ? nameOf(m.user) : m.id}</div>
                           <div className="text-xs text-gray-400 truncate">
-                            {m.user?.email}{m.id === open.person_id && <span className="ml-2 text-sky-700">whose it is</span>}
+                            {m.user?.email}
                             {memberships[m.id] && [memberships[m.id].default_group_id, ...Object.values(memberships[m.id].default_groups)].includes(open.id) && <span className="ml-2 text-indigo-600">default</span>}
                           </div>
-                          {fromAnyTenant && (
+                          {isPlatform && (
                             <div className="text-xs text-gray-500 truncate">
                               {m.tenantId === tenantId ? 'Platform tenant' : tenantNames[m.tenantId] ?? m.tenantId}
                             </div>
                           )}
                         </div>
-                        {m.id !== open.person_id && <button onClick={() => void removeMember(m)} disabled={busy}
-                          className="text-xs text-red-600 hover:underline disabled:opacity-50">Remove</button>}
+                        <button onClick={() => void removeMember(m)} disabled={busy}
+                          className="text-xs text-red-600 hover:underline disabled:opacity-50">Remove</button>
                       </li>
                     ))}
                   </ul>
                 )}
-                {fromAnyTenant && (
+                {isPlatform && (
                   <div className="mt-4 space-y-2">
                     <TenantPicker orgs={orgs} value={from} onChange={setFrom}
                       className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm" />
@@ -744,14 +731,14 @@ export default function GroupsPage() {
                 )}
                 <div className="flex gap-2 mt-3">
                   <select aria-label="Person to add" value={pick} onChange={e => setPick(e.target.value)}
-                    disabled={fromAnyTenant && !from.tenant}
+                    disabled={isPlatform && !from.tenant}
                     className="flex-1 min-w-0 border border-gray-300 rounded-lg px-2 py-1.5 text-sm">
                     <option value="">Add a person…</option>
                     {addable(open).map(u => <option key={u.id} value={u.id}>{nameOf(u)} ({u.email})</option>)}
                   </select>
                   <button onClick={() => void addMember()} disabled={busy || !pick} className={secondary}>Add</button>
                 </div>
-                {(fromAnyTenant ? candidates?.length === 0 : people.length === 0) && (
+                {(isPlatform ? candidates?.length === 0 : people.length === 0) && (
                   <p className="text-xs text-gray-400 mt-2">People appear here once they have signed in.</p>
                 )}
               </div>

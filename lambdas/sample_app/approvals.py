@@ -242,7 +242,7 @@ class Approvals:
         feature = ((found.repository_id or sc.repository("glossary").id) if found
                    else caller.repository_of(group_id))
         share = moves.share_with_group(
-            self.declared(), owner, item["owner_group"], group_id, repository=self.repository(),
+            self.declared(), owner, item.get("owner_group"), group_id, repository=self.repository(),
             for_repository=feature, open_to_tenants=found is not None)
         return share, ({group_id: {"name": found.name,
                                    "tenant_name": found.tenant_name or found.tenant_id}}

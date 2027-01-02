@@ -6,9 +6,9 @@ Three repositories, declared in deploy/sample-app/permissions.json:
   may take up a copy when the owner allows.
 * **glossary** (PORTH-779): one shared root every tenant reads. A term approved at the last
   step joins it.
-* **expenses** (PORTH-722): each person's own. An expense belongs to whoever made it, through
-  the group Porth has for them alone, and only they see it until they share it with a group:
-  one their tenant created, or one another tenant created and opened. It has no steps.
+* **expenses** (PORTH-722): each person's own. An expense belongs to the user who made it
+  (``owner_user_id``, and no owner group), and only they see it until they share it with a
+  group: one their tenant created, or one another tenant created and opened. It has no steps.
 
 In the first two, a new object is owned by its writer's default group in that repository (its
 whole-tenant group unless an administrator set another; PORTH-789) and is proposed step by
@@ -61,9 +61,10 @@ tenant's objects and nothing else. Object ids carry their owner (``{owner}:{uuid
 Four indexes:
 
 * ``by-group`` (``gpk``/``gsk``): ``ENV#{env}#TENANT#{tenant}#OWNER#{group}`` on an object
-  row answers "everything my groups own"; ``…#GROUP#{group}`` on a live group row answers
+  row answers "everything my groups own", and ``…#USER#{user}`` on one that belongs to a user
+  "everything of mine"; ``…#GROUP#{group}`` on a live group row answers
   "everything shared with my group", under the group's own tenant, which for an expense may
-  not be the owner's. Both begin with the tenant, so the tenant role is
+  not be the owner's. All begin with the tenant, so the tenant role is
   fenced on the index as on the table. ``{group}`` is ``{tenant}:tenant`` for the whole
   tenant's, in either repository.
 * ``by-audience`` (``apk``/``ask``): the widest step an object is shared through, from its
@@ -266,6 +267,10 @@ class SharedContentStore:
             group_id = groups.whole_tenant(tenant_id)
         return f"ENV#{self.env}#TENANT#{tenant_id}#OWNER#{group_id}"
 
+    def user_key(self, tenant_id: str, user_id: str) -> str:
+        """Where the objects that belong to a user are filed."""
+        return f"ENV#{self.env}#TENANT#{tenant_id}#USER#{user_id}"
+
     def shared_key(self, tenant_id: str, group_id: str) -> str:
         return f"ENV#{self.env}#TENANT#{tenant_id}#GROUP#{group_id}"
 
@@ -334,7 +339,8 @@ class SharedContentStore:
     def put(self, repo: str, object_type: str, item: dict, *, expect: int | None,
             share: moves.GroupShare | None = None, unshare: str | None = None) -> dict:
         """Write the object row. *item* carries object_id, owner_tenant_id,
-        owner_organization_id, owner_group, access_number and the content fields.
+        owner_organization_id, owner_group (or owner_user_id, for an object that belongs to a
+        user), access_number and the content fields.
 
         *share* shares the object with a group an administrator created, or replaces that share
         (PORTH-772): a waiting one is on that group's desk and gives nothing. *unshare* is
@@ -350,7 +356,9 @@ class SharedContentStore:
             raise ValueError("an object's id and its owner disagree")
         number = int(item["access_number"])
         layout.check_version(number)
-        group = owner_group(repo, item.get("owner_group"), owner)
+        group, user = owner_group(repo, item.get("owner_group"), owner), item.get("owner_user_id")
+        if group and user:
+            raise ValueError("an object has one owner: a group or a user")
         before = shares_of(item)
         shares = {g: s for g, s in before.items() if g != unshare}
         if share:
@@ -368,8 +376,8 @@ class SharedContentStore:
             "object_type": object_type,
             "updated_at": now(),
         }
-        if owner is not None and group:
-            row["gpk"] = self.owner_key(owner, group)
+        if owner is not None and (group or user):
+            row["gpk"] = self.user_key(owner, user) if user else self.owner_key(owner, group)
             row["gsk"] = f"{repo}#{object_type}#{object_id}"
         if owner is not None:
             row["tpk"], row["tsk"] = self.tenant_key(owner), f"{repo}#{object_type}#{object_id}"
@@ -579,21 +587,27 @@ class SharedContentStore:
         return mine
 
     def mine(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
-        """Everything the caller's groups own, once each. What belongs to a person is their
-        own group's, and that of each colleague an administrator added them to."""
-        owners = (check.personal_groups(caller) if declared(repo, object_type).owner == "person"
-                  else self.my_groups(caller))
+        """Everything the caller owns, once each: what belongs to them, for a type owned by a
+        person, and otherwise what their groups own."""
+        if declared(repo, object_type).owner == "person":
+            if not caller.porth_user:
+                return []
+            return [_object(i) for i in self._query(
+                GROUP_INDEX, "gpk", self.user_key(caller.tenant_id, caller.porth_user),
+                ("gsk", f"{repo}#{object_type}#"))]
         found: dict[str, dict] = {}
-        for group_id in owners:
+        for group_id in self.my_groups(caller):
             for item in self.owned_by(repo, object_type, caller.tenant_id, group_id):
                 found.setdefault(item["object_id"], item)
         return list(found.values())
 
     def owns(self, caller: Caller, item: dict) -> bool:
-        """Whether one of the caller's groups owns *item*, an object as the store gives it."""
+        """Whether *item*, an object as the store gives it, is the caller's: it belongs to them,
+        or one of their groups owns it."""
+        if item.get("owner_user_id"):
+            return (item["owner_tenant_id"], item["owner_user_id"]) == (caller.tenant_id, caller.porth_user)
         return item.get("owner_group") in {
-            *(owner_group(item["repository"], g, caller.tenant_id) for g in self.my_groups(caller)),
-            *check.personal_groups(caller)}
+            owner_group(item["repository"], g, caller.tenant_id) for g in self.my_groups(caller)}
 
     def shared_with_caller(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
         """Every object shared with a group the caller is in, once each: what the audience
@@ -644,6 +658,7 @@ def facts_of(item: dict) -> ObjectFacts:
         owner_tenant_id=item.get("owner_tenant_id"),
         owner_organization_id=item.get("owner_organization_id"),
         owner_group=item.get("owner_group"),
+        owner_user_id=item.get("owner_user_id"),
         group_rows={g: int(shares_of(item)[g]["rights"]) for g in groups_with(item)},
         pending_rows=frozenset(groups_with(item, waiting=True)),
     )

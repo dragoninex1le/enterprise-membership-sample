@@ -73,7 +73,7 @@ class Target:
         return self.store.ids.setdefault(object_id, f"{owner or sc.ROOT}:{object_id}")
 
     def put(self, repository, object_type, object_id, *, owner_tenant_id, owner_organization_id,
-            owner_group, access_number):
+            owner_group, access_number, owner_user_id=None):
         real = self._real(object_id, owner_tenant_id)
         if layout.read(access_number, layout.VERSION.name) != layout.LAYOUT_VERSION:
             # A row an older layout left behind. The store never writes one, so it is
@@ -87,6 +87,7 @@ class Target:
         self.store.inner.put(repository, object_type, {
             "object_id": real, "owner_tenant_id": owner_tenant_id,
             "owner_organization_id": owner_organization_id, "owner_group": owner_group,
+            "owner_user_id": owner_user_id,
             "access_number": access_number, "group_shares": sc.shares_of(before or {}),
             "updated_at": (before or {}).get("updated_at")},
             expect=None if before is None else int(before["access_number"]))
@@ -880,7 +881,7 @@ def test_a_writer_in_no_group_writes_for_the_whole_tenant(apis):
     assert term["owner_group"] == ACME_GLOSSARY
     me = loner.get("/shared/glossary/me").json()
     assert me["default_group"] == ACME_GLOSSARY
-    assert [g for g in me["groups"] if g.startswith("acme:")] == ["acme:person:u7", ACME_GLOSSARY]
+    assert [g for g in me["groups"] if g.startswith("acme:")] == [ACME_GLOSSARY]
     # Another user of the tenant is in the whole-tenant group too, so edits it.
     other = apis("acme", "u8", sharing=True)
     assert other.put(f"/shared/glossary/{term['object_id']}", json={"title": "Accrual",

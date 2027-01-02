@@ -76,7 +76,9 @@ fastapi==0.111.0
 #           share into has an approver group of its own.
 #   0.1.20  the release Porth 0.5.23 ships (PORTH-722): an object can belong to one person,
 #           and be shared with a group another tenant opened.
-porth-common==0.1.20
+#   0.1.21  the release Porth 0.5.24 ships (PORTH-722): an object that belongs to one person
+#           names them. Nobody has a group of their own any more.
+porth-common==0.1.21
 # porth-common reads settings through estyn-settings, which it imports lazily and
 # does not require. CodeArtifact's estyn-platform-py, like shopify_app's.
 estyn-settings==0.1.0

@@ -33,13 +33,12 @@ export interface ExpenseEdit extends ExpenseBody {
 export interface Expense extends ExpenseBody {
   object_id: string
   owner_tenant_id: string
-  owner_group: string
+  /** The user it belongs to. No group owns an expense. */
+  owner_user_id: string
   created_by: string
   created_by_name?: string
   status: Status
-  /** False on a colleague's, whose own group an admin added the reader to. Only on the
-   * owner's side, as are the edits waiting for approval and those sent back. */
-  yours?: boolean
+  /** The edits waiting for approval, and those sent back: on the owner's side only. */
   held?: ExpenseEdit[]
   returned?: (ExpenseEdit & { reason?: string })[]
 }

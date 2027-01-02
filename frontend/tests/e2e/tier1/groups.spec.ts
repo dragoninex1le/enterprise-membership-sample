@@ -251,29 +251,18 @@ test('a group made before groups had a feature is given one', async ({ page }) =
   await expect(page.getByText(/^Not offered until you choose which feature/)).toContainText('Groups: Both.')
 })
 
-test('a group for expenses can be opened to other tenants, and each person has a group of their own', async ({ page }) => {
+test('a group for expenses can be opened to other tenants, and nobody has a group of their own', async ({ page }) => {
   const FOR_EXPENSES = { repository_id: 'sample-app:expenses' }
   const accounting = { ...group('acme:accounting', 'Accounting', 'created', FOR_EXPENSES), tenant_id: 'acme', open_to_tenants: false }
-  const own = (id: string, name: string) => group(`acme:person:${id}`, name, 'personal', { tenant_id: 'acme', person_id: id })
   const sent = await mockPorth(page, { tenant: 'acme', tributaries: [], approvers: [],
-    groups: [...wholeTenant('acme'), accounting, group('acme:sales', 'Sales team', 'created', FOR_GLOSSARY), own('ann', 'Ann Lee'), own('bob', 'Bob Day')] })
+    groups: [...wholeTenant('acme'), accounting, group('acme:sales', 'Sales team', 'created', FOR_GLOSSARY)] })
   await page.route(/\/users\/organization\//, route => json(route, [person('ann', 'Ann Lee', 'acme'), person('bob', 'Bob Day', 'acme')]))
-  let bobs: string[] = []
-  await page.route(/\/groups\/acme\/users\//, route => {
-    const id = new URL(route.request().url()).pathname.split('/users/')[1]
-    return json(route, { tenant_id: 'acme', user_id: id, groups: id === 'bob' ? bobs : [], default_group_id: 'acme:tenant', default_groups: {} })
-  })
-  await page.route(/\/groups\/acme\/[^/]+\/members\//, route => {
-    sent.push([route.request().method(), decodeURIComponent(new URL(route.request().url()).pathname.split('/groups/')[1])])
-    bobs = ['acme:person:ann']
-    return json(route, {})
-  })
   await page.goto('/admin/tenant/groups')
 
   const row = (id: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: id, exact: true }) })
-  await expect(row('acme:person:ann')).toContainText('Personal')
-  await expect(row('acme:person:ann')).toContainText('1 person')
   await expect(row('acme:accounting')).toContainText('Expenses')
+  await expect(page.getByText('Ann Lee', { exact: true })).toHaveCount(1) // among the people, not the groups
+  await expect(page.getByText('Personal', { exact: true })).toHaveCount(0)
   // Nobody's new expenses go to a group, so there is no default to choose.
   await expect(page.getByRole('columnheader', { name: /^New/ })).toHaveText(['New terms go to', 'New templates go to'])
 
@@ -288,18 +277,7 @@ test('a group for expenses can be opened to other tenants, and each person has a
   // No other feature's items go to another tenant's group.
   await row('acme:sales').click()
   await expect(open).toHaveCount(0)
-
-  // Ann's own group: hers, never taken away from her or deleted; a colleague can be added.
-  await row('acme:person:ann').click()
-  const panel = page.locator('.fixed').filter({ hasText: 'acme:person:ann' })
-  await expect(panel).toContainText('whose it is')
-  await expect(panel.getByRole('button', { name: /Remove|Delete|Rename/ })).toHaveCount(0)
-  await panel.getByLabel('Person to add').selectOption('bob')
-  await panel.getByRole('button', { name: 'Add' }).click()
-  await expect(panel.getByRole('button', { name: 'Remove' })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: "Ann Lee's own" })).toBeVisible()
-  expect(sent).toEqual([['changed', 'acme:accounting', { open_to_tenants: true }], ['changed', 'acme:accounting', { open_to_tenants: false }],
-    ['PUT', 'acme/acme:person:ann/members/bob']])
+  expect(sent).toEqual([['changed', 'acme:accounting', { open_to_tenants: true }], ['changed', 'acme:accounting', { open_to_tenants: false }]])
 })
 
 test('opening a group lists the people in it', async ({ page }) => {

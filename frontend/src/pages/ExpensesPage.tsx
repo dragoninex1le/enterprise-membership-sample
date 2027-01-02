@@ -175,7 +175,7 @@ export default function ExpensesPage() {
       <tr key={e.object_id}>
         <td className="py-2 pr-3">
           <p className="font-medium text-gray-900">{e.title}</p>
-          <p className="text-xs text-gray-500">{day(e.spent_on)} · {e.category}{e.yours === false && ` · ${maker(e)}'s`}</p>
+          <p className="text-xs text-gray-500">{day(e.spent_on)} · {e.category}</p>
           {e.notes && <p className="whitespace-pre-wrap text-xs text-gray-500">{e.notes}</p>}
         </td>
         <td className="whitespace-nowrap py-2 pr-3">{money(e)}</td>

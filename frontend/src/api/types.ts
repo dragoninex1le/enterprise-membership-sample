@@ -276,9 +276,8 @@ export interface ClaimMappingConfig {
 // deleted group's successor name, and stands for whichever repository an item is in. An application's group
 // (PORTH-789) holds whole tenants: the application makes it and keeps it, and objects are
 // shared into it. It owns nothing and approves nothing; EMS's are in lib/tenantGroups.ts.
-// A personal group (`{tenant}:person:{user}`; PORTH-722) is one person's own, and what
-// belongs to that person is its. Nobody makes one; an admin may add others to it.
-export type GroupKind = 'created' | 'approver' | 'tenant' | 'personal' | 'graveyard' | 'application'
+// What belongs to one person, an expense, names that user as its owner: no group is theirs alone.
+export type GroupKind = 'created' | 'approver' | 'tenant' | 'graveyard' | 'application'
 export interface Group {
   id: string; tenant_id: string; name: string; kind: GroupKind; built_in: boolean
   created_at?: string | null; updated_at?: string | null
@@ -293,8 +292,6 @@ export interface Group {
   repository_id?: string | null
   /** On a created group: people in other tenants may share into it, as its approver allows. */
   open_to_tenants?: boolean
-  /** On a personal group: whose it is. */
-  person_id?: string | null
 }
 /** A group items can be shared into, as somebody sharing one sees it: their own tenant's, or
  * one another tenant opened, whose tenant is then named. */

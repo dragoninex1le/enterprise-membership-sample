@@ -337,11 +337,12 @@ jobs:
           # and each repository names its whole-tenant group (`whole_tenant`), which 0.5.19
           # reads. An older Porth would refuse the repositories, one before 0.5.21 has no
           # groups for one feature, which the Groups page makes and the Approver groups page offers,
-          # one before 0.5.22 has no approver group for each group an admin made, and one
-          # before 0.5.23 refuses an object type that belongs to a person (expenses).
+          # one before 0.5.22 has no approver group for each group an admin made, one before
+          # 0.5.23 refuses an object type that belongs to a person (expenses), and one before
+          # 0.5.24 still lists a group for each person.
           INSTALLED=$(scripts/installed-porth-version.sh "$PORTH_STACK_NAME")
-          if ! scripts/porth-version-at-least.sh 0.5.23 "$INSTALLED"; then
-            echo "::error::Porth $INSTALLED is installed and this needs 0.5.23 or later. Run porth-install.yml first."
+          if ! scripts/porth-version-at-least.sh 0.5.24 "$INSTALLED"; then
+            echo "::error::Porth $INSTALLED is installed and this needs 0.5.24 or later. Run porth-install.yml first."
             exit 1
           fi
           echo "✅ Porth $INSTALLED"
