@@ -1,6 +1,6 @@
 import { sampleApiClient } from './sampleApp'
 import { sharingApiClient } from './shared'
-import type { Desk, Place, Status, Where } from './glossary'
+import type { Desk, OnDesk, Place, Status, Where } from './glossary'
 
 // Invoice templates (Porth repositories, root-per-tenant; PORTH-780). The owner group's
 // side is on the sample app's API; readers and the approver groups are on the sharing API.
@@ -40,19 +40,14 @@ export interface Template extends TemplateBody {
   conditions: string[]
   take_up_allowed: boolean
   logo_url?: string | null
-  /** When it was last proposed, which an approval says. */
-  proposed_at?: string
   status: Status
   /** The owner group's own list: edits waiting for approval, and those sent back. */
   held?: TemplateEdit[]
   returned?: TemplateEdit[]
 }
 
-export interface TemplateDeskEntry {
-  kind: 'proposal' | 'change'
+export interface TemplateDeskEntry extends OnDesk {
   step: Where
-  scope: string
-  group: string
   template: Template
   suggestion?: TemplateEdit
 }

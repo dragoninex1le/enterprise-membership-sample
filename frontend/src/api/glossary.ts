@@ -99,8 +99,6 @@ export interface Term {
   history?: Revision[]
   status: TermStatus
   updated_at?: string
-  /** When it was last proposed. An approval says it, so one that changed since is not approved unread. */
-  proposed_at?: string
   my_suggestions?: Suggestion[]
   my_returned?: Suggestion[]
 }
@@ -120,12 +118,21 @@ export function takenOutOf(item: { owner_tenant_id: string | null; owner_organiz
   })
 }
 
-export interface DeskEntry {
+/** What any desk says of an entry, whatever the item is. */
+export interface OnDesk {
   kind: 'proposal' | 'change'
-  step: DeskStep
+  /** The group it is for, where the step is one of those. */
   scope: string
   /** The caller's approver group that decides it. */
   group: string
+  /** When it was proposed there. An approval says it, so one that changed since is not approved unread. */
+  proposed_at?: string
+  /** An edit to an item that also waits somewhere: it can be sent back, and accepted once that is decided. */
+  waits?: boolean
+}
+
+export interface DeskEntry extends OnDesk {
+  step: DeskStep
   term: Term
   suggestion?: Suggestion
 }

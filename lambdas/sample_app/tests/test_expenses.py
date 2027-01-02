@@ -7,34 +7,42 @@ the approver group that says what comes into it, and globex's auditors a group a
 made and opened."""
 from __future__ import annotations
 
+from collections import namedtuple
+
 import pytest
 
 from porth_common import app_groups
 from porth_common.models.approver_group import approver_token, approves_entry
 
 from sample_app import shared_content as sc
+from sample_app.sharing import expenses
 from sample_app.tests.test_shared_content import _deliver, apis, table  # noqa: F401  (fixtures)
 
 REPOSITORY = "sample-app:expenses"
 ACCOUNTING, MANAGEMENT = "acme:accounting", "acme:approver:management"
 AUDITORS, PARTNERS = "globex:auditors", "globex:approver:partners"
 INTO_ACCOUNTING, INTO_AUDITORS = ({"group": "tenant-groups", "to_group": g} for g in (ACCOUNTING, AUDITORS))
+Named = namedtuple("Named", "user_display_name user_email")
 LUNCH = {"title": "Lunch", "amount": 4250, "currency": "GBP", "spent_on": "2026-12-30", "category": "meals"}
+
+
+def _group(group_id, name, tenant_name="", repository_id=REPOSITORY):
+    return app_groups.ReceivingGroup(id=group_id, name=name, tenant_id=group_id.partition(":")[0],
+                                     tenant_name=tenant_name, repository_id=repository_id)
 
 
 @pytest.fixture
 def opened(monkeypatch):
-    """Which groups are open to other tenants, as Porth answers it; and what it was asked."""
-    there = {AUDITORS: app_groups.OpenGroup(id=AUDITORS, name="Auditors", tenant_id="globex",
-                                            tenant_name="Globex", repository_id=REPOSITORY)}
+    """The groups Porth knows, a tenant's own and those open to others; and what it was asked."""
+    there = {AUDITORS: _group(AUDITORS, "Auditors", "Globex"), ACCOUNTING: _group(ACCOUNTING, "Accounting")}
     there["asked"] = []
 
-    def open_group(group_id, *, environment, function_name, client=None):
-        there["asked"].append((group_id, environment, function_name))
+    def receiving_group(group_id, *, tenant_id, environment, function_name, client=None):
+        there["asked"].append((group_id, tenant_id, environment, function_name))
         return there.get(group_id)
 
     monkeypatch.setenv("PORTH_APP_GROUPS_FUNCTION", "porth-dev-app-groups")
-    monkeypatch.setattr(app_groups, "open_group", open_group)
+    monkeypatch.setattr(app_groups, "receiving_group", receiving_group)
     return there
 
 
@@ -163,7 +171,7 @@ def test_shared_with_a_group_another_tenant_opened(who, opened):
     oid = _make(who["ann"])
     shared = _act(who["ann"], oid, "share", INTO_AUDITORS)
     assert shared.status_code == 200, shared.text
-    assert opened["asked"] == [(AUDITORS, "e-test", "porth-dev-app-groups")]
+    assert opened["asked"] == [(AUDITORS, "acme", "e-test", "porth-dev-app-groups")]
     assert shared.json()["status"]["groups"] == [
         {"group_id": AUDITORS, "waiting": True, "name": "Auditors", "tenant_name": "Globex"}]
     # Its own approver group decides, not her tenant's.
@@ -190,9 +198,14 @@ def test_where_an_expense_cannot_go(who, opened, monkeypatch):
     oid = _make(who["ann"])
     share = lambda group: _act(who["ann"], oid, "share", {"group": "tenant-groups", "to_group": group})  # noqa: E731
     assert _reason(share("globex:board")) == (409, "group_not_open")
-    opened["initech:sales"] = app_groups.OpenGroup(id="initech:sales", name="Sales", tenant_id="initech",
-                                                   tenant_name="Initech", repository_id="sample-app:glossary")
-    assert _reason(share("initech:sales")) == (409, "group_of_another_repository")
+    # Porth says what a group is for, hers or not: she isn't in it, so her session doesn't.
+    opened["initech:sales"] = _group("initech:sales", "Sales", "Initech", "sample-app:glossary")
+    opened["acme:shops"] = _group("acme:shops", "Shops", repository_id="sample-app:glossary")
+    opened["acme:old"] = _group("acme:old", "Made before groups had a feature", repository_id=None)
+    for for_terms in ("initech:sales", "acme:shops", "acme:old"):
+        assert _reason(share(for_terms)) == (409, "group_of_another_repository"), for_terms
+    # One deleted while she had the page open, or never there.
+    assert _reason(share("acme:gone")) == (409, "no_such_group")
     for not_a_group_to_share_into in ("acme:tenant", "acme:person:bob", "globex:person:gus", MANAGEMENT,
                                       PARTNERS, "platform:app:sample-app:glossary-everyone"):
         assert share(not_a_group_to_share_into).status_code == 409, not_a_group_to_share_into
@@ -204,11 +217,57 @@ def test_where_an_expense_cannot_go(who, opened, monkeypatch):
     def unreachable(*_, **__):
         raise app_groups.AppGroupsError("unavailable", "no answer")
 
-    monkeypatch.setattr(app_groups, "open_group", unreachable)
+    monkeypatch.setattr(app_groups, "receiving_group", unreachable)
     other = _make(who["ann"], title="Taxi")
-    assert _reason(_act(who["ann"], other, "share", INTO_AUDITORS)) == (503, "porth_unavailable")
-    # A term or a template still goes to no other tenant's group, and Porth is not asked.
-    assert sc.declared("glossary", "term").tributary("tenant-groups").other_tenants is False
+    for into in (INTO_AUDITORS, INTO_ACCOUNTING):
+        assert _reason(_act(who["ann"], other, "share", into)) == (503, "porth_unavailable")
+
+
+def test_a_term_is_proposed_without_asking_porth(apis, opened):  # noqa: F811
+    """Whoever proposes one is in the group, so the session says what it is for; and it goes to
+    no other tenant's."""
+    writer = apis("acme", "ann", sharing=True, groups=("acme:shops",), group_for={"acme:shops": "glossary"},
+                  perms=("glossary.write",))
+    made = writer.post("/shared/glossary", json={"title": "Accrual", "body": "x"})
+    assert made.status_code == 201, made.text
+    at = f"/shared/glossary/{made.json()['object_id']}/share"
+    assert _reason(writer.post(at, json=INTO_AUDITORS)) == (409, "group_outside_tenant")
+    shared = writer.post(at, json={"group": "tenant-groups", "to_group": "acme:shops"})
+    assert shared.status_code == 200, shared.text
+    assert opened["asked"] == []
+
+
+def test_an_edit_that_lands_while_it_is_being_shared_is_kept(who, opened, monkeypatch):
+    """Sharing asks Porth between reading the expense and writing it."""
+    oid, answer = _make(who["ann"]), app_groups.receiving_group
+
+    def meanwhile(*args, **kw):
+        assert who["ann"].put(f"/shared/expenses/{oid}", json={**LUNCH, "amount": 9999}).status_code == 200
+        return answer(*args, **kw)
+
+    monkeypatch.setattr(app_groups, "receiving_group", meanwhile)
+    assert _reason(_act(who["ann"], oid, "share", INTO_ACCOUNTING)) == (409, "changed_meanwhile")
+    now = who["ann"].get(f"/shared/expenses/{oid}").json()
+    assert now["amount"] == 9999 and now["status"]["groups"] == []
+
+
+def test_people_are_not_named_to_another_tenant(who):
+    """Its readers and approvers see what the maker is called, never an address; the owner is
+    not told who sent it back."""
+    oid = _make(who["ann"])
+    _act(who["ann"], oid, "share", INTO_AUDITORS)
+    _act(who["partner"], oid, "decline", {**INTO_AUDITORS, "reason": "Too much"})
+    back = who["ann"].get(f"/shared/expenses/{oid}")
+    assert back.json()["status"]["sent_back"]["reason"] == "Too much" and "pat" not in back.text
+    _act(who["ann"], oid, "share", INTO_AUDITORS), _act(who["partner"], oid, "approve", INTO_AUDITORS)
+    who["ann"].put(f"/shared/expenses/{oid}", json={**LUNCH, "amount": 1})
+    [edit] = who["partner"].get("/shared/expenses/desk").json()
+    _act(who["partner"], oid, f"suggestions/{edit['suggestion']['id']}/reject", {"reason": "No"})
+    mine = who["ann"].get(f"/shared/expenses/{oid}")
+    assert mine.json()["returned"][0]["reason"] == "No" and "pat" not in mine.text
+    for d, name in ((Named("", "ann.lee@acme.test"), "ann.lee"), (Named("Ann Lee", "a@b.c"), "Ann Lee"),
+                    (Named("ann.lee@acme.test", ""), "ann.lee")):
+        assert expenses._named(d) == name
 
 
 def test_a_colleague_added_to_somebodys_group_has_what_was_theirs(who):

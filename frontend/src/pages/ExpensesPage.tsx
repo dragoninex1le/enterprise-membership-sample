@@ -6,7 +6,7 @@ import {
 } from '../api/expenses'
 import type { ShareableGroup } from '../api/types'
 import {
-  btn, Decide, groupName, InGroups, isWaiting, nameOfPlace, placeName, placeOf, reach, useGroupsToShareInto, WHILE_WAITING,
+  btn, Decide, groupName, InGroups, isWaiting, nameOfPlace, placeName, placeOf, reach, thenReload, useGroupsToShareInto, WHILE_WAITING,
 } from '../components/Approval'
 import { usePorthContext } from '../context/PorthContext'
 import { EXPENSES } from '../lib/tenantGroups'
@@ -44,7 +44,7 @@ const maker = (e: Expense) => e.created_by_name || e.created_by
 /** Where an expense stands, in words. */
 function standing(e: Expense, nameOf: (id: string) => string): string {
   const { read, waiting } = reach(e.status, nameOf)
-  const now = read.length ? `Read by ${read.join(', ')}` : `Private to ${e.yours === false ? maker(e) : 'you'}`
+  const now = read.length ? `Read by ${read.join(', ')}` : 'Not shared'
   return waiting.length ? `${now}; waiting for approval for ${waiting.join(', ')}` : now
 }
 
@@ -120,7 +120,7 @@ export default function ExpensesPage() {
 
   function act(p: Promise<unknown>) {
     setNotice(null)
-    p.then(load).catch(fail)
+    thenReload(p, load, fail)
   }
 
   function startEdit(e: Expense) {
@@ -161,8 +161,8 @@ export default function ExpensesPage() {
           </span>
         </p>
         <Details now={x} after={edit} />
-        <Decide yes={edit ? 'Accept' : 'Approve'} no="Send back"
-          onYes={() => act(edit ? expensesApi.accept(x.object_id, edit.id) : expensesApi.approve(x.object_id, to, x.proposed_at))}
+        <Decide yes={edit ? 'Accept' : 'Approve'} no="Send back" waits={e.waits}
+          onYes={() => act(edit ? expensesApi.accept(x.object_id, edit.id) : expensesApi.approve(x.object_id, to, e.proposed_at))}
           onNo={reason => act(edit ? expensesApi.reject(x.object_id, edit.id, reason) : expensesApi.decline(x.object_id, to, reason))} />
       </li>
     )

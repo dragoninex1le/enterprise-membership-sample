@@ -130,9 +130,16 @@ export function HandOver({ owner, groups, onHandOver }: {
   )
 }
 
-/** A yes, or a no with a reason the owner group (or whoever suggested it) reads. */
-export function Decide({ yes, no, onYes, onNo }: {
-  yes: string; no: string; onYes: () => void; onNo: (reason: string) => void
+/** Show what is there once *p* is done, and also when it was refused: somebody else may have
+ * decided first, and a page left as it was would only be refused again. */
+export function thenReload(p: Promise<unknown>, load: () => void, fail: (e: unknown) => void, after?: () => void) {
+  p.then(() => { after?.(); load() }, e => { load(); fail(e) })
+}
+
+/** A yes, or a no with a reason the owner group (or whoever suggested it) reads. *waits*: the
+ * yes has to wait until somebody else has decided. */
+export function Decide({ yes, no, waits, onYes, onNo }: {
+  yes: string; no: string; waits?: boolean; onYes: () => void; onNo: (reason: string) => void
 }) {
   const [reason, setReason] = useState('')
   const [asking, setAsking] = useState(false)
@@ -146,8 +153,9 @@ export function Decide({ yes, no, onYes, onNo }: {
     </div>
   ) : (
     <div className="mt-2 flex gap-2">
-      {yes && <button className={btn} onClick={onYes}>{yes}</button>}
+      {yes && <button className={btn} disabled={waits} onClick={onYes}>{yes}</button>}
       <button className={btn} onClick={() => setAsking(true)}>{no}…</button>
+      {waits && <span className="self-center text-xs text-gray-500">It is also waiting for another group, so this can't be accepted until they decide.</span>}
     </div>
   )
 }

@@ -235,7 +235,7 @@ def delete_template(object_id: str, director: SampleAppDirector = Depends(porth)
 def logo_upload(object_id: str, director: SampleAppDirector = Depends(porth)) -> dict:
     """A five-minute link to upload this template's logo, under the tenant's own prefix.
     An upload is live at once, so there is none while edits are held for approval or the
-    template waits for it."""
+    template waits for it. A link given just before it was proposed works until it runs out."""
     import os
 
     store, caller = _ctx(director)

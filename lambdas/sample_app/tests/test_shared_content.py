@@ -87,7 +87,8 @@ class Target:
         self.store.inner.put(repository, object_type, {
             "object_id": real, "owner_tenant_id": owner_tenant_id,
             "owner_organization_id": owner_organization_id, "owner_group": owner_group,
-            "access_number": access_number, "group_shares": sc.shares_of(before or {})},
+            "access_number": access_number, "group_shares": sc.shares_of(before or {}),
+            "updated_at": (before or {}).get("updated_at")},
             expect=None if before is None else int(before["access_number"]))
 
     def put_group_row(self, repository, object_type, object_id, group_id, rights, pending=False):
@@ -154,13 +155,13 @@ def test_a_write_decided_on_an_old_number_is_refused(table):
     number = layout.build(object_access=layout.ALL_FLAGS)
     item = {"object_id": "acme:t1", "owner_tenant_id": "acme", "owner_group": "acme:tenant",
             "access_number": number}
-    store.put("glossary", "term", item, expect=None)
+    first = store.put("glossary", "term", item, expect=None)
     with pytest.raises(sc.Changed):
         store.put("glossary", "term", item, expect=None)  # already there
     moved = layout.write(number, layout.PENDING.name, layout.wide("tenant"))
-    store.put("glossary", "term", {**item, "access_number": moved}, expect=number)
+    store.put("glossary", "term", {**first, "access_number": moved}, expect=number)
     with pytest.raises(sc.Changed):
-        store.put("glossary", "term", item, expect=number)  # someone moved it first
+        store.put("glossary", "term", first, expect=number)  # someone moved it first
     # So is one decided on the groups it was shared with then, and it writes nothing.
     read = store.get("glossary", "term", "acme:t1")
     share = GroupShare("acme:legal", layout.flags("view"))
@@ -1129,12 +1130,20 @@ class Feature:
         return [i["object_id"] for i in who[1].get(self.shared).json()]
 
     def proposed_at(self, who, oid):
-        return who[1].get(f"{self.shared}/{oid}").json()["proposed_at"]
+        """What the desk says an approver is reading there."""
+        [at] = [e["proposed_at"] for e in self.on_desk(who)
+                if e["kind"] == "proposal" and e[self.noun]["object_id"] == oid]
+        return at
+
+    def accept_waits(self, who):
+        return [e["waits"] for e in self.on_desk(who) if e["kind"] == "change"]
+
+    def on_desk(self, who):
+        found = who[1].get(f"{self.shared}/desk").json()
+        return found if self.is_terms else found["waiting"]
 
     def desk(self, who):
-        found = who[1].get(f"{self.shared}/desk").json()
-        return [(e["kind"], e["scope"], e.get("suggestion", {}).get("id"))
-                for e in (found if self.is_terms else found["waiting"])]
+        return [(e["kind"], e["scope"], e.get("suggestion", {}).get("id")) for e in self.on_desk(who)]
 
 
 @pytest.fixture(params=["glossary", "invoice-templates"])
@@ -1264,15 +1273,35 @@ def test_what_waits_for_approval_does_not_change(feature):
     stale = f.act(for_shops, oid, "approve", {**INTO_SHOPS, "seen": seen})
     assert stale.status_code == 409 and stale.json()["detail"]["reason"] == "changed_meanwhile"
     now = f.proposed_at(for_shops, oid)
+    # Proposed to another group since, it is still what they read.
+    f.owner_act(owner, oid, "share", INTO_AUDIT)
     assert f.act(for_shops, oid, "approve", {**INTO_SHOPS, "seen": now}).status_code == 200
+    assert f.act(for_audit, oid, "decline", INTO_AUDIT).status_code == 200
     # Nor does a held edit go in while it waits for another group; that group says yes, then it can.
     assert f.edit(owner, oid, "Third").status_code == 202
     f.owner_act(owner, oid, "share", INTO_AUDIT)
     [(_, _, edit)] = [e for e in f.desk(for_shops) if e[0] == "change"]
     accept = lambda: f.act(for_shops, oid, f"suggestions/{edit}/accept")  # noqa: E731
     assert accept().json()["detail"]["reason"] == "waiting_for_approval"
+    assert f.accept_waits(for_shops) == [True]  # and the desk says so first
     assert f.act(for_audit, oid, "approve", INTO_AUDIT).status_code == 200
+    assert f.accept_waits(for_shops) == [False]
     assert accept().status_code == 200 and f.text(owner, oid) == "Third"
+
+
+def test_a_write_never_undoes_one_it_did_not_see(feature, table):
+    """A write replaces the whole row, so an edit that lands while somebody shares the item
+    must not be put back. The access number is the same before and after it."""
+    f = feature
+    owner = f.person("u1", *BOTH)
+    oid = f.write(owner)
+    store = sc.SharedContentStore(table, "e-test")
+    repo = f.repository.partition(":")[2]
+    read = store.get(repo, f.type, oid)
+    assert f.edit(owner, oid, "Second").status_code == 200
+    with pytest.raises(sc.Changed):
+        store.put(repo, f.type, read, expect=int(read["access_number"]))
+    assert f.text(owner, oid) == "Second"
 
 
 def test_an_item_waits_for_every_group_it_is_proposed_to_in_any_order(feature, table):

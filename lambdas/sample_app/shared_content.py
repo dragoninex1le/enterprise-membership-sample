@@ -81,9 +81,11 @@ Four indexes:
   every object row a tenant owns. Read only by the repository events consumer, which
   rewrites a tenant's objects when it moves organisation (PORTH-774).
 
-Writes that change an object are conditional on the access number and the group shares the
-act was decided on (Porth's storage rule, PORTH-771): two approvers deciding at once leave
-one decision in effect, and the other gets :class:`Changed`. A share with a created group is
+Writes that change an object are conditional on the object being as the act was decided on it
+(Porth's storage rule, PORTH-771): its access number, and when it was last written, since a
+write replaces the whole row. Two approvers deciding at once leave one decision in effect, and
+an edit that lands while somebody shares the object is not undone; the other gets
+:class:`Changed`. A share with a created group is
 kept on the object row, which is what is checked; its ``GROUP#`` row is written with it, in
 one transaction, only so the indexes can find it.
 """
@@ -339,7 +341,7 @@ class SharedContentStore:
         such a group it is no longer shared with, nor proposed to.
 
         *expect* is the access number the act was decided on: the write lands only if
-        the row still holds it, and *item*'s group shares as they were read
+        the row still holds it and nobody has written it since *item* was read
         (:class:`Changed` otherwise). None writes a new object, and only if none is there
         yet."""
         object_id = item["object_id"]
@@ -376,8 +378,7 @@ class SharedContentStore:
         if audience:
             row["apk"], row["ask"] = audience, object_id
         condition = Attr("pk").not_exists() if expect is None else (
-            Attr("access_number").eq(int(expect))
-            & (Attr("group_shares").eq(before) if before else Attr("group_shares").not_exists()))
+            Attr("access_number").eq(int(expect)) & Attr("updated_at").eq(item["updated_at"]))
         written = {k: v for k, v in row.items() if v is not None}
         writes = [{"Put": {"Item": written, "ConditionExpression": condition}}]
         steps = declared(repo, object_type)
@@ -722,7 +723,7 @@ def describe(repo: str, object_type: str, item: dict) -> dict:
     enabled = layout.read(number, layout.OBJECT_ACCESS.name)
     return {
         **{k: v for k, v in item.items()
-           if k not in ("access_number", "group_shares", "outside_groups")},
+           if k not in ("access_number", "group_shares", "outside_groups", "proposals")},
         "shared": where["shared"],
         "waiting": where["pending"],
         "take_up_allowed": layout.has(enabled, layout.FLAG_TAKE_UP),
@@ -814,20 +815,22 @@ def refused(exc: Exception):
     return HTTPException(status_code=409, detail=detail)
 
 
-def open_group(environment: str, group_id: str):
-    """*group_id*, where it is another tenant's group that is open to others now (PORTH-722),
-    as Porth answers it; None for any other. Refused (503) when Porth could not be asked."""
+def receiving_group(environment: str, tenant_id: str, group_id: str):
+    """*group_id* as Porth answers it, where something of *tenant_id*'s can be shared into it
+    now (PORTH-722): one that tenant created, or another's that is open. None for any other.
+    Refused (503) when Porth could not be asked."""
     from fastapi import HTTPException
 
     from porth_common import app_groups
 
     try:
-        return app_groups.open_group(group_id, environment=environment,
-                                     function_name=os.environ["PORTH_APP_GROUPS_FUNCTION"])
+        return app_groups.receiving_group(
+            group_id, tenant_id=tenant_id, environment=environment,
+            function_name=os.environ["PORTH_APP_GROUPS_FUNCTION"])
     except app_groups.AppGroupsError as exc:
         raise HTTPException(status_code=503, detail={
             "reason": "porth_unavailable",
-            "detail": "could not ask whether that group is open; try again"}) from exc
+            "detail": "could not ask about that group; try again"}) from exc
 
 
 def ref(repo: str, object_type: str, object_id: str) -> ObjectRef:

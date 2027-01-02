@@ -1871,10 +1871,10 @@ Resources:
       Policies:
         - Version: "2012-10-17"
           Statement:
-            # Before an expense is shared with another tenant's group: whether that group is
-            # open (PORTH-722). Porth's function can change only the groups EMS keeps, and
-            # which tenants are in them, never one a person made.
-            - Sid: AskWhichGroupsAreOpen
+            # Before an expense is shared with a group: whether it is there and, where it is
+            # another tenant's, open (PORTH-722). Porth's function can change only the groups
+            # EMS keeps, and which tenants are in them, never one a person made.
+            - Sid: AskAboutAGroup
               Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:porth-${PorthBranch}-app-groups

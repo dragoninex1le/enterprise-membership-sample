@@ -6,7 +6,7 @@ import {
   type Template, type TemplateBody, type TemplateDesk, type TemplateDeskEntry, type TemplatesMe, type TrackRow,
 } from '../api/templates'
 import {
-  btn, Decide, groupName, HandOver, InGroups, isWaiting, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto, WHILE_WAITING,
+  btn, Decide, groupName, HandOver, InGroups, isWaiting, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, thenReload, useGroupsToShareInto, WHILE_WAITING,
 } from '../components/Approval'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
@@ -94,7 +94,7 @@ export default function TemplatesPage() {
 
   function act(p: Promise<unknown>) {
     setNotice(null)
-    p.then(load).catch(fail)
+    thenReload(p, load, fail)
   }
 
   function save(e: React.FormEvent) {
@@ -154,8 +154,8 @@ export default function TemplatesPage() {
         </p>
         <Content now={t} after={edit} />
         <button className={`${btn} mt-2`} onClick={() => openShared(t.object_id)}>View</button>
-        <Decide yes={edit ? 'Accept' : 'Approve'} no="Send back"
-          onYes={() => act(edit ? templatesApi.accept(t.object_id, edit.id) : templatesApi.approve(t.object_id, at, t.proposed_at))}
+        <Decide yes={edit ? 'Accept' : 'Approve'} no="Send back" waits={e.waits}
+          onYes={() => act(edit ? templatesApi.accept(t.object_id, edit.id) : templatesApi.approve(t.object_id, at, e.proposed_at))}
           onNo={reason => act(edit ? templatesApi.reject(t.object_id, edit.id, reason) : templatesApi.decline(t.object_id, at, reason))} />
       </li>
     )

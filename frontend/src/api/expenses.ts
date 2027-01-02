@@ -1,5 +1,5 @@
 import { sharingApiClient } from './shared'
-import type { Desk, Place, Status, Where } from './glossary'
+import type { Desk, OnDesk, Place, Status, Where } from './glossary'
 
 // Expenses (Porth repositories, PORTH-722), all on the sharing API. Each belongs to the person
 // who made it and nobody else sees it, until they share it with a group: one their admin made for
@@ -36,7 +36,6 @@ export interface Expense extends ExpenseBody {
   owner_group: string
   created_by: string
   created_by_name?: string
-  proposed_at?: string
   status: Status
   /** False on a colleague's, whose own group an admin added the reader to. Only on the
    * owner's side, as are the edits waiting for approval and those sent back. */
@@ -45,13 +44,8 @@ export interface Expense extends ExpenseBody {
   returned?: (ExpenseEdit & { reason?: string })[]
 }
 
-export interface ExpenseDeskEntry {
-  kind: 'proposal' | 'change'
+export interface ExpenseDeskEntry extends OnDesk {
   step: Where
-  /** The group it was shared with. */
-  scope: string
-  /** The caller's approver group that decides it. */
-  group: string
   expense: Expense
   suggestion?: ExpenseEdit
 }

@@ -7,7 +7,7 @@ import {
 } from '../api/glossary'
 import { usersApi } from '../api/users'
 import {
-  btn, Decide, groupName, HandOver, InGroups, isWaiting, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto, WHILE_WAITING,
+  btn, Decide, groupName, HandOver, InGroups, isWaiting, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, thenReload, useGroupsToShareInto, WHILE_WAITING,
 } from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
@@ -297,7 +297,7 @@ export default function GlossaryPage() {
   function act(p: Promise<unknown>, after?: () => void) {
     setError(null)
     setNotice(null)
-    p.then(() => { after?.(); load() }).catch(fail)
+    thenReload(p, load, fail, after)
   }
 
   function actions(t: Term) {
@@ -465,9 +465,9 @@ export default function GlossaryPage() {
                   {e.kind === 'proposal'
                     ? <pre className="mt-1 whitespace-pre-wrap text-xs text-gray-700">{e.term.body}</pre>
                     : e.suggestion && <Change before={e.term} after={e.suggestion} />}
-                  <Decide yes={e.kind === 'proposal' ? 'Approve' : 'Accept'} no="Send back"
+                  <Decide yes={e.kind === 'proposal' ? 'Approve' : 'Accept'} no="Send back" waits={e.waits}
                     onYes={() => act(e.kind === 'proposal'
-                      ? glossaryApi.approve(e.term.object_id, placeOf(e.step, e.scope), e.term.proposed_at)
+                      ? glossaryApi.approve(e.term.object_id, placeOf(e.step, e.scope), e.proposed_at)
                       : glossaryApi.accept(e.term.object_id, e.suggestion!.id))}
                     onNo={reason => act(e.kind === 'proposal'
                       ? glossaryApi.decline(e.term.object_id, placeOf(e.step, e.scope), reason)

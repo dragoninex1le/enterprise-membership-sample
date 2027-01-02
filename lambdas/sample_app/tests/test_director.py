@@ -275,13 +275,13 @@ def test_the_request_serving_function_holds_no_standing_table_grant():
     )
 
 
-def test_the_sharing_function_reads_settings_and_asks_porth_about_open_groups():
+def test_the_sharing_function_reads_settings_and_asks_porth_about_groups():
     """The sharing API's function (Porth repositories) works on the sharing role's
     credentials, which the authorizer hands it per request, so it holds no data grant.
     It does read EMS's settings: on porth-common 0.0.49+ the keys that verify the
     signed context it is handed are settings items. Written without that, every
-    /shared request failed before reaching the code. And it asks Porth whether another
-    tenant's group is open, before an expense is shared with one (PORTH-722)."""
+    /shared request failed before reaching the code. And it asks Porth about the group
+    an expense is to be shared with (PORTH-722)."""
     import pathlib
     import re
 

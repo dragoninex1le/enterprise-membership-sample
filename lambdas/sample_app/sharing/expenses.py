@@ -86,8 +86,14 @@ def for_reader(shown: dict, caller: Caller) -> dict:
 
 def for_owner(item: dict, held: list[dict], caller: Caller) -> dict:
     """An expense as its owner has it, with the edits held for approval. ``yours`` is false on
-    a colleague's, which an administrator gave the caller."""
-    return {**describe(item), "yours": item.get("owner_group") in check.personal_groups(caller)[:1],
+    a colleague's, which an administrator gave the caller. They are told why something was sent
+    back and not by whom: who approves for another tenant's group is that tenant's to say."""
+    out = describe(item)
+    said = {k: {**v, "by_user": None} for k in ("sent_back", "taken_out") if (v := out["status"][k])}
+    shown = {k: v for k, v in out.items() if k not in ("sent_back", "taken_out")}
+    return {**shown, "status": {**out["status"], **said},
+            "returned": [{**r, "declined_by": None} for r in item.get("returned") or ()],
+            "yours": item.get("owner_group") in check.personal_groups(caller)[:1],
             "held": [{**s, "mine": author(s) == sc.hand_of(caller)} for s in held]}
 
 
@@ -106,8 +112,9 @@ def _again(store, object_id: str, caller: Caller) -> dict:
 
 
 def _named(d: SharingDirector) -> str:
-    """What to call the caller where somebody in another tenant may read it."""
-    return getattr(d, "user_display_name", "") or getattr(d, "user_email", "") or ""
+    """What to call the caller where somebody in another tenant may read it: never an address."""
+    name = getattr(d, "user_display_name", "") or getattr(d, "user_email", "") or ""
+    return name.partition("@")[0]
 
 
 def _newest(found: list[dict]) -> list[dict]:
@@ -152,7 +159,7 @@ def desk(ctx=Depends(context)) -> list[dict]:
     for, and edits held for them."""
     store, caller, _ = ctx
     found = [{**e, "expense": for_reader(e["expense"], caller)} for e in APPROVALS.desk(store, caller)]
-    return sorted(found, key=lambda e: e["expense"].get("proposed_at", ""))
+    return sorted(found, key=lambda e: e.get("proposed_at") or e["suggestion"]["at"])
 
 
 @router.get("/{object_id}")
