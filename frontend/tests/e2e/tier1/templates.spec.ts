@@ -92,6 +92,17 @@ test('a template waits at several places at once, each withdrawn on its own', as
   await expect.poll(() => sent).toEqual([['/acme:t1/share', { group: 'organisation' }], ['/acme:t1/unshare', { group: 'everyone' }]])
 })
 
+test('a template that waits for approval is not edited', async ({ page }) => {
+  const waiting = template('t1', 'Waiting', WHOLE, [], [{ group_id: 'acme:shops', waiting: true }])
+  await mockTemplates(page, [waiting, template('t2', 'Shared', WHOLE, [], [{ group_id: 'acme:shops', waiting: false }])], [WHOLE], WHOLE)
+  const row = (name: string) => page.getByRole('row').filter({ hasText: name })
+  await expect(row('Waiting').getByRole('button', { name: 'Edit' })).toBeDisabled()
+  await expect(row('Waiting').getByRole('button', { name: 'Edit' })).toHaveAttribute('title', /Withdraw it first/)
+  await expect(row('Waiting').getByLabel('attribution')).toBeDisabled()
+  await expect(row('Shared').getByRole('button', { name: 'Edit' })).toBeEnabled()
+  await expect(row('Shared').getByLabel('attribution')).toBeEnabled()
+})
+
 test('a viewer may propose to any group they are in, and nothing else', async ({ page }) => {
   const sent = await mockTemplates(page, [template('t1', 'Everybody', WHOLE)], [WHOLE], WHOLE, ['templates.read'])
   await expect(page.getByRole('row').filter({ hasText: 'Everybody' }).getByRole('button')).toHaveText(

@@ -6,7 +6,7 @@ import {
   type Template, type TemplateBody, type TemplateDesk, type TemplateDeskEntry, type TemplatesMe, type TrackRow,
 } from '../api/templates'
 import {
-  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
+  btn, Decide, groupName, HandOver, InGroups, isWaiting, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto, WHILE_WAITING,
 } from '../components/Approval'
 import { usePorthContext } from '../context/PorthContext'
 import { PERMISSIONS } from '../constants'
@@ -17,7 +17,8 @@ import { TEMPLATES } from '../lib/tenantGroups'
 // admin set another (PORTH-789). "Yours" is what your groups own. Anybody in a group who can
 // read a template may propose it to that group, in any order: the whole tenant, the whole
 // organisation, everyone, or a group an admin made to share into. It waits there for that
-// place's approver group (PORTH-790); readers there may take up a copy when allowed. This
+// place's approver group (PORTH-790); readers there may take up a copy when allowed. While it
+// waits anywhere it can't be edited (PORTH-722). This
 // page's other buttons follow the role's permissions, and Porth's check decides on the object,
 // so a button the check would refuse still answers with the reason.
 
@@ -123,9 +124,10 @@ export default function TemplatesPage() {
 
   function ownerActions(t: Template) {
     const s = t.status
+    const waits = isWaiting(s)
     return (
       <>
-        {canWrite && <button className={btn} onClick={() => { setEditing(t.object_id); setForm({ name: t.name, header: t.header, footer: t.footer, payment_terms: t.payment_terms, accent_colour: t.accent_colour }) }}>
+        {canWrite && <button className={btn} disabled={waits} title={waits ? WHILE_WAITING : undefined} onClick={() => { setEditing(t.object_id); setForm({ name: t.name, header: t.header, footer: t.footer, payment_terms: t.payment_terms, accent_colour: t.accent_colour }) }}>
           {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>}
         {!t.source && <ProposeTo item={t} groups={groups} onPropose={to => act(templatesApi.propose(t.object_id, to))} />}
         {canShare && <OutOfSteps status={s} onStop={from => act(templatesApi.unshare(t.object_id, from))} />}
@@ -153,7 +155,7 @@ export default function TemplatesPage() {
         <Content now={t} after={edit} />
         <button className={`${btn} mt-2`} onClick={() => openShared(t.object_id)}>View</button>
         <Decide yes={edit ? 'Accept' : 'Approve'} no="Send back"
-          onYes={() => act(edit ? templatesApi.accept(t.object_id, edit.id) : templatesApi.approve(t.object_id, at))}
+          onYes={() => act(edit ? templatesApi.accept(t.object_id, edit.id) : templatesApi.approve(t.object_id, at, t.proposed_at))}
           onNo={reason => act(edit ? templatesApi.reject(t.object_id, edit.id, reason) : templatesApi.decline(t.object_id, at, reason))} />
       </li>
     )
@@ -229,7 +231,7 @@ export default function TemplatesPage() {
                 <td className="space-y-0.5 text-xs">
                   {CONDITIONS.map(c => (
                     <label key={c} className="flex items-center gap-1">
-                      <input type="checkbox" disabled={!canWrite} checked={t.conditions.includes(c)}
+                      <input type="checkbox" disabled={!canWrite || isWaiting(t.status)} checked={t.conditions.includes(c)}
                         onChange={e => toggleCondition(t, c, e.target.checked)} />{c}
                     </label>
                   ))}

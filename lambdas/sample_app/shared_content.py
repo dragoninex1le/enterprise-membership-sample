@@ -1,13 +1,16 @@
 """EMS's store for repository content (Porth repositories, group design; PORTH-778).
 
-Two repositories, declared in deploy/sample-app/permissions.json:
+Three repositories, declared in deploy/sample-app/permissions.json:
 
 * **invoice-templates** (PORTH-780): each tenant's own templates, shared outwards. A reader
   may take up a copy when the owner allows.
 * **glossary** (PORTH-779): one shared root every tenant reads. A term approved at the last
   step joins it.
+* **expenses** (PORTH-722): each person's own. An expense belongs to whoever made it, through
+  the group Porth has for them alone, and only they see it until they share it with a group:
+  one their tenant created, or one another tenant created and opened. It has no steps.
 
-In both, a new object is owned by its writer's default group in that repository (its
+In the first two, a new object is owned by its writer's default group in that repository (its
 whole-tenant group unless an administrator set another; PORTH-789) and is proposed step by
 step: the whole tenant, its organisation's group, then the one for everyone. Each step waits
 for that step's approver group. It can also be proposed to any group an administrator of its
@@ -34,8 +37,9 @@ partition of its own, so one read returns the object and everything about it:
 pk                                                                 sk
 =================================================================  ==========================
 ``ENV#{env}#TENANT#{owner}#REPO#{repo}#OBJ#{type}#{id}``           ``OBJECT``: the object, its
-                                                                   shares with groups its
-                                                                   tenant created among it;
+                                                                   shares with groups an
+                                                                   administrator created
+                                                                   among it;
                                                                    ``GROUP#{group}``: one such
                                                                    share, for the indexes;
                                                                    ``WAITING#{step}``: a step
@@ -58,7 +62,8 @@ Four indexes:
 
 * ``by-group`` (``gpk``/``gsk``): ``ENV#{env}#TENANT#{tenant}#OWNER#{group}`` on an object
   row answers "everything my groups own"; ``…#GROUP#{group}`` on a live group row answers
-  "everything shared with my group". Both begin with the tenant, so the tenant role is
+  "everything shared with my group", under the group's own tenant, which for an expense may
+  not be the owner's. Both begin with the tenant, so the tenant role is
   fenced on the index as on the table. ``{group}`` is ``{tenant}:tenant`` for the whole
   tenant's, in either repository.
 * ``by-audience`` (``apk``/``ask``): the widest step an object is shared through, from its
@@ -208,7 +213,7 @@ def _lost(exc: ClientError) -> bool:
 
 
 def shares_of(item: dict) -> dict[str, dict]:
-    """The groups its tenant created that the object is shared with, or proposed to:
+    """The groups an administrator created that the object is shared with, or proposed to:
     ``{group: {"rights", "pending"}}``."""
     return item.get("group_shares") or {}
 
@@ -329,7 +334,7 @@ class SharedContentStore:
         """Write the object row. *item* carries object_id, owner_tenant_id,
         owner_organization_id, owner_group, access_number and the content fields.
 
-        *share* shares the object with a group its tenant created, or replaces that share
+        *share* shares the object with a group an administrator created, or replaces that share
         (PORTH-772): a waiting one is on that group's desk and gives nothing. *unshare* is
         such a group it is no longer shared with, nor proposed to.
 
@@ -352,6 +357,9 @@ class SharedContentStore:
             **_public(item),
             "owner_group": group,
             "group_shares": shares or None,
+            # What another tenant's group was called when this was shared with it.
+            "outside_groups": {g: n for g, n in (item.get("outside_groups") or {}).items()
+                               if g in shares} or None,
             "pk": self.partition(repo, object_type, object_id),
             "sk": OBJECT,
             "repository": repo,
@@ -403,8 +411,7 @@ class SharedContentStore:
                    share: moves.GroupShare) -> dict:
         """Where a share with a created group is found from the group: what waits for it on
         its approver group's desk, what it has among what is shared with it."""
-        owner = owner_of(object_id)
-        if owner is None:
+        if owner_of(object_id) is None:
             raise ValueError("a shared root's object has no tenant to share inside")
         row = {
             "pk": self.partition(repo, object_type, object_id),
@@ -416,7 +423,8 @@ class SharedContentStore:
             row["ppk"] = self.pending_key(repo, object_type, TENANT_GROUPS, share.group_id)
             row["psk"] = f"{object_id}#GROUP#{share.group_id}"
         else:
-            row["gpk"] = self.shared_key(owner, share.group_id)
+            # Under the group's own tenant, where the people in it look.
+            row["gpk"] = self.shared_key(share.group_id.partition(":")[0], share.group_id)
             row["gsk"] = f"{repo}#{object_type}#{object_id}"
         return row
 
@@ -516,7 +524,8 @@ class SharedContentStore:
                                                 ("gsk", f"{repo}#{object_type}#"))]
 
     def shared_with_group(self, repo: str, object_type: str, tenant_id: str, group_id: str) -> list[str]:
-        """The ids of the objects shared with *group_id*, which *tenant_id* created."""
+        """The ids of the objects shared with *group_id*, which *tenant_id* created, whichever
+        tenant's they are."""
         return [i["object_id"] for i in self._query(GROUP_INDEX, "gpk", self.shared_key(tenant_id, group_id),
                                                     ("gsk", f"{repo}#{object_type}#"))]
 
@@ -526,6 +535,8 @@ class SharedContentStore:
         its widest step only, so everyone's and their organisation's are always looked at:
         somebody reached through a narrower step, their own tenant's say, finds it there."""
         steps = declared(repo, object_type)
+        if not steps.steps():
+            return []
         receiving = check.receiving_groups(caller, repository(repo), steps)
         keys = {self._audience(repo, object_type, "everyone", "")}
         if caller.organization_id:
@@ -567,9 +578,12 @@ class SharedContentStore:
         return mine
 
     def mine(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
-        """Everything the caller's groups own, once each."""
+        """Everything the caller's groups own, once each. What belongs to a person is their
+        own group's, and that of each colleague an administrator added them to."""
+        owners = (check.personal_groups(caller) if declared(repo, object_type).owner == "person"
+                  else self.my_groups(caller))
         found: dict[str, dict] = {}
-        for group_id in self.my_groups(caller):
+        for group_id in owners:
             for item in self.owned_by(repo, object_type, caller.tenant_id, group_id):
                 found.setdefault(item["object_id"], item)
         return list(found.values())
@@ -577,7 +591,8 @@ class SharedContentStore:
     def owns(self, caller: Caller, item: dict) -> bool:
         """Whether one of the caller's groups owns *item*, an object as the store gives it."""
         return item.get("owner_group") in {
-            owner_group(item["repository"], g, caller.tenant_id) for g in self.my_groups(caller)}
+            *(owner_group(item["repository"], g, caller.tenant_id) for g in self.my_groups(caller)),
+            *check.personal_groups(caller)}
 
     def shared_with_caller(self, repo: str, object_type: str, caller: Caller) -> list[dict]:
         """Every object shared with a group the caller is in, once each: what the audience
@@ -706,7 +721,8 @@ def describe(repo: str, object_type: str, item: dict) -> dict:
     where = moves.shared_with(number, steps)
     enabled = layout.read(number, layout.OBJECT_ACCESS.name)
     return {
-        **{k: v for k, v in item.items() if k not in ("access_number", "group_shares")},
+        **{k: v for k, v in item.items()
+           if k not in ("access_number", "group_shares", "outside_groups")},
         "shared": where["shared"],
         "waiting": where["pending"],
         "take_up_allowed": layout.has(enabled, layout.FLAG_TAKE_UP),
@@ -796,6 +812,22 @@ def refused(exc: Exception):
     if getattr(exc, "blocking", None):
         detail["blocking"] = exc.blocking
     return HTTPException(status_code=409, detail=detail)
+
+
+def open_group(environment: str, group_id: str):
+    """*group_id*, where it is another tenant's group that is open to others now (PORTH-722),
+    as Porth answers it; None for any other. Refused (503) when Porth could not be asked."""
+    from fastapi import HTTPException
+
+    from porth_common import app_groups
+
+    try:
+        return app_groups.open_group(group_id, environment=environment,
+                                     function_name=os.environ["PORTH_APP_GROUPS_FUNCTION"])
+    except app_groups.AppGroupsError as exc:
+        raise HTTPException(status_code=503, detail={
+            "reason": "porth_unavailable",
+            "detail": "could not ask whether that group is open; try again"}) from exc
 
 
 def ref(repo: str, object_type: str, object_id: str) -> ObjectRef:

@@ -1,4 +1,4 @@
-// EMS's features whose items groups own, and the groups EMS keeps for them.
+// EMS's features whose items groups own or share, and the groups EMS keeps for them.
 //
 // The groups EMS keeps in Porth (PORTH-789): for templates and for terms, one for everyone
 // and one for each organisation. They are what those items are shared into.
@@ -11,13 +11,13 @@ import type { Group, UserGroups } from '../api/types'
 const APPLICATION = 'sample-app'
 
 /** Each is a Porth repository, declared in deploy/sample-app/permissions.json. `key` is what
- * the groups EMS keeps for it begin with. */
-export const FEATURES = [
-  { id: `${APPLICATION}:glossary`, key: 'glossary', name: 'Glossary', items: 'terms' },
-  { id: `${APPLICATION}:invoice-templates`, key: 'templates', name: 'Invoice templates', items: 'templates' },
-] as const
-export type Feature = (typeof FEATURES)[number]
-export const [GLOSSARY, TEMPLATES] = FEATURES
+ * the groups EMS keeps for it begin with. `personal`: each item belongs to the person who made
+ * it, so a group only has them shared with it, and may be open to other tenants. */
+export interface Feature { id: string; key: string; name: string; items: string; personal: boolean }
+export const GLOSSARY: Feature = { id: `${APPLICATION}:glossary`, key: 'glossary', name: 'Glossary', items: 'terms', personal: false }
+export const TEMPLATES: Feature = { id: `${APPLICATION}:invoice-templates`, key: 'templates', name: 'Invoice templates', items: 'templates', personal: false }
+export const EXPENSES: Feature = { id: `${APPLICATION}:expenses`, key: 'expenses', name: 'Expenses', items: 'expenses', personal: true }
+export const FEATURES = [GLOSSARY, TEMPLATES, EXPENSES]
 
 /** The feature a group is for; undefined for the graveyard, and for a group made before
  * groups had one, until an admin chooses it. */

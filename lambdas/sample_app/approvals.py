@@ -1,5 +1,5 @@
 """Approval by approver groups, the same for every EMS repository that needs it: the
-glossary (PORTH-779) and invoice templates (PORTH-790).
+glossary (PORTH-779), invoice templates (PORTH-790) and expenses (PORTH-722).
 
 The places an object can go are declared in deploy/sample-app/permissions.json: the whole
 tenant, the whole organisation, everyone, and each group its tenant created (the step
@@ -10,6 +10,14 @@ administration, which approves it or sends it back with a reason. Once a step
 that needs approval shares an object, edits to it are held for the approver group of the
 widest such step, and readers keep the approved version. An approver group may also take the
 object back out of its step, or out of its created group.
+
+An expense differs in who shares it: its owner alone, into any group it can go to, whether
+or not they are in it (``owner_shares``). That may be a group of another tenant's that is open.
+
+**Nothing waiting for approval changes** (PORTH-722), so an approver group approves what it
+read: an edit is refused until each place the object waits at has decided, or its owner has
+withdrawn it. Since an owner could withdraw, change and propose it again before an approver
+presses the button, an approval also says which proposal was read (``seen``).
 
 Porth's check decides which groups may do each of these, except proposing, which is EMS's own
 rule (:meth:`Approvals.may_propose_to`). EMS adds one rule about people (PORTH-786): nobody
@@ -36,13 +44,17 @@ from . import shared_content as sc
 
 #: Why EMS refuses a proposal to a group the proposer is not in.
 NOT_IN_GROUP = "not_in_group"
+#: Why EMS refuses to change an object that waits for an approver group.
+WAITING = "waiting_for_approval"
 
 
 class StepBody(BaseModel):
-    """What an object is shared through: a step, or one group its tenant created."""
+    """What an object is shared through: a step, or one group an administrator created."""
 
     group: Literal["tenant-groups", "tenant", "organisation", "everyone"]
     to_group: str = Field("", max_length=200, description="For tenant-groups: the group")
+    seen: str = Field("", max_length=40, description="For approve: the object's proposed_at as "
+                      "the approver had it. Refused when it has been proposed again since")
 
     @model_validator(mode="after")
     def _one_group(self):
@@ -79,6 +91,9 @@ class Approvals:
     describe: Callable[[dict], dict]
     #: The object with an edit's fields applied by a user: ``(item, edit, user_id)``.
     with_edit: Callable[[dict, dict, str], dict]
+    #: Whether only its owner shares an object, into any group it can go to. Otherwise
+    #: anybody who reads one may propose it, to a group they are in.
+    owner_shares: bool = False
 
     def repository(self):
         return sc.repository(self.repo)
@@ -99,15 +114,29 @@ class Approvals:
     def held_at(self, item: dict) -> str | None:
         return sc.edits_held_at(self.repo, self.object_type, item)
 
+    def waits_at(self, item: dict) -> list[str]:
+        """The steps and created groups whose approver groups the object waits for."""
+        return [*moves.shared_with(int(item["access_number"]), self.declared())["pending"],
+                *sc.groups_with(item, waiting=True)]
+
+    def refuse_while_waiting(self, item: dict) -> None:
+        """What an approver group is reading does not change under it."""
+        if self.waits_at(item):
+            raise HTTPException(status_code=409, detail={
+                "reason": WAITING,
+                "detail": "this is waiting for approval, so it can't be changed; withdraw it "
+                          "first, or wait for the decision"})
+
     def standing(self, item: dict, shown: dict) -> dict:
         """Where the object is on its way through the steps. *shown* is
         :func:`shared_content.describe` of it."""
         steps = [t.group for t in self.declared().tributaries]
+        outside = item.get("outside_groups") or {}
         return {
             "shared": shown["shared"],
             "waiting": shown["waiting"],
             "widest": next((s for s in reversed(steps) if s in shown["shared"]), None),
-            "groups": [{"group_id": g, "waiting": bool(s.get("pending"))}
+            "groups": [{"group_id": g, "waiting": bool(s.get("pending")), **outside.get(g, {})}
                        for g, s in sorted(sc.shares_of(item).items())],
             "edits_decided_at": self.held_at(item),
             "sent_back": item.get("sent_back"),
@@ -185,35 +214,51 @@ class Approvals:
                     "share": moves.GroupShare(at.to_group, int(share["rights"]), False)}
         return {"number": number, "unshare": at.to_group}
 
-    def _proposed(self, item: dict, caller: Caller, group_id: str) -> moves.GroupShare:
+    def _proposed(self, store, item: dict, caller: Caller,
+                  group_id: str) -> tuple[moves.GroupShare, dict]:
+        """The share with *group_id*, and what it is called where it is another tenant's.
+        Porth says whether that one is open, and which repository it is for; one for none yet
+        is the glossary's, as the caller's own are (:func:`shared_content.caller_of`)."""
         if group_id in sc.shares_of(item):
             raise moves.MoveRefused(
                 moves.ALREADY_SHARED, f"the object is already shared with {group_id!r}, or waits for it")
-        return moves.share_with_group(
-            self.declared(), item.get("owner_tenant_id"), item["owner_group"], group_id,
-            repository=self.repository(), for_repository=caller.repository_of(group_id))
+        owner, step = item.get("owner_tenant_id"), self.declared().tributary(TENANT_GROUPS)
+        theirs = (sc.open_group(store.env, group_id)
+                  if step and step.other_tenants and groups.kind_of(group_id, owner) is None else None)
+        feature = ((theirs.repository_id or sc.repository("glossary").id) if theirs
+                   else caller.repository_of(group_id))
+        share = moves.share_with_group(
+            self.declared(), owner, item["owner_group"], group_id, repository=self.repository(),
+            for_repository=feature, open_to_tenants=theirs is not None)
+        return share, ({group_id: {"name": theirs.name,
+                                   "tenant_name": theirs.tenant_name or theirs.tenant_id}}
+                       if theirs else {})
 
     def propose(self, store, caller: Caller, object_id: str, at: StepBody) -> dict:
-        """Anybody in a group proposes to it an object they can read. A copy is not shared
-        on, and a tenant in no organisation has none to propose to."""
-        item, decision = self.require(store, caller, "view", object_id)
-        number, share = int(item["access_number"]), None
+        """Anybody in a group proposes to it an object they can read. Where only its owner
+        shares one, they do, to any group it can go to. A copy is not shared on, and a tenant
+        in no organisation has none to propose to."""
+        item, decision = self.require(store, caller, "share" if self.owner_shares else "view",
+                                      object_id)
+        number, share, called = int(item["access_number"]), None, {}
         if not layout.has(layout.read(number, layout.OBJECT_ACCESS.name), layout.FLAG_SHARE):
             raise HTTPException(status_code=403, detail={
                 "reason": check.ACTION_DISABLED_ON_OBJECT, "detail": "a copy is not shared on"})
         try:
             if at.group == TENANT_GROUPS:
-                share = self._proposed(item, caller, at.to_group)
+                share, called = self._proposed(store, item, caller, at.to_group)
             else:
                 number = moves.share(number, self.declared(), at.group,
                                      owner_has_organisation=bool(item.get("owner_organization_id")))
         except moves.MoveRefused as exc:
             raise sc.refused(exc) from exc
-        if (at.to_group or at.group) not in self.may_propose_to(caller, item):
+        if (not self.owner_shares
+                and (at.to_group or at.group) not in self.may_propose_to(caller, item)):
             raise HTTPException(status_code=403, detail={
                 "reason": NOT_IN_GROUP, "detail": "only somebody in a group may propose to it"})
         return self.move(store, caller, item, replace(decision, scope=None), number, "share",
                          at=at, share=share, sent_back=None, proposed_at=sc.now(),
+                         outside_groups={**(item.get("outside_groups") or {}), **called},
                          hands=sc.hands(item, "share", sc.hand_of(caller)))
 
     # ---- the owner group ------------------------------------------------------------------
@@ -240,8 +285,9 @@ class Approvals:
                          to_group=group, unshare=group, owner_group=group)
 
     def edit(self, store, caller: Caller, item: dict, fields: dict) -> tuple[dict, bool]:
-        """The owner group's edit: live before any step needing approval, held after one.
-        Returns what to answer, and whether it was held."""
+        """The owner group's edit: live before any step needing approval, held after one,
+        refused while the object waits. Returns what to answer, and whether it was held."""
+        self.refuse_while_waiting(item)
         step = self.held_at(item)
         if step is not None:
             return {"held": True, "step": step,
@@ -301,8 +347,10 @@ class Approvals:
 
     def proposal(self, store, caller: Caller, object_id: str, action: str, at: StepBody):
         """The object waiting there and Porth's decision, once the caller's group may
-        approve or decline it and the caller had no hand in it."""
+        approve or decline it, the caller had no hand in it, and it is what they read."""
         item, decision = self.require(store, caller, action, object_id, at)
+        if at.seen and at.seen != item.get("proposed_at"):
+            raise sc.refused(sc.Changed(object_id))
         if sc.had_a_hand(item, caller):
             raise sc.refuse_own("created, proposed or edited this since it was last approved")
         return item, decision
@@ -311,8 +359,7 @@ class Approvals:
         """What waits there now reaches that step's group, or that created group."""
         moved = self._moved(item, at, moves.approve)
         # Whoever had a hand in it still may not decide what else of it waits.
-        waiting = {*moves.shared_with(int(item["access_number"]), self.declared())["pending"],
-                   *sc.groups_with(item, waiting=True)} - {at.group, at.to_group}
+        waiting = {*self.waits_at(item)} - {at.group, at.to_group}
         return self.move(store, caller, item, decision, act="approve", at=at,
                          approved_at=sc.now(), sent_back=None, taken_out=None,
                          hands=sc.hands(item, "" if waiting else "approve"), **moved)
@@ -363,8 +410,9 @@ class Approvals:
         return self.describe(saved)
 
     def accept(self, store, caller: Caller, object_id: str, suggestion_id: str) -> dict:
-        """The object takes the held edit's content."""
+        """The object takes the held edit's content, unless it waits somewhere else too."""
         item, decision, s = self._deciding(store, caller, object_id, suggestion_id)
+        self.refuse_while_waiting(item)
         saved = self.write(store, {**self.with_edit(item, s, s["by_user"]),
                                    "hands": sc.hands(item, "accept-edit", author(s))},
                            was=int(item["access_number"]))

@@ -18,6 +18,7 @@ import APPage from './pages/APPage'
 import ApprovalsPage from './pages/ApprovalsPage'
 import TemplatesPage from './pages/TemplatesPage'
 import GlossaryPage from './pages/GlossaryPage'
+import ExpensesPage from './pages/ExpensesPage'
 import ApproverGroupsPage from './pages/ApproverGroupsPage'
 import UnauthorizedPage from './pages/UnauthorizedPage'
 import OrganizationsPage from './pages/OrganizationsPage'
@@ -86,7 +87,7 @@ export const router = createBrowserRouter([
           { path: 'approvals', element: <ApprovalsPage /> },
         ],
       },
-      // Porth repositories: invoice templates and the glossary.
+      // Porth repositories: invoice templates, the glossary and expenses.
       {
         // Every role: anyone can be in an approver group. The tenant's own templates need
         // templates.read, which the page checks (PORTH-790).
@@ -99,6 +100,13 @@ export const router = createBrowserRouter([
         element: <ProtectedRoute roles={[VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN]} />,
         children: [
           { path: 'glossary', element: <GlossaryPage /> },
+        ],
+      },
+      {
+        // Every role: anyone can have expenses shared with a group they are in.
+        element: <ProtectedRoute roles={[VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN]} />,
+        children: [
+          { path: 'expenses', element: <ExpensesPage /> },
         ],
       },
 

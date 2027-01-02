@@ -33,6 +33,7 @@ export default function Sidebar() {
   const canSeeApprovals = useHasRole(CONTROLLER, TENANT_ADMIN)
   const canSeeTemplates = useHasRole(VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN)
   const canSeeGlossary = useHasRole(VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN)
+  const canSeeExpenses = useHasRole(VIEWER, AR_CLERK, AP_CLERK, CONTROLLER, TENANT_ADMIN)
 
   return (
     <nav className="w-56 bg-white border-r border-gray-200 flex flex-col py-4 shrink-0">
@@ -108,6 +109,11 @@ export default function Sidebar() {
             {canSeeGlossary && (
               <NavLink to="/glossary" className={linkClass}>
                 <span>📖</span>Glossary
+              </NavLink>
+            )}
+            {canSeeExpenses && (
+              <NavLink to="/expenses" className={linkClass}>
+                <span>💳</span>Expenses
               </NavLink>
             )}
 

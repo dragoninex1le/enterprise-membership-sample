@@ -1,8 +1,8 @@
 """The sharing API's routes and its Lambda entry point (``sample_app.sharing.app.handler``).
 
-Two repositories are read here: invoice templates other groups shared (this module;
-PORTH-780) and the shared glossary, all of whose routes are on this API
-(``sample_app.sharing.glossary``; PORTH-779). Every object is checked by Porth's
+Three repositories are read here: invoice templates other groups shared (this module;
+PORTH-780), and the shared glossary and people's expenses, all of whose routes are on this API
+(``sample_app.sharing.glossary``, PORTH-779; ``sample_app.sharing.expenses``, PORTH-722). Every object is checked by Porth's
 repository check on every request before it is returned or changed.
 """
 
@@ -24,7 +24,7 @@ from .. import trace
 from ..approvals import ReasonedStepBody, StepBody
 from ..invoice_templates import APPROVALS, FIELDS, REPO as T_REPO, TYPE as T_TYPE, describe, for_reader
 from ..mapping_key import RestoreMappingKey
-from . import glossary
+from . import expenses, glossary
 from .session import Middleware, SharingDirector, context, director  # noqa: F401  (re-exported)
 
 # ---- invoice templates shared with the reader ------------------------------------------
@@ -163,6 +163,7 @@ def build() -> FastAPI:
     api = FastAPI(title="EMS sharing API")
     api.include_router(templates)
     api.include_router(glossary.router)
+    api.include_router(expenses.router)
     api.add_middleware(Middleware)
     api.add_middleware(
         CORSMiddleware, allow_origins=_allowed_origins, allow_origin_regex=_origin_regex,

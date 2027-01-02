@@ -16,7 +16,7 @@ whole-tenant group for templates; the next two are groups EMS keeps (tenant_grou
 waits at each for that place's approver group (PORTH-790), which decides through the sharing API (``sample_app.sharing``). Readers, in the tenant or
 another, use the sharing API too, and get what those tributaries declare (view and take up)
 with no role for it. Once a step shares a template, edits to it are held for the approver
-group of the widest step. This router runs on the
+group of the widest step; while it waits at any, it can't be edited. This router runs on the
 ordinary tenant role, which reaches this tenant's templates and nothing else.
 
 What the owner decides alone, and at once: the template's conditions, whether copies may be
@@ -127,7 +127,8 @@ def read_template(object_id: str, director: SampleAppDirector = Depends(porth)) 
 def edit_template(object_id: str, body: TemplateBody, response: Response,
                   director: SampleAppDirector = Depends(porth)) -> dict:
     """Live until a step shares the template. From then on it is held for the approver
-    group of the widest step (202), and everybody keeps the approved version."""
+    group of the widest step (202), and everybody keeps the approved version. Refused (409)
+    while the template waits for an approver group."""
     store, caller = _ctx(director)
     item, _ = sc.require(store, caller, REPO, TYPE, "edit", object_id)
     answer, held = APPROVALS.edit(store, caller, item, body.model_dump())
@@ -140,9 +141,11 @@ def edit_template(object_id: str, body: TemplateBody, response: Response,
 def set_conditions(object_id: str, body: ConditionsBody,
                    director: SampleAppDirector = Depends(porth)) -> dict:
     """The template's condition bits (attribution, share-alike, no-derivatives,
-    non-commercial): what EMS says they mean, carried by every copy taken."""
+    non-commercial): what EMS says they mean, carried by every copy taken. They change, like
+    the rest of it, only while it waits for no approver group."""
     store, caller = _ctx(director)
     item, decision = sc.require(store, caller, REPO, TYPE, "edit", object_id)
+    APPROVALS.refuse_while_waiting(item)
     number = layout.write(int(item["access_number"]), layout.CONDITIONS.name,
                           APPROVALS.declared().condition_bits(sorted(set(body.conditions))))
     return _moved(store, caller, item, decision, number, "conditions",
@@ -231,11 +234,13 @@ def delete_template(object_id: str, director: SampleAppDirector = Depends(porth)
 @router.get("/{object_id}/logo-upload", dependencies=[Depends(require_permission("templates.write"))])
 def logo_upload(object_id: str, director: SampleAppDirector = Depends(porth)) -> dict:
     """A five-minute link to upload this template's logo, under the tenant's own prefix.
-    An upload is live at once, so there is none while edits are held for approval."""
+    An upload is live at once, so there is none while edits are held for approval or the
+    template waits for it."""
     import os
 
     store, caller = _ctx(director)
     item, _ = sc.require(store, caller, REPO, TYPE, "edit", object_id)
+    APPROVALS.refuse_while_waiting(item)
     step = APPROVALS.held_at(item)
     if step is not None:
         raise HTTPException(status_code=409, detail={

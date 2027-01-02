@@ -1,5 +1,5 @@
-// What the glossary and the invoice templates share on screen about approver groups
-// (PORTH-779, PORTH-790).
+// What the glossary, the invoice templates and expenses share on screen about approver groups
+// (PORTH-779, PORTH-790, PORTH-722).
 import { useEffect, useState } from 'react'
 import { DESK_LABEL, inGroup, IN_GROUPS, STEP_LABEL, STEPS, type DeskStep, type Place, type Proposable, type Status } from '../api/glossary'
 import { groupsApi } from '../api/groups'
@@ -19,15 +19,25 @@ export function groupName(id: string | null | undefined): string {
   return local === 'tenant' ? `the whole of ${tenant}` : `${local} (${tenant})`
 }
 
-/** The groups an admin of this tenant made to share one feature's items into, and what to call
- * a group. One with no feature chosen is not among them: nobody can be set to approve for it. */
+/** A group as somebody sharing with it sees it, and its tenant where that is another one. */
+const shownAs = (g: { name: string; tenant_name?: string }) => (g.tenant_name ? `${g.name} (${g.tenant_name})` : g.name)
+
+/** The groups an admin of this tenant made to share one feature's items into, those other
+ * tenants opened where it takes them, and what to call a group. One with no feature chosen is not among them: nobody can be set to approve for it. */
 export function useGroupsToShareInto(feature: string, ready: boolean, onError: (e: unknown) => void) {
   const [groups, setGroups] = useState<ShareableGroup[]>([])
   useEffect(() => {
     if (ready) groupsApi.shareable(feature).then(gs => setGroups(gs.filter(g => g.repository_id === feature))).catch(onError)
   }, [feature, ready])
-  return { groups, nameOf: (id: string) => groups.find(g => g.id === id)?.name ?? groupName(id) }
+  return {
+    groups,
+    nameOf: (id: string) => { const g = groups.find(x => x.id === id); return g ? shownAs(g) : groupName(id) },
+  }
 }
+
+/** Whether an approver group has yet to decide on an item somewhere. Until then it can't change. */
+export const isWaiting = (s: Status): boolean => s.waiting.length > 0 || s.groups.some(g => g.waiting)
+export const WHILE_WAITING = "It can't be changed while it waits for approval. Withdraw it first."
 
 type NameOf = (groupId: string) => string
 
@@ -41,9 +51,14 @@ export const nameOfPlace = (p: Place, nameOf: NameOf): string =>
 export const placeOf = (step: DeskStep, scope: string): Place =>
   step === IN_GROUPS ? inGroup(scope) : { group: step } as Place
 
+/** A group an item is in or waits for. One of another tenant's carries its name on the item, which
+ * is what there is once that tenant has closed it. */
+export const placeOfGroup = (g: Status['groups'][number], nameOf: NameOf): string =>
+  (g.name ? shownAs({ name: g.name, tenant_name: g.tenant_name }) : nameOf(g.group_id))
+
 /** Who reads an item beside its owner group, and who may once an approver says so. */
 export function reach(s: Status, nameOf: NameOf): { read: string[]; waiting: string[] } {
-  const named = (waiting: boolean) => s.groups.filter(g => g.waiting === waiting).map(g => nameOf(g.group_id))
+  const named = (waiting: boolean) => s.groups.filter(g => g.waiting === waiting).map(g => placeOfGroup(g, nameOf))
   return {
     read: [...(s.widest ? [STEP_LABEL[s.widest]] : []), ...named(false)],
     waiting: [...s.waiting.map(w => STEP_LABEL[w]), ...named(true)],
@@ -87,9 +102,9 @@ export function InGroups({ status, nameOf, onStop }: {
     <div className="mt-3 space-y-1 text-xs">
       {status.groups.map(g => (
         <p key={g.group_id} className="flex items-center gap-2">
-          <span className="text-gray-700">{nameOf(g.group_id)}{g.waiting ? ': waiting for its approver' : ' has it'}</span>
+          <span className="text-gray-700">{placeOfGroup(g, nameOf)}{g.waiting ? ': waiting for its approver' : ' has it'}</span>
           <button className={btn} onClick={() => onStop(inGroup(g.group_id))}>
-            {g.waiting ? 'Withdraw from' : 'Stop sharing with'} {nameOf(g.group_id)}</button>
+            {g.waiting ? 'Withdraw from' : 'Stop sharing with'} {placeOfGroup(g, nameOf)}</button>
         </p>
       ))}
     </div>

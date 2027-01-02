@@ -157,6 +157,30 @@
       "description": "Choose which group approves terms proposed to every tenant."
     },
     {
+      "key": "expenses.write",
+      "display_name": "Create expenses",
+      "category": "Expenses",
+      "admin_role": "tenant-admin",
+      "sort_order": 10,
+      "description": "Make an expense of your own and share it. Everything else about expenses is decided by groups, not by a permission."
+    },
+    {
+      "key": "expenses.appoint.tenant",
+      "display_name": "Set the approver groups for expenses",
+      "category": "Expenses",
+      "admin_role": "tenant-admin",
+      "sort_order": 20,
+      "description": "Choose which of your tenant's groups approves expenses shared with each group you created."
+    },
+    {
+      "key": "expenses.appoint.platform",
+      "display_name": "Set the approver groups for expenses shared with platform groups",
+      "category": "Expenses",
+      "admin_role": "platform-admin",
+      "sort_order": 21,
+      "description": "Choose which group approves expenses shared with each platform group that is open to tenants."
+    },
+    {
       "key": "storefront.read",
       "display_name": "Browse as a storefront visitor",
       "category": "Storefront",
@@ -188,7 +212,10 @@
         "glossary.write",
         "glossary.appoint.tenant",
         "glossary.appoint.organisation",
-        "glossary.appoint.everyone"
+        "glossary.appoint.everyone",
+        "expenses.write",
+        "expenses.appoint.tenant",
+        "expenses.appoint.platform"
       ],
       "hatches": [
         {
@@ -394,6 +421,34 @@
       ],
       "sharing_routes": [
         "/shared/glossary"
+      ]
+    },
+    {
+      "key": "expenses",
+      "display_name": "Expenses",
+      "shape": "root-per-tenant",
+      "object_types": [
+        {
+          "key": "expense",
+          "display_name": "Expense",
+          "owner": "person",
+          "create_permission": "expenses.write",
+          "tributaries": [
+            {
+              "group": "tenant-groups",
+              "rights": [
+                "view"
+              ],
+              "requires_approval": true,
+              "approver_permission": "expenses.appoint.tenant",
+              "other_tenants": true,
+              "platform_approver_permission": "expenses.appoint.platform"
+            }
+          ]
+        }
+      ],
+      "sharing_routes": [
+        "/shared/expenses"
       ]
     }
   ]

@@ -13,7 +13,7 @@ export const PERMISSIONS = {
   AP_BILLS_WRITE: 'ap.bills.write',
   APPROVALS_READ: 'approvals.read',
   APPROVALS_WRITE: 'approvals.write',
-  // Porth repositories: invoice templates and the glossary.
+  // Porth repositories: invoice templates, the glossary and expenses.
   TEMPLATES_READ: 'templates.read',
   TEMPLATES_WRITE: 'templates.write',
   TEMPLATES_SHARE: 'templates.share',
@@ -28,6 +28,10 @@ export const PERMISSIONS = {
   GLOSSARY_APPOINT_TENANT: 'glossary.appoint.tenant',
   GLOSSARY_APPOINT_ORGANISATION: 'glossary.appoint.organisation',
   GLOSSARY_APPOINT_EVERYONE: 'glossary.appoint.everyone',
+  EXPENSES_WRITE: 'expenses.write',
+  // Setting who approves expenses for each group of a tenant's, and of the platform's (PORTH-722).
+  EXPENSES_APPOINT_TENANT: 'expenses.appoint.tenant',
+  EXPENSES_APPOINT_PLATFORM: 'expenses.appoint.platform',
 } as const
 
 export const SAMPLE_ROLES = {

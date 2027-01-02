@@ -12,7 +12,7 @@ export const groupsApi = {
   list: (tenantId: string) =>
     apiClient.get<Group[]>('/groups/', { params: { tenant_id: tenantId } }).then(r => r.data),
   /** The groups an admin of the caller's tenant made to share one repository's items into, by
-   * name. For whoever shares: it needs no permission, and says nothing of who is in them. */
+   * name, then those other tenants opened, where its items can go to one. For whoever shares: it needs no permission, and says nothing of who is in them. */
   shareable: (repositoryId: string) =>
     apiClient.get<ShareableGroup[]>('/groups/shareable', { params: { repository_id: repositoryId } }).then(r => r.data),
   /** Neither its kind nor the repository it is for can be changed afterwards. */
@@ -27,6 +27,10 @@ export const groupsApi = {
    * group it was everywhere has it as their default there instead. */
   setRepository: (tenantId: string, groupId: string, repositoryId: string) =>
     apiClient.patch<Group>(`/groups/${seg(tenantId)}/${seg(groupId)}`, { repository_id: repositoryId }).then(r => r.data),
+  /** Let people in other tenants share into a created group, or stop that. What they shared
+   * before stays. */
+  setOpen: (tenantId: string, groupId: string, open: boolean) =>
+    apiClient.patch<Group>(`/groups/${seg(tenantId)}/${seg(groupId)}`, { open_to_tenants: open }).then(r => r.data),
   /** Delete a created or approver group. Porth can't see what a group owns in each
    * application, so it asks which takes over: the whole tenant, or another created group.
    * Where an approver group approves, another approver group does. */

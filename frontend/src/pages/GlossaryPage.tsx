@@ -7,7 +7,7 @@ import {
 } from '../api/glossary'
 import { usersApi } from '../api/users'
 import {
-  btn, Decide, groupName, HandOver, InGroups, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto,
+  btn, Decide, groupName, HandOver, InGroups, isWaiting, nameOfPlace, OutOfSteps, placeName, placeOf, ProposeTo, reach, useGroupsToShareInto, WHILE_WAITING,
 } from '../components/Approval'
 import type { User } from '../api/types'
 import { usePorthContext } from '../context/PorthContext'
@@ -19,7 +19,7 @@ import { GLOSSARY } from '../lib/tenantGroups'
 // organisation, everyone, or a group an admin made to share into. It waits there for that
 // place's approver group. Once others read a term, edits to
 // it (its owner group's too) are held for the approver group of the widest step it is shared
-// through.
+// through. While it waits anywhere it can't be edited (PORTH-722).
 //
 // Who may do what is Porth's check, from the caller's groups; the buttons here follow
 // what the page knows, and a refused act still answers with the reason.
@@ -64,7 +64,7 @@ function standing(t: Term, nameOf: NameOf): string {
 
 function tag(t: Term): string {
   if (t.owner_tenant_id === null || t.status.widest === 'everyone') return 'everyone'
-  if (t.status.waiting.length || t.status.groups.some(g => g.waiting)) return 'waiting'
+  if (isWaiting(t.status)) return 'waiting'
   if (t.status.widest) return t.status.widest
   return t.status.groups.length ? 'group' : 'private'
 }
@@ -311,8 +311,8 @@ export default function GlossaryPage() {
     } else if (s.in_root) {
       out.push(<button key="suggest" className={btn} onClick={() => setMode('suggest')}>Suggest a change</button>)
     } else if (owner) {
-      out.push(<button key="edit" className={btn} onClick={() => setMode('edit')}>
-        {s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
+      out.push(<button key="edit" className={btn} disabled={isWaiting(s)} title={isWaiting(s) ? WHILE_WAITING : undefined}
+        onClick={() => setMode('edit')}>{s.edits_decided_at ? 'Edit (held for approval)' : 'Edit'}</button>)
       out.push(<OutOfSteps key="out" status={s} onStop={from => act(glossaryApi.unshare(t.object_id, from))} />)
       if (!s.shared.length && !s.waiting.length && !s.groups.length) {
         out.push(<button key="del" className={btn} onClick={() => act(glossaryApi.remove(t.object_id), () => setOpenId(null))}>Delete</button>)
@@ -467,7 +467,7 @@ export default function GlossaryPage() {
                     : e.suggestion && <Change before={e.term} after={e.suggestion} />}
                   <Decide yes={e.kind === 'proposal' ? 'Approve' : 'Accept'} no="Send back"
                     onYes={() => act(e.kind === 'proposal'
-                      ? glossaryApi.approve(e.term.object_id, placeOf(e.step, e.scope))
+                      ? glossaryApi.approve(e.term.object_id, placeOf(e.step, e.scope), e.term.proposed_at)
                       : glossaryApi.accept(e.term.object_id, e.suggestion!.id))}
                     onNo={reason => act(e.kind === 'proposal'
                       ? glossaryApi.decline(e.term.object_id, placeOf(e.step, e.scope), reason)

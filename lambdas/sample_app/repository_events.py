@@ -12,7 +12,8 @@ environment by the rule that delivers them:
   shared with the group is proposed to the successor: it waits there for the successor's own
   approver group, which has not seen it. It is dropped where the successor has it already,
   owns the object or is the whole-tenant group: a share with the whole tenant goes through
-  the tenant step and its approver group.
+  the tenant step and its approver group. Another tenant's expense goes on to the successor
+  only where that is open to other tenants too (PORTH-722).
 * ``tenant.moved`` (PORTH-774): a tenant moved to another organisation. Every object it
   owns (from the by-tenant index) records the new organisation; what it shared with, or
   proposed to, the old organisation is cleared (the organisation step only: an object
@@ -79,10 +80,12 @@ def _rehome(store: sc.SharedContentStore, repo: str, object_type: str, item: dic
 
 
 def replace_group(store: sc.SharedContentStore, tenant_id: str, group_id: str,
-                  successor_id: str, actor: str, successor_repository: str = "") -> dict[str, int]:
+                  successor_id: str, actor: str, successor_repository: str = "",
+                  successor_open: bool = False) -> dict[str, int]:
     """Hand everything *group_id* of *tenant_id* owned to *successor_id*, or to the whole
     tenant in a repository the successor is not for (*successor_repository*: the one it is
-    for, if one), and propose to it what was shared with *group_id*. Returns the counts."""
+    for, if one), and propose to it what was shared with *group_id*; another tenant's only
+    where the successor is open to them (*successor_open*). Returns the counts."""
     caller = _caller(tenant_id, actor)
     why = f"group {group_id} deleted"
     counts = {"objects": 0, "rows_moved": 0, "rows_dropped": 0}
@@ -113,11 +116,13 @@ def replace_group(store: sc.SharedContentStore, tenant_id: str, group_id: str,
         had = sc.shares_of(item or {})
         if group_id not in had:
             return False
-        moved = (groups.kind_of(heir_id, tenant_id) == "created" and heir_id not in had
+        step = sc.declared(repo, object_type).tributary(TENANT_GROUPS)
+        taken = item.get("owner_tenant_id") == tenant_id or (successor_open and step.other_tenants)
+        moved = (taken and groups.kind_of(heir_id, tenant_id) == "created" and heir_id not in had
                  and item.get("owner_group") != heir_id)
         number = int(item["access_number"])
-        approved = sc.declared(repo, object_type).tributary(TENANT_GROUPS).requires_approval
-        share = moves.GroupShare(heir_id, int(had[group_id]["rights"]), approved) if moved else None
+        share = (moves.GroupShare(heir_id, int(had[group_id]["rights"]), step.requires_approval)
+                 if moved else None)
         saved = store.put(repo, object_type, item, expect=number, unshare=group_id, share=share)
         _rehome(store, repo, object_type, saved, why)
         store.append(tr.record("share" if moved else "unshare", sc.ref(repo, object_type, object_id),
@@ -200,7 +205,8 @@ def handler(event: dict, context: Any = None, store: sc.SharedContentStore | Non
         e = GroupEvent.from_detail(detail_type, detail)
         successor = e.data["successor_id"]
         counts = replace_group(store, e.tenant_id, e.group_id, successor, e.actor,
-                               e.data.get("successor_repository_id") or "")
+                               e.data.get("successor_repository_id") or "",
+                               bool(e.data.get("successor_open_to_tenants")))
         log.info("ems.repository.group_replaced tenant=%s group=%s successor=%s objects=%d "
                  "rows_moved=%d rows_dropped=%d environment=%s", e.tenant_id, e.group_id,
                  successor, counts["objects"], counts["rows_moved"], counts["rows_dropped"],

@@ -69,7 +69,7 @@ export interface Status {
   widest: Step | null
   /** The groups an admin made that it is shared with, or proposed to. Somebody outside its
    * owner group is told only of those they are in or approve for. */
-  groups: { group_id: string; waiting: boolean }[]
+  groups: { group_id: string; waiting: boolean; name?: string; tenant_name?: string }[]
   /** The step whose approver group decides edits; null while edits go live. */
   edits_decided_at: Where | null
   sent_back?: Decided | null
@@ -99,6 +99,8 @@ export interface Term {
   history?: Revision[]
   status: TermStatus
   updated_at?: string
+  /** When it was last proposed. An approval says it, so one that changed since is not approved unread. */
+  proposed_at?: string
   my_suggestions?: Suggestion[]
   my_returned?: Suggestion[]
 }
@@ -199,8 +201,8 @@ export const glossaryApi = {
     sharingApiClient.post<Suggestion>(`/shared/glossary/${id}/suggestions`, body).then(r => r.data),
 
   // Approver groups.
-  approve: (id: string, at: Place) =>
-    sharingApiClient.post<Term>(`/shared/glossary/${id}/approve`, at).then(r => r.data),
+  approve: (id: string, at: Place, seen?: string) =>
+    sharingApiClient.post<Term>(`/shared/glossary/${id}/approve`, { ...at, seen }).then(r => r.data),
   decline: (id: string, at: Place, reason: string) =>
     sharingApiClient.post<Term>(`/shared/glossary/${id}/decline`, { ...at, reason }).then(r => r.data),
   takeOut: (id: string, from: Place, reason: string) =>

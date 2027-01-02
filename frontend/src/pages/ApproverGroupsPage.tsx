@@ -189,7 +189,8 @@ export default function ApproverGroupsPage() {
           {notMine.length > 0 && (
             <p className="text-xs text-gray-500">
               Not in the list: {notMine.map(g => g.name).join(', ')}. Your role doesn't hold the permission to set who
-              approves for a created group. Only items this tenant owns can be shared with one.
+              approves for a created group. Only items this tenant owns can be shared with one, unless it is
+              open to other tenants.
             </p>
           )}
         </section>

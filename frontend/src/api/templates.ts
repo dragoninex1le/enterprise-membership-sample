@@ -40,6 +40,8 @@ export interface Template extends TemplateBody {
   conditions: string[]
   take_up_allowed: boolean
   logo_url?: string | null
+  /** When it was last proposed, which an approval says. */
+  proposed_at?: string
   status: Status
   /** The owner group's own list: edits waiting for approval, and those sent back. */
   held?: TemplateEdit[]
@@ -94,7 +96,7 @@ export const templatesApi = {
 
   // Approver groups.
   desk: () => sharingApiClient.get<TemplateDesk>(`${shared}/desk`).then(r => r.data),
-  approve: (id: string, at: Place) => sharingApiClient.post(`${shared}/${id}/approve`, at),
+  approve: (id: string, at: Place, seen?: string) => sharingApiClient.post(`${shared}/${id}/approve`, { ...at, seen }),
   decline: (id: string, at: Place, reason: string) =>
     sharingApiClient.post(`${shared}/${id}/decline`, { ...at, reason }),
   takeOut: (id: string, from: Place, reason: string) =>

@@ -1867,9 +1867,17 @@ Resources:
           ESTYN_SETTINGS_TABLE: !Ref EstynSettingsTable
           SHARED_CONTENT_TABLE: !Ref SharedContentTable
           SHARED_CONTENT_PICTURES_BUCKET: !Ref SharedContentPicturesBucket
+          PORTH_APP_GROUPS_FUNCTION: !Sub porth-${PorthBranch}-app-groups
       Policies:
         - Version: "2012-10-17"
           Statement:
+            # Before an expense is shared with another tenant's group: whether that group is
+            # open (PORTH-722). Porth's function can change only the groups EMS keeps, and
+            # which tenants are in them, never one a person made.
+            - Sid: AskWhichGroupsAreOpen
+              Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:porth-${PorthBranch}-app-groups
             # Read only, and nothing in it is sealed, so no secret.
             - Sid: ReadSettings
               Effect: Allow

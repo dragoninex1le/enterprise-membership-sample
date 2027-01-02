@@ -13,7 +13,8 @@ tenant reads. Every route is here, on the sharing API.
    Anybody in a group who can read the term may propose it to that group. It waits there for
    that place's approver group (set in Porth's administration, PORTH-766), which approves or
    declines. Declined, the term keeps the reach it had. A tenant in no organisation has none
-   to propose to.
+   to propose to. While it waits anywhere its text can't change, so what is approved is what
+   the approver group read.
 3. **Approved at a step**, the term reaches that step's group, whose users may view it
    and suggest a change. The organisation's group and everyone's are EMS's own, kept for
    the glossary alone (tenant_groups.py): who reads the term is who is in them (PORTH-789).
@@ -306,7 +307,7 @@ def write_term(body: TermBody, ctx=Depends(context)) -> dict:
 def edit_term(object_id: str, body: TermBody, response: Response, ctx=Depends(context)) -> dict:
     """The owner group edits the term. Before any step needing approval it goes live;
     after one, it is held for that step's approver group (202) and readers keep the
-    approved text."""
+    approved text. Refused (409) while the term waits for an approver group."""
     store, caller, _ = ctx
     item, _ = sc.require(store, caller, REPO, TYPE, "edit", object_id)
     answer, held = APPROVALS.edit(store, caller, item, body.model_dump())

@@ -51,8 +51,9 @@ def _enforced() -> set[str]:
     for repo in _declaration().get("repositories", []):
         for object_type in repo["object_types"]:
             keys.add(object_type["create_permission"])
-            keys |= {t["approver_permission"] for t in object_type.get("tributaries", [])
-                     if t.get("approver_permission")}
+            keys |= {t[key] for t in object_type.get("tributaries", [])
+                     for key in ("approver_permission", "platform_approver_permission")
+                     if t.get(key)}
     return keys
 
 

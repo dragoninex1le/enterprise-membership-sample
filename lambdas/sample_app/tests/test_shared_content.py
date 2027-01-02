@@ -564,7 +564,13 @@ def test_a_groups_template_is_its_own_until_the_whole_tenant_approves_it(apis, d
     # Whoever reads it may propose it to a group they are in, its owner or not.
     assert colleague.post(f"/sample/templates/{tid}/share", json={"group": "organisation"}).status_code == 200
     assert apis("globex", "u3", sharing=True).get("/shared/templates").json() == []
-    # Its next edit waits for the whole tenant's approver group.
+    # While it waits nothing about it changes (PORTH-722): not its text, its conditions or logo.
+    for refused in (designer.put(f"/sample/templates/{tid}", json={"name": "Later"}),
+                    designer.put(f"/sample/templates/{tid}/conditions", json={"conditions": ["attribution"]}),
+                    designer.get(f"/sample/templates/{tid}/logo-upload")):
+        assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "waiting_for_approval"
+    # Withdrawn, its next edit waits for the whole tenant's approver group.
+    designer.post(f"/sample/templates/{tid}/unshare", json={"group": "organisation"})
     assert designer.put(f"/sample/templates/{tid}", json={"name": "Later"}).status_code == 202
     assert _waiting(desks["tenant"]) == [("change", "tenant", "Standard")]
 
@@ -873,7 +879,7 @@ def test_a_writer_in_no_group_writes_for_the_whole_tenant(apis):
     assert term["owner_group"] == ACME_GLOSSARY
     me = loner.get("/shared/glossary/me").json()
     assert me["default_group"] == ACME_GLOSSARY
-    assert [g for g in me["groups"] if g.startswith("acme:")] == [ACME_GLOSSARY]
+    assert [g for g in me["groups"] if g.startswith("acme:")] == ["acme:person:u7", ACME_GLOSSARY]
     # Another user of the tenant is in the whole-tenant group too, so edits it.
     other = apis("acme", "u8", sharing=True)
     assert other.put(f"/shared/glossary/{term['object_id']}", json={"title": "Accrual",
@@ -1122,6 +1128,9 @@ class Feature:
     def listed(self, who):
         return [i["object_id"] for i in who[1].get(self.shared).json()]
 
+    def proposed_at(self, who, oid):
+        return who[1].get(f"{self.shared}/{oid}").json()["proposed_at"]
+
     def desk(self, who):
         found = who[1].get(f"{self.shared}/desk").json()
         return [(e["kind"], e["scope"], e.get("suggestion", {}).get("id"))
@@ -1235,6 +1244,35 @@ def test_an_edit_waits_for_the_approver_of_any_group_that_has_the_item(feature):
     f.owner_act(owner, oid, "unshare", INTO_SHOPS), f.owner_act(owner, oid, "unshare", INTO_AUDIT)
     assert f.desk(for_shops) == f.desk(for_audit) == []
     assert f.edit(owner, oid, "Fifth").status_code == 200
+
+
+def test_what_waits_for_approval_does_not_change(feature):
+    """Richard approved this on 1 January 2027: an approver group approves what it read."""
+    f = feature
+    owner = f.person("u1", *BOTH)
+    for_shops = f.person("a1", into=[("acme:shops", "acme:approver:sales")])
+    for_audit = f.person("a2", into=[("acme:audit", "acme:approver:legal")])
+    oid = f.write(owner)
+    f.owner_act(owner, oid, "share", INTO_SHOPS)
+    refused = f.edit(owner, oid, "Second")
+    assert refused.status_code == 409 and refused.json()["detail"]["reason"] == "waiting_for_approval"
+    # Withdrawn, changed and proposed again, it is not what the approver had on screen.
+    seen = f.proposed_at(for_shops, oid)
+    f.owner_act(owner, oid, "unshare", INTO_SHOPS)
+    assert f.edit(owner, oid, "Second").status_code == 200
+    f.owner_act(owner, oid, "share", INTO_SHOPS)
+    stale = f.act(for_shops, oid, "approve", {**INTO_SHOPS, "seen": seen})
+    assert stale.status_code == 409 and stale.json()["detail"]["reason"] == "changed_meanwhile"
+    now = f.proposed_at(for_shops, oid)
+    assert f.act(for_shops, oid, "approve", {**INTO_SHOPS, "seen": now}).status_code == 200
+    # Nor does a held edit go in while it waits for another group; that group says yes, then it can.
+    assert f.edit(owner, oid, "Third").status_code == 202
+    f.owner_act(owner, oid, "share", INTO_AUDIT)
+    [(_, _, edit)] = [e for e in f.desk(for_shops) if e[0] == "change"]
+    accept = lambda: f.act(for_shops, oid, f"suggestions/{edit}/accept")  # noqa: E731
+    assert accept().json()["detail"]["reason"] == "waiting_for_approval"
+    assert f.act(for_audit, oid, "approve", INTO_AUDIT).status_code == 200
+    assert accept().status_code == 200 and f.text(owner, oid) == "Third"
 
 
 def test_an_item_waits_for_every_group_it_is_proposed_to_in_any_order(feature, table):
@@ -1411,8 +1449,8 @@ def test_a_term_in_a_group_that_everyone_gets_leaves_the_group(apis, table):
     for_all = apis("acme", "a9", org="", sharing=True, groups=("acme:approver:all",), approving=steps)
     oid = f.write(owner)
     f.owner_act(owner, oid, "share", INTO_SHOPS), f.act(for_shops, oid, "approve", INTO_SHOPS)
-    f.owner_act(owner, oid, "share", INTO_AUDIT)
     assert f.edit(owner, oid, "Second").status_code == 202
+    f.owner_act(owner, oid, "share", INTO_AUDIT)
     for step in ("tenant", "everyone"):
         assert f.owner_act(owner, oid, "share", {"group": step}).status_code == 200
         approved = for_all.post(f"{f.shared}/{oid}/approve", json={"group": step})

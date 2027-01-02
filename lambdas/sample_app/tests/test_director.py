@@ -275,12 +275,13 @@ def test_the_request_serving_function_holds_no_standing_table_grant():
     )
 
 
-def test_the_sharing_function_reads_settings_and_nothing_else():
+def test_the_sharing_function_reads_settings_and_asks_porth_about_open_groups():
     """The sharing API's function (Porth repositories) works on the sharing role's
     credentials, which the authorizer hands it per request, so it holds no data grant.
     It does read EMS's settings: on porth-common 0.0.49+ the keys that verify the
     signed context it is handed are settings items. Written without that, every
-    /shared request failed before reaching the code."""
+    /shared request failed before reaching the code. And it asks Porth whether another
+    tenant's group is open, before an expense is shared with one (PORTH-722)."""
     import pathlib
     import re
 
@@ -297,7 +298,9 @@ def test_the_sharing_function_reads_settings_and_nothing_else():
     )
     for flow in re.findall(r"(?m)^\s*Action:\s*\[([^\]]*)\]", yaml_only):
         granted.update(a.strip() for a in flow.split(",") if a.strip())
-    assert granted == {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"}, granted
+    assert granted == {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query",
+                       "lambda:InvokeFunction"}, granted
+    assert re.findall(r"function:(\S+)", yaml_only) == ["porth-${PorthBranch}-app-groups"]
     tables = re.findall(r"table/(\S+)", yaml_only)
     assert tables and {t.split("/")[0] for t in tables} == {"${EstynSettingsTable}"}, tables
     assert "parameter/porth/" not in yaml_only
